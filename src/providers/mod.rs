@@ -1,0 +1,497 @@
+//! Providers: one per row of the menu, read from providers.toml. Each entry names a kind, built
+//! into this program, and the kind's settings (a winget id, an npm package, ...).
+
+// Pretend rows for the tests; a release build doesn't know the kind.
+#[cfg(debug_assertions)]
+pub(crate) mod fake;
+mod installers;
+mod keep_line;
+mod npm;
+mod scoop;
+pub mod self_update;
+mod tools;
+mod wingets;
+mod zip;
+
+use crate::check::{Check, Found};
+use anyhow::{Context, Result, anyhow, bail};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub struct Meta {
+    pub name: String,
+    pub title: String,
+    pub source: Option<String>,
+    pub steps: Option<String>,
+}
+
+pub trait Provider: Send + Sync {
+    fn meta(&self) -> &Meta;
+    /// Finds the installed and latest versions. Runs in a thread of its own.
+    fn check(&self) -> Result<Found>;
+    /// Does the update in steps (`step::step`).
+    fn install(&self, c: &Check) -> Result<()>;
+    fn has_notes(&self) -> bool {
+        false
+    }
+    /// The release notes of `c.latest`, or the release list; the menu's o key opens it.
+    fn notes_url(&self, _c: &Check) -> Result<Option<String>> {
+        Ok(None)
+    }
+    fn has_versions(&self) -> bool {
+        false
+    }
+    /// Every version that can be installed, newest first; the menu's v key lists them, and the
+    /// one picked reaches install as `c.version`.
+    fn versions(&self) -> Result<Vec<String>> {
+        bail!("{} can't pick a version", self.meta().name)
+    }
+    fn has_uninstall(&self) -> bool {
+        false
+    }
+    /// Removes the program in steps; the menu's u key runs it after a y.
+    fn uninstall(&self, _c: &Check) -> Result<()> {
+        bail!("{} has no uninstall", self.meta().name)
+    }
+}
+
+pub type P = Arc<dyn Provider>;
+
+/// The longest one program of a check may run: a hung tool fails its row instead of holding up
+/// the menu.
+pub const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Runs a provider's check; an error or a panic becomes the row's error.
+pub fn run_check(p: &dyn Provider) -> Check {
+    let m = p.meta();
+    let mut c =
+        Check { name: m.name.clone(), title: Some(m.title.clone()), source: m.source.clone(), steps: m.steps.clone(), select: true, ..Default::default() };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::tool::with_limit(CHECK_LIMIT, || p.check()))) {
+        Ok(Ok(f)) => {
+            // Text from tools and web pages, shown in the menu and the run.
+            let clean = |s: Option<String>| s.map(|s| crate::term::sanitize(&s)).filter(|s| !s.is_empty());
+            c.installed = clean(f.installed);
+            c.latest = clean(f.latest);
+            // Not installed is never an update, whatever a kind says: `a` skips it, and
+            // `update <name> --force` installs it.
+            c.update = f.update && c.installed.is_some();
+            c.warning = clean(f.warning);
+            c.detail = clean(f.detail);
+            c.select = !f.skip_select;
+            c.counts = f.counts;
+            c.data = f.data;
+        }
+        Ok(Err(e)) => c.error = Some(crate::step::reason(&e)),
+        Err(p) => c.error = Some(format!("the check crashed: {}", crate::step::panic_text(p.as_ref()))),
+    }
+    c
+}
+
+/// Runs every check in a thread of its own; returns them in the providers' order.
+pub fn run_checks(ps: &[P]) -> Vec<Check> {
+    crate::tool::refresh_path();
+    std::thread::scope(|s| {
+        let hs: Vec<_> = ps.iter().map(|p| s.spawn(move || run_check(p.as_ref()))).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    })
+}
+
+// --- providers.toml -----------------------------------------------------------------------------
+
+/// One `[[provider]]`. Which fields each kind reads is `kind_reads`; providers.example.toml's
+/// header documents them.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub name: String,
+    pub title: Option<String>,
+    pub kind: String,
+    pub source: Option<String>,
+    pub steps: Option<String>,
+    pub id: Option<String>,
+    #[serde(default)]
+    pub any_major: bool,
+    pub verb: Option<String>,
+    #[serde(default)]
+    pub extra: Vec<String>,
+    pub registry_name: Option<String>,
+    pub notes: Option<bool>,
+    pub versions: Option<bool>,
+    pub uninstall: Option<bool>,
+    #[serde(default)]
+    pub close_processes: Vec<String>,
+    pub close_folder: Option<String>,
+    pub close_label: Option<String>,
+    #[serde(default)]
+    pub ids: Vec<String>,
+    #[serde(default)]
+    pub id_patterns: Vec<String>,
+    pub package: Option<String>,
+    pub uninstall_note: Option<String>,
+    pub notes_url: Option<String>,
+    pub url: Option<String>,
+    pub dir: Option<String>,
+    pub task: Option<String>,
+    pub page: Option<String>,
+    pub repo: Option<String>,
+    pub asset: Option<String>,
+    pub signer: Option<String>,
+    pub exe: Option<String>,
+    pub keep_line_in: Option<String>,
+    pub keep_line: Option<String>,
+    pub restart_service: Option<String>,
+    pub link_regex: Option<String>,
+    #[serde(default)]
+    pub stop_processes: Vec<String>,
+    #[serde(default)]
+    pub stop_tasks: Vec<String>,
+    #[serde(default)]
+    pub unsigned_files: Vec<String>,
+    #[serde(default)]
+    pub keep_node_version: bool,
+    pub version_regex: Option<String>,
+    pub expires_days: Option<u64>,
+    // fake (tests)
+    pub installed: Option<String>,
+    pub latest: Option<String>,
+    #[serde(default)]
+    pub list: Vec<String>,
+    pub sleep_ms: Option<u64>,
+    pub fail_check: Option<String>,
+    pub fail_install: Option<String>,
+    #[serde(default)]
+    pub panic_install: bool,
+    #[serde(default)]
+    pub orphan: bool,
+    pub marker: Option<String>,
+}
+
+impl Entry {
+    pub fn need(&self, what: &str, v: &Option<String>) -> Result<String> {
+        v.clone().ok_or_else(|| anyhow!("{}: kind {} needs {what}", self.name, self.kind))
+    }
+
+    pub fn meta(&self, source: Option<String>, steps: &str) -> Meta {
+        Meta {
+            name: self.name.clone(),
+            title: self.title.clone().unwrap_or_else(|| self.name.clone()),
+            source: self.source.clone().or(source),
+            steps: Some(self.steps.clone().unwrap_or_else(|| steps.to_string())),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfigFile {
+    /// false leaves out the built-in `update` row (this program).
+    #[serde(default = "yes")]
+    self_update: bool,
+    #[serde(default)]
+    provider: Vec<Entry>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The longest a lookup outside a check waits for a tool: a version list, a release notes link,
+/// the discover scan.
+pub const LOOKUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Runs a lookup under LOOKUP_LIMIT, on this thread and the threads it starts with
+/// `tool::spawn_scoped`. Every lookup goes through here, so none can wait on a tool forever.
+pub fn lookup<T>(f: impl FnOnce() -> T) -> T {
+    crate::tool::with_limit(LOOKUP_LIMIT, f)
+}
+
+/// The example list, which a first run copies to the user's config.
+pub const EXAMPLE: &str = include_str!("../../providers.example.toml");
+
+/// The user's own list: %APPDATA%\update\providers.toml.
+pub fn user_config() -> PathBuf {
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join(r"update\providers.toml")
+}
+
+/// UPDATE_CONFIG as an absolute path, made before this program leaves the folder it was started
+/// in: a relative one is read against that folder.
+static PINNED_CONFIG: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+/// Makes `UPDATE_CONFIG` absolute while the current folder is still the one it was written for.
+pub fn pin_config_path() {
+    PINNED_CONFIG.get_or_init(|| {
+        let p = std::env::var_os("UPDATE_CONFIG").filter(|p| !p.is_empty())?;
+        Some(std::path::absolute(&p).unwrap_or_else(|_| p.into()))
+    });
+}
+
+/// providers.toml: UPDATE_CONFIG when set, else the user's own (which `make_config` makes from
+/// the example when it is missing). Never a file beside this program: that folder is often
+/// Downloads, and a file a browser saved there would decide what runs.
+pub fn config_path() -> PathBuf {
+    if let Some(Some(p)) = PINNED_CONFIG.get() {
+        return p.clone();
+    }
+    choose_config(std::env::var_os("UPDATE_CONFIG"), user_config())
+}
+
+fn choose_config(update_config: Option<std::ffi::OsString>, user: PathBuf) -> PathBuf {
+    match update_config {
+        Some(p) if !p.is_empty() => std::path::absolute(&p).unwrap_or_else(|_| p.into()),
+        _ => user,
+    }
+}
+
+/// Makes the user's config from the example when `path` is it and it doesn't exist yet. True
+/// when it made it.
+pub fn make_config(path: &Path) -> Result<bool> {
+    if path.exists() || path != user_config() {
+        return Ok(false);
+    }
+    crate::state::replace_file(path, EXAMPLE.as_bytes(), |_| Ok(()))?;
+    Ok(true)
+}
+
+fn read(path: &Path) -> Result<ConfigFile> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?;
+    let file: ConfigFile = toml::from_str(&text).with_context(|| format!("{} has a mistake", path.display()))?;
+    let table: toml::Table = toml::from_str(&text)?;
+    for p in table.get("provider").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_table()) {
+        let (Some(name), Some(kind)) = (p.get("name").and_then(|v| v.as_str()), p.get("kind").and_then(|v| v.as_str())) else { continue };
+        let Some(reads) = kind_reads(kind) else { continue };
+        if let Some(k) = p.keys().find(|k| !COMMON_FIELDS.contains(&k.as_str()) && !reads.contains(&k.as_str())) {
+            bail!("{}: {name}: kind {kind} doesn't read {k}", path.display());
+        }
+    }
+    Ok(file)
+}
+
+/// The settings every kind reads.
+const COMMON_FIELDS: [&str; 5] = ["name", "title", "kind", "source", "steps"];
+
+/// The settings a kind reads besides the common ones, so one it would ignore is an error and not
+/// a silent no-op. None for a kind that doesn't exist (`build` says so).
+fn kind_reads(kind: &str) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        "winget" => &[
+            "id",
+            "any_major",
+            "verb",
+            "extra",
+            "registry_name",
+            "notes",
+            "notes_url",
+            "versions",
+            "uninstall",
+            "close_processes",
+            "close_folder",
+            "close_label",
+            "keep_line_in",
+            "keep_line",
+            "restart_service",
+            "stop_tasks",
+        ],
+        "winget-group" => &["ids", "id_patterns"],
+        "scoop" | "cargo-tools" | "go-tools" => &[],
+        "npm" => &["package", "uninstall", "uninstall_note", "notes_url"],
+        "installer" => {
+            &["repo", "asset", "page", "link_regex", "registry_name", "signer", "extra", "stop_processes", "keep_node_version", "notes_url", "any_major"]
+        }
+        "zip" => &["url", "dir", "exe", "signer", "unsigned_files", "task", "version_regex", "expires_days"],
+        "fake" => &["installed", "latest", "list", "sleep_ms", "fail_check", "fail_install", "panic_install", "orphan", "marker", "notes_url"],
+        _ => return None,
+    })
+}
+
+/// The entries in `path`, as written.
+pub fn entries(path: &Path) -> Result<Vec<Entry>> {
+    Ok(read(path)?.provider)
+}
+
+/// The providers in `path`, sorted by name, with the built-in `update` row unless the list
+/// turns it off or has a row of that name.
+pub fn load(path: &Path) -> Result<Vec<P>> {
+    let file = read(path)?;
+    let mut ps = build_all(path, file.provider)?;
+    if file.self_update && !ps.iter().any(|p| p.meta().name == self_update::NAME) {
+        ps.push(Arc::new(self_update::SelfUpdate::new()));
+        ps.sort_by(|a, b| a.meta().name.cmp(&b.meta().name));
+    }
+    Ok(ps)
+}
+
+fn build_all(path: &Path, mut entries: Vec<Entry>) -> Result<Vec<P>> {
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    for w in entries.windows(2) {
+        if w[0].name == w[1].name {
+            bail!("{}: two providers are named {}", path.display(), w[0].name);
+        }
+    }
+    entries.iter().map(|e| build(e).with_context(|| format!("{}", path.display()))).collect()
+}
+
+fn build(e: &Entry) -> Result<P> {
+    if e.name.is_empty() || !e.name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+        bail!("{:?}: a name is letters, digits, - _ and . only", e.name);
+    }
+    Ok(match e.kind.as_str() {
+        "winget" => Arc::new(wingets::Winget::new(e)?),
+        "winget-group" => Arc::new(wingets::Group::new(e)?),
+        "scoop" => Arc::new(scoop::Scoop::new(e)),
+        "npm" => Arc::new(npm::Npm::new(e)?),
+        "cargo-tools" => Arc::new(tools::Cargo::new(e)),
+        "go-tools" => Arc::new(tools::Go::new(e)),
+        "installer" => Arc::new(installers::Installer::new(e)?),
+        "zip" => Arc::new(zip::Zip::new(e)?),
+        #[cfg(debug_assertions)]
+        "fake" => Arc::new(fake::Fake::new(e)),
+        k => bail!("{}: no kind named {k:?}", e.name),
+    })
+}
+
+/// The check for a provider that covers several tools. Each tool is (name, installed, latest,
+/// what to install); latest None when it couldn't be looked up. The outdated ones go into
+/// data.outdated and the detail line; the unknown ones into the warning.
+pub fn tool_set(tools: &[(String, String, Option<String>, String)]) -> Found {
+    let old: Vec<_> = tools.iter().filter(|t| t.2.as_ref().is_some_and(|l| crate::check::newer(l, &t.1))).collect();
+    let unknown: Vec<&str> = tools.iter().filter(|t| t.2.is_none()).map(|t| t.0.as_str()).collect();
+    Found {
+        warning: (!unknown.is_empty()).then(|| format!("couldn't check {}", unknown.join(", "))),
+        detail: Some(old.iter().map(|t| format!("{} {} → {}", t.0, t.1, t.2.as_ref().unwrap())).collect::<Vec<_>>().join(", ")),
+        data: serde_json::json!({ "outdated": old.iter().map(|t| serde_json::json!({ "name": t.0, "install": t.3 })).collect::<Vec<_>>() }),
+        ..Found::counted(format!("{} tools", tools.len()), old.len())
+    }
+}
+
+/// The (name, install) pairs a tool set's check marked outdated.
+pub fn outdated(c: &Check) -> Vec<(String, String)> {
+    c.data["outdated"]
+        .as_array()
+        .map(|a| a.iter().map(|t| (t["name"].as_str().unwrap_or("").to_string(), t["install"].as_str().unwrap_or("").to_string())).collect())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A kind that says update for a program it found no version of.
+    struct Careless(Meta);
+    impl Provider for Careless {
+        fn meta(&self) -> &Meta {
+            &self.0
+        }
+        fn check(&self) -> Result<Found> {
+            Ok(Found { latest: Some("2.0".into()), update: true, ..Default::default() })
+        }
+        fn install(&self, _c: &Check) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_providers_toml_beside_the_exe_is_never_used() {
+        let beside = std::env::current_exe().unwrap().with_file_name("providers.toml");
+        // Tests of this process only; the name is the one a browser's download would have.
+        std::fs::write(&beside, "").unwrap();
+        let user = crate::sys::new_temp_dir("test-config").unwrap().join("providers.toml");
+        let chosen = choose_config(None, user.clone());
+        let _ = std::fs::remove_file(&beside);
+        assert_eq!(chosen, user);
+        assert_eq!(choose_config(Some("".into()), user.clone()), user);
+        let given = choose_config(Some(r"rel\x.toml".into()), user);
+        assert!(given.is_absolute() && given.ends_with(r"rel\x.toml"), "{given:?}");
+    }
+
+    #[test]
+    fn a_program_not_installed_is_never_an_update_whatever_the_kind_says() {
+        let c = run_check(&Careless(Meta { name: "x".into(), title: "x".into(), source: None, steps: None }));
+        assert!(!c.update && c.installed.is_none() && c.latest.as_deref() == Some("2.0"));
+    }
+
+    /// The example's header and `kind_reads` agree, both ways: each field a kind reads is in its
+    /// section, and each field a section names is read.
+    #[test]
+    fn the_example_header_documents_what_each_kind_reads() {
+        // From # Kinds: to the next empty comment line.
+        let header: Vec<&str> = EXAMPLE.lines().skip_while(|l| *l != "# Kinds:").skip(1).take_while(|l| l.trim() != "#" && l.starts_with('#')).collect();
+        assert!(header.len() > 40, "the Kinds section has {} lines", header.len());
+        let kind_line = regex::Regex::new(r"^#   ([a-z-]+) {2,}").unwrap();
+        let field_line = regex::Regex::new(r"^# {23}([a-z_]+(?:, [a-z_]+)*)").unwrap();
+        let word = regex::Regex::new(r"[a-z_]+").unwrap();
+        let mut seen = Vec::new();
+        let mut i = 0;
+        while i < header.len() {
+            let Some(k) = kind_line.captures(header[i]) else {
+                i += 1;
+                continue;
+            };
+            let kind = k[1].to_string();
+            let end = (i + 1..header.len()).find(|&j| kind_line.is_match(header[j]) || header[j].trim() == "#").unwrap_or(header.len());
+            let section = header[i..end].join("\n");
+            let reads = kind_reads(&kind).unwrap_or_else(|| panic!("the header documents kind {kind}, which the code doesn't have"));
+            for f in reads {
+                assert!(regex::Regex::new(&format!(r"\b{f}\b")).unwrap().is_match(&section), "kind {kind} reads {f}, which its section doesn't name");
+            }
+            for l in &header[i + 1..end] {
+                if let Some(c) = field_line.captures(l) {
+                    for f in word.find_iter(&c[1]) {
+                        assert!(reads.contains(&f.as_str()), "kind {kind}'s section names {}, which it doesn't read", f.as_str());
+                    }
+                }
+            }
+            seen.push(kind);
+            i = end;
+        }
+        for kind in ["winget", "winget-group", "npm", "scoop", "cargo-tools", "go-tools", "installer", "zip"] {
+            assert!(seen.iter().any(|s| s == kind), "kind {kind} has no section in the header");
+        }
+    }
+
+    #[test]
+    fn the_example_config_loads() {
+        let ps = load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("providers.example.toml")).unwrap();
+        assert!(ps.len() >= 8);
+        let names: Vec<&str> = ps.iter().map(|p| p.meta().name.as_str()).collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+    }
+
+    #[test]
+    fn config_mistakes_are_named() {
+        let dir = std::env::temp_dir().join(format!("update-test-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("p.toml");
+        for (text, says) in [
+            ("[[provider]]\nname = \"a\"\nkind = \"winget\"\n", "kind winget needs id"),
+            ("[[provider]]\nname = \"a\"\nkind = \"nope\"\n", "no kind named"),
+            ("[[provider]]\nname = \"a\"\nkind = \"fake\"\n[[provider]]\nname = \"a\"\nkind = \"fake\"\n", "two providers are named a"),
+            ("[[provider]]\nname = \"a\"\nkind = \"fake\"\nwhat = 1\n", "unknown field"),
+            ("[[provider]]\nname = \"a\"\nkind = \"npm\"\npackage = \"x\"\nclose_processes = [\"x\"]\n", "a: kind npm doesn't read close_processes"),
+            ("[[provider]]\nname = \"a\"\nkind = \"zip\"\nnotes_url = \"https://x\"\n", "a: kind zip doesn't read notes_url"),
+            ("[[provider]]\nname = \"a\"\nkind = \"winget\"\nid = \"x\"\nstop_tasks = ['\\My apps\\']\n", "a: stop_tasks: \"\\My apps\\\" is not a task name"),
+            ("[[provider]]\nname = \"a\"\nkind = \"winget-group\"\nids = [\"x\"]\nstop_tasks = [\"t\"]\n", "a: kind winget-group doesn't read stop_tasks"),
+        ] {
+            std::fs::write(&f, text).unwrap();
+            let e = format!("{:#}", load(&f).err().unwrap());
+            assert!(e.contains(says), "{e}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn tool_sets_list_the_outdated() {
+        let f = tool_set(&[
+            ("a".into(), "1.0.0".into(), Some("1.1.0".into()), "a@latest".into()),
+            ("b".into(), "2.0.0".into(), Some("2.0.0".into()), "b".into()),
+            ("c".into(), "1".into(), None, "c".into()),
+        ]);
+        assert!(f.update);
+        assert_eq!(f.detail.as_deref(), Some("a 1.0.0 → 1.1.0"));
+        assert_eq!(f.warning.as_deref(), Some("couldn't check c"));
+        let c = Check { data: f.data, ..Default::default() };
+        assert_eq!(outdated(&c), [("a".to_string(), "a@latest".to_string())]);
+    }
+}

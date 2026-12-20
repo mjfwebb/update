@@ -1,0 +1,392 @@
+//! update: one command to update the programs listed in providers.toml.
+
+pub mod check;
+pub mod cli;
+pub mod complete;
+pub mod delivery;
+pub mod discover;
+#[cfg(test)]
+mod guards;
+pub mod menu;
+pub mod providers;
+pub mod run;
+pub mod startup;
+pub mod state;
+pub mod step;
+pub mod sys;
+pub mod tab;
+pub mod tasks;
+pub mod term;
+pub mod tool;
+pub mod versions;
+pub mod winget;
+
+use anyhow::{Result, bail};
+use cli::Cmd;
+use crossterm::event::{Event, KeyEvent, KeyEventKind};
+use std::time::Duration;
+
+pub const HELP: &str = "\
+update                        menu: pick what to update
+update <name>... [-f]         check and install those (-f, --force: even when current)
+update <name>@<version>       install that version (also with other names)
+update -a, --all              install every update the menu's a key would pick
+update -l, --list             check every provider and print a table
+update --versions <name>      list the versions <name>@<version> can pick
+update --discover [--print]   find installed programs your list lacks, and add the ones you pick
+update --completions <shell>  print Tab completion for powershell or bash, for a profile to load
+update --version              print this program's version
+update -h, --help             print this";
+
+/// Runs the command line; returns the exit code.
+pub fn main(args: Vec<String>) -> Result<i32> {
+    // A copy a self-update moved aside goes once nothing runs it (a file in use stays).
+    providers::self_update::remove_old();
+    // Words this program passes to itself come first and alone.
+    match args.first().map(String::as_str) {
+        Some("__install") => {
+            run::install_one(&args[1..])?;
+            return Ok(0);
+        }
+        Some("__versions") => return cli_refresh_versions(args.get(1).map(String::as_str).unwrap_or("")),
+        Some("__complete") => return Ok(cli_complete(&args[1..])),
+        _ => {}
+    }
+    let cmd = match cli::parse(&args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("update: {}\n\n{HELP}", term::sanitize(&e));
+            return Ok(2);
+        }
+    };
+    match &cmd {
+        Cmd::Version => {
+            println!("update {}", providers::self_update::VERSION);
+            return Ok(0);
+        }
+        Cmd::Help => {
+            println!("{HELP}");
+            return Ok(0);
+        }
+        Cmd::Completions(shell) => {
+            print!("{}", complete::script(shell)?);
+            return Ok(0);
+        }
+        _ => {}
+    }
+    let config = providers::config_path();
+    if providers::make_config(&config)? {
+        eprintln!("Made {} from the example list. Edit it, or run update --discover to add programs found here.", config.display());
+    }
+    let ps = providers::load(&config)?;
+    if ps.is_empty() {
+        bail!("{} lists no providers", config.display());
+    }
+    let force = matches!(cmd, Cmd::Menu { force: true } | Cmd::Install { force: true, .. });
+    let opts = run::Opts {
+        force,
+        exe: std::env::current_exe()?,
+        config: config.clone(),
+        log_dir: run::log_dir(),
+        versions: state::versions(),
+        keep_startup: true,
+        from_menu: false,
+    };
+    match cmd {
+        Cmd::List => cli_list(&ps),
+        Cmd::All => cli_all(&ps, &opts),
+        Cmd::Discover { print } => discover(&config, print),
+        Cmd::Versions(name) => cli_versions(&ps, &name),
+        Cmd::Install { words, .. } => cli_run(&ps, &words.iter().map(String::as_str).collect::<Vec<_>>(), &opts),
+        _ => {
+            use std::io::IsTerminal;
+            if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+                return open_menu_tab(&opts.exe, force);
+            }
+            menu_session(ps, &opts)
+        }
+    }
+}
+
+/// `update __versions <name>`: the background refresh of a saved version list.
+fn cli_refresh_versions(name: &str) -> Result<i32> {
+    let ps = providers::load(&providers::config_path())?;
+    versions::fetch(&find(&ps, &[name])?.remove(0))?;
+    Ok(0)
+}
+
+/// `update __complete <current> <words...>`: runs on every Tab press, so it reads the provider
+/// names only and never fails loudly.
+fn cli_complete(args: &[String]) -> i32 {
+    let names = providers::load(&providers::config_path()).map(|ps| ps.iter().map(|p| p.meta().name.clone()).collect::<Vec<_>>()).unwrap_or_default();
+    let current = args.first().cloned().unwrap_or_default();
+    for w in complete::candidates(&names, args.get(1..).unwrap_or_default(), &current) {
+        println!("{w}");
+    }
+    0
+}
+
+/// The rows not disabled, after a line naming the disabled ones.
+fn enabled(ps: &[providers::P]) -> Result<Vec<providers::P>> {
+    let off = state::read_disabled(Some(&state::disabled()))?;
+    if !off.is_empty() {
+        println!("disabled, not checked: {}", term::sanitize(&off.join(", ")));
+    }
+    Ok(ps.iter().filter(|p| !off.contains(&p.meta().name)).cloned().collect())
+}
+
+/// `update --list`: checks every row not disabled and prints a table.
+fn cli_list(ps: &[providers::P]) -> Result<i32> {
+    print_table(&providers::run_checks(&enabled(ps)?));
+    Ok(0)
+}
+
+/// `update --all`: checks every row not disabled and installs what the menu's a key would pick,
+/// so a new major version waits for a choice made by name. Exit 1 when an install failed.
+fn cli_all(ps: &[providers::P], opts: &run::Opts) -> Result<i32> {
+    term::say("Checking...");
+    let on = enabled(ps)?;
+    let checks = providers::run_checks(&on);
+    let held: Vec<&str> = checks.iter().filter(|c| c.update && !c.select).map(|c| c.name.as_str()).collect();
+    if !held.is_empty() {
+        term::say(&format!("A new major version, not installed by --all (update <name> installs it): {}", held.join(", ")));
+    }
+    // A failed check runs too, so the run shows it and exits 1.
+    let (picked, checks): (Vec<_>, Vec<_>) = on.into_iter().zip(checks).filter(|(_, c)| (c.update && c.select) || c.error.is_some()).unzip();
+    if picked.is_empty() {
+        term::say("Nothing to update.");
+        return Ok(0);
+    }
+    run_with_keys(&picked, checks, opts)
+}
+
+/// Runs the installs with Esc on the console able to cancel them. Exit 1 when one failed.
+fn run_with_keys(picked: &[providers::P], checks: Vec<check::Check>, opts: &run::Opts) -> Result<i32> {
+    let console = term::is_tty().then(term::Console::raw_keys);
+    let out = run::run_updates(picked, Some(checks), opts, &mut console_key);
+    drop(console);
+    Ok(if out.ok { 0 } else { 1 })
+}
+
+/// `update --versions <name>`: the saved list at once, brought up to date in the background.
+fn cli_versions(ps: &[providers::P], name: &str) -> Result<i32> {
+    let p = find(ps, &[name])?.remove(0);
+    let (saved, fresh) = versions::get(&p)?;
+    for v in &saved.list {
+        let mark = if saved.installed.as_deref() == Some(v.as_str()) { "  ← installed" } else { "" };
+        println!("{}{mark}", term::sanitize(v));
+    }
+    if !fresh {
+        versions::refresh_later(name);
+    }
+    Ok(0)
+}
+
+/// `update <name>[@<version>]...`: checks and installs those rows; exit 1 when one failed.
+fn cli_run(ps: &[providers::P], words: &[&str], opts: &run::Opts) -> Result<i32> {
+    let wanted: Vec<(&str, Option<&str>)> = words.iter().map(|w| w.split_once('@').map_or((*w, None), |(n, v)| (n, Some(v)))).collect();
+    let picked = find(ps, &wanted.iter().map(|w| w.0).collect::<Vec<_>>())?;
+    term::say("Checking...");
+    // The version lists come beside the checks, not after them.
+    let (mut checks, lists) = std::thread::scope(|s| {
+        let lists: Vec<_> = picked.iter().zip(&wanted).map(|(p, w)| w.1.map(|_| s.spawn(|| providers::lookup(|| p.versions())))).collect();
+        (providers::run_checks(&picked), lists.into_iter().map(|h| h.map(|h| h.join().unwrap())).collect::<Vec<_>>())
+    });
+    for ((c, list), (name, v)) in checks.iter_mut().zip(lists).zip(&wanted) {
+        let (Some(v), Some(list)) = (v, list) else { continue };
+        let list = list?;
+        if !list.iter().any(|x| x == v) {
+            bail!("{name} has no version {v}. Nearest: {}", nearest(&list, v).join(", "));
+        }
+        c.version = Some(v.to_string());
+    }
+    run_with_keys(&picked, checks, opts)
+}
+
+/// With no console (run from a pipe, or from a tool that captures the output), the menu opens
+/// in a new Windows Terminal tab, or the open one comes to the front.
+fn open_menu_tab(exe: &std::path::Path, force: bool) -> Result<i32> {
+    if tab::focus_open_menu() {
+        println!("Switched to the menu's tab, which was already open.");
+        return Ok(0);
+    }
+    let wt = tool::which("wt.exe"); // allowed: Windows Terminal is an app alias on PATH, not in the system folder
+    let Some(wt) = wt else {
+        eprintln!("The menu needs a console. Use \"update --list\", \"update --all\" or \"update <name>\".");
+        return Ok(2);
+    };
+    let mut c = std::process::Command::new(wt);
+    c.args(["-w", "0", "new-tab", "--title", tab::TITLE, "--suppressApplicationTitle"]).arg(exe);
+    if force {
+        c.arg("--force");
+    }
+    c.spawn()?; // allowed: Windows Terminal opens the tab and stays open
+    println!("Opened the menu in a new Windows Terminal tab.");
+    Ok(0)
+}
+
+/// The menu, and the runs started from it. After a run the menu comes back, checking again
+/// only the rows that ran. A run that worked goes straight back with its results at the top;
+/// one that failed waits for a key so the error can be read. Either way the l key shows the
+/// run again. q or Esc ends it.
+/// Quitting always exits 0, even after a failed update the run already showed: Windows
+/// Terminal closes a tab only on exit code 0.
+fn menu_session(mut ps: Vec<providers::P>, opts: &run::Opts) -> Result<i32> {
+    tab::set_title();
+    let config = &opts.config;
+    let paths = menu::Paths { cache: Some(state::last_checks()), disabled: Some(state::disabled()), config: config.clone() };
+    let mut session = menu::Session::default();
+    // The menu and its runs share the alternate screen, so quitting leaves the shell's history
+    // as it was.
+    let _console = term::Console::alt_screen();
+    loop {
+        let choice = menu::show(&ps, menu::Io::console(), &paths, &mut session);
+        if std::mem::take(&mut session.discover) {
+            session.flash = Some(discover_from_menu(config));
+            // New rows show up at once; a list that no longer loads keeps the rows it had.
+            match providers::load(config) {
+                Ok(new) => ps = new,
+                Err(e) => session.flash = Some(step::reason(&e)),
+            }
+            continue;
+        }
+        let Some(choice) = choice else { break };
+        let (picked, checks): (Vec<_>, Vec<_>) = choice.into_iter().unzip();
+        let out = run::run_updates(&picked, Some(checks), &run::Opts { from_menu: true, ..opts.clone() }, &mut console_key);
+        session.forget(&picked.iter().map(|p| p.meta().name.clone()).collect::<Vec<_>>());
+        for (name, r) in &out.results {
+            match r {
+                run::Ended::Failed(why) => {
+                    session.failed.insert(name.clone(), why.clone());
+                }
+                run::Ended::Updated | run::Ended::Uninstalled | run::Ended::UpToDate => {
+                    session.failed.remove(name);
+                }
+                _ => {}
+            }
+        }
+        session.last_log = Some(out.log.clone());
+        if out.cancelled {
+            session.flash = Some("cancelled · l shows the run".into());
+            continue;
+        }
+        if out.ok {
+            let done: Vec<String> = out.results.iter().map(|(n, r)| format!("{n} {r}")).collect();
+            session.flash = Some(format!("{} · l shows the run", done.join(", ")));
+            continue;
+        }
+        term::say("\nPress any key to go back to the menu (l there shows this again, and scrolls).");
+        wait_key();
+    }
+    Ok(0)
+}
+
+/// `update --discover`: finds programs the list doesn't cover and adds the ones the user picks.
+/// `print`, or no console: prints the rows instead.
+fn discover(config: &std::path::Path, print: bool) -> Result<i32> {
+    term::say("Looking for installed programs...");
+    let (table, tools) = discover::scan()?;
+    let cands = discover::candidates(&providers::entries(config)?, &table, &tools);
+    if cands.is_empty() {
+        println!("Your list already covers every program found.");
+        return Ok(0);
+    }
+    if print || !term::is_tty() {
+        for c in &cands {
+            println!("{}", c.toml);
+        }
+        return Ok(0);
+    }
+    let console = term::Console::alt_screen();
+    let added = pick_and_add(config, &cands);
+    drop(console);
+    match added? {
+        Some(names) => println!("Added {names} to {}", config.display()),
+        None => println!("Added nothing."),
+    }
+    Ok(0)
+}
+
+/// The discover picker on the current screen, then the picked rows added. The names added, or
+/// None when the user cancelled.
+fn pick_and_add(config: &std::path::Path, cands: &[discover::Candidate]) -> Result<Option<String>> {
+    let Some(picked) = menu::pick(cands, menu::Io::console(), config) else { return Ok(None) };
+    let rows: Vec<&discover::Candidate> = picked.iter().map(|&i| &cands[i]).collect();
+    discover::append(config, &rows)?;
+    Ok(Some(rows.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")))
+}
+
+/// The + key of the menu: finds programs and adds the picked ones, on the menu's screen.
+/// Returns the line the menu shows when it comes back.
+fn discover_from_menu(config: &std::path::Path) -> String {
+    term::raw("\x1b[2J\x1b[H");
+    term::say("  Looking for installed programs...");
+    let found = providers::lookup(discover::scan).and_then(|(table, tools)| Ok(discover::candidates(&providers::entries(config)?, &table, &tools)));
+    match found {
+        Ok(c) if c.is_empty() => "your list already covers every program found".into(),
+        Ok(c) => match pick_and_add(config, &c) {
+            Ok(Some(names)) => format!("added {names}"),
+            Ok(None) => "added nothing".into(),
+            Err(e) => step::reason(&e),
+        },
+        Err(e) => step::reason(&e),
+    }
+}
+
+/// A key pressed on the console, or None.
+pub fn console_key() -> Option<KeyEvent> {
+    if !term::is_tty() {
+        return None;
+    }
+    while crossterm::event::poll(Duration::ZERO).unwrap_or(false) {
+        if let Ok(Event::Key(k)) = crossterm::event::read()
+            && k.kind == KeyEventKind::Press
+        {
+            return Some(k);
+        }
+    }
+    None
+}
+
+/// Waits for a key. The mouse wheel comes as Up and Down on the alternate screen, so a try to
+/// scroll doesn't count.
+fn wait_key() {
+    use crossterm::event::KeyCode::{Down, End, Home, PageDown, PageUp, Up};
+    loop {
+        if let Ok(Event::Key(k)) = crossterm::event::read()
+            && k.kind == KeyEventKind::Press
+            && !matches!(k.code, Up | Down | PageUp | PageDown | Home | End)
+        {
+            return;
+        }
+    }
+}
+
+/// The providers with these names, or an error naming every unknown one.
+fn find(ps: &[providers::P], names: &[&str]) -> Result<Vec<providers::P>> {
+    let unknown: Vec<&str> = names.iter().copied().filter(|n| !ps.iter().any(|p| p.meta().name == *n)).collect();
+    if !unknown.is_empty() {
+        bail!("no provider named {}. Known: {}", unknown.join(", "), ps.iter().map(|p| p.meta().name.as_str()).collect::<Vec<_>>().join(", "));
+    }
+    Ok(names.iter().map(|n| ps.iter().find(|p| p.meta().name == *n).unwrap().clone()).collect())
+}
+
+/// Up to 5 versions from `list` that share the longest start with `v`, so "2.47" finds 2.47.1.
+fn nearest(list: &[String], v: &str) -> Vec<String> {
+    let shared = |x: &String| x.chars().zip(v.chars()).take_while(|(a, b)| a == b).count();
+    let best = list.iter().map(shared).max().unwrap_or(0);
+    list.iter().filter(|x| shared(x) == best).take(5).cloned().collect()
+}
+
+fn print_table(checks: &[check::Check]) {
+    let rows: Vec<[String; 4]> =
+        checks.iter().map(|c| [c.name.clone(), c.installed_text().unwrap_or_default(), c.latest.clone().unwrap_or_default(), c.status()]).collect();
+    let head = ["Name", "Installed", "Latest", "Status"].map(String::from);
+    let w: Vec<usize> = (0..3).map(|i| rows.iter().chain([&head]).map(|r| term::chars(&r[i])).max().unwrap_or(0)).collect();
+    let line = |r: &[String; 4]| format!("{:<a$} {:<b$} {:<c$} {}", r[0], r[1], r[2], r[3], a = w[0], b = w[1], c = w[2]);
+    println!("{}", line(&head));
+    println!("{}", line(&[0, 1, 2, 3].map(|i| "-".repeat(if i < 3 { w[i] } else { 6 }))));
+    for r in &rows {
+        println!("{}", line(r));
+    }
+}

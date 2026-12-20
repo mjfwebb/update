@@ -1,0 +1,438 @@
+//! Runs and the command line, end to end with the built program and fake providers.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+use update::check::Check;
+use update::providers::{self, P};
+use update::run::{self, Ended, Opts};
+
+const EXE: &str = env!("CARGO_BIN_EXE_update");
+
+const FAKES: &str = r#"
+self_update = false
+
+[[provider]]
+name = "fake-current"
+kind = "fake"
+installed = "2.0"
+latest = "2.0"
+list = ["2.0", "1.5", "1.4.2"]
+marker = "MARKER"
+
+[[provider]]
+name = "fake-old"
+kind = "fake"
+installed = "1.0"
+latest = "1.1"
+marker = "MARKER"
+
+# Named like the built-in self-update row, which a run puts last.
+[[provider]]
+name = "update"
+kind = "fake"
+installed = "1.0"
+latest = "1.1"
+marker = "MARKER"
+
+[[provider]]
+name = "fake-hang"
+kind = "fake"
+installed = "1.0"
+latest = "1.1"
+sleep_ms = 30000
+marker = "MARKER"
+
+[[provider]]
+name = "fake-slow"
+kind = "fake"
+installed = "1.0"
+latest = "1.1"
+sleep_ms = 600
+marker = "MARKER"
+
+[[provider]]
+name = "install-throws"
+kind = "fake"
+installed = "1.0"
+latest = "1.1"
+fail_install = "exit code 1603"
+
+[[provider]]
+name = "fake-orphan"
+kind = "fake"
+installed = "1.0"
+latest = "1.1"
+sleep_ms = 30000
+orphan = true
+marker = "MARKER"
+
+[[provider]]
+name = "fake-absent"
+kind = "fake"
+latest = "1.0"
+marker = "MARKER"
+
+[[provider]]
+name = "install-panics"
+kind = "fake"
+installed = "1.0"
+latest = "1.1"
+panic_install = true
+"#;
+
+/// A run writes its log through one log for the whole process, so runs take turns.
+static ONE_RUN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, keys: &mut dyn FnMut() -> Option<KeyEvent>) -> run::Outcome {
+    let _g = ONE_RUN.lock().unwrap_or_else(|e| e.into_inner());
+    run::run_updates(ps, checks, o, keys)
+}
+
+struct Env {
+    dir: PathBuf,
+}
+
+impl Env {
+    fn new(tag: &str) -> Env {
+        let dir = std::env::temp_dir().join(format!("update-it-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("marker.txt").to_string_lossy().replace('\\', "\\\\");
+        std::fs::write(dir.join("providers.toml"), FAKES.replace("MARKER", &marker)).unwrap();
+        Env { dir }
+    }
+    fn config(&self) -> PathBuf {
+        self.dir.join("providers.toml")
+    }
+    fn opts(&self, force: bool) -> Opts {
+        Opts {
+            force,
+            exe: EXE.into(),
+            config: self.config(),
+            log_dir: self.dir.join("logs"),
+            versions: self.dir.join("versions.json"),
+            keep_startup: false,
+            from_menu: false,
+        }
+    }
+    fn providers(&self, names: &[&str]) -> Vec<P> {
+        let all = providers::load(&self.config()).unwrap();
+        names.iter().map(|n| all.iter().find(|p| p.meta().name == *n).unwrap().clone()).collect()
+    }
+    fn marks(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("marker.txt")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+    fn log(&self) -> String {
+        let f = std::fs::read_dir(self.dir.join("logs")).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "log")).unwrap();
+        std::fs::read_to_string(f).unwrap()
+    }
+    /// The program with this test's providers and its own %LOCALAPPDATA%.
+    fn cli(&self, args: &[&str]) -> (i32, String) {
+        let out =
+            Command::new(EXE).args(args).env("UPDATE_CONFIG", self.config()).env("LOCALAPPDATA", &self.dir).env("UPDATE_NO_REFRESH", "1").output().unwrap();
+        (out.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn no_keys() -> Option<KeyEvent> {
+    None
+}
+
+fn esc() -> KeyEvent {
+    KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+}
+
+#[test]
+fn installs_what_is_behind_and_skips_what_is_current() {
+    let e = Env::new("basic");
+    let out = run_updates(&e.providers(&["fake-current", "fake-old"]), None, &e.opts(false), &mut no_keys);
+    assert!(out.ok && !out.cancelled);
+    assert_eq!(e.marks(), ["fake-old@1.1"]);
+    let log = e.log();
+    assert!(log.contains("✓ fake install fake-old"), "{log}");
+    assert!(log.contains("up to date, skipped"), "{log}");
+    assert!(log.contains("fake-current · 1 of 2 · 2.0\n"), "a current program shows one version: {log}");
+    assert!(log.contains("fake-old · 2 of 2 · 1.0 → 1.1"), "{log}");
+    // --force installs the current one too.
+    let out = run_updates(&e.providers(&["fake-current"]), None, &e.opts(true), &mut no_keys);
+    assert!(out.ok);
+    assert_eq!(e.marks(), ["fake-old@1.1", "fake-current@2.0"]);
+}
+
+#[test]
+fn the_update_row_runs_last_whatever_its_place() {
+    let e = Env::new("self-last");
+    let out = run_updates(&e.providers(&["update", "fake-old"]), None, &e.opts(false), &mut no_keys);
+    assert!(out.ok);
+    assert_eq!(e.marks(), ["fake-old@1.1", "update@1.1"]);
+}
+
+#[test]
+fn an_install_that_dies_or_lost_its_row_fails_and_the_next_still_runs() {
+    let e = Env::new("child");
+    let out = run_updates(&e.providers(&["install-panics", "fake-old"]), None, &e.opts(false), &mut no_keys);
+    assert!(!out.ok);
+    assert_eq!(e.marks(), ["fake-old@1.1"]);
+    assert_eq!(out.results[0].1, Ended::Failed("the install panicked: fake panic in install".into()));
+    // The list changes between the check and the install: the child doesn't find the row.
+    let ps = e.providers(&["fake-old", "fake-current"]);
+    let config = std::fs::read_to_string(e.config()).unwrap();
+    std::fs::write(e.config(), config.replace("name = \"fake-old\"", "name = \"renamed\"")).unwrap();
+    let out = run_updates(&ps, None, &e.opts(true), &mut no_keys);
+    assert!(!out.ok);
+    assert_eq!(out.results[0].1, Ended::Failed("no provider named fake-old".into()));
+    assert_eq!(out.results[1].1, Ended::Updated);
+}
+
+#[test]
+fn a_program_not_installed_installs_only_with_force() {
+    let e = Env::new("absent");
+    let out = run_updates(&e.providers(&["fake-absent"]), None, &e.opts(false), &mut no_keys);
+    assert!(out.ok);
+    assert_eq!(out.results[0].1, Ended::NotInstalled);
+    assert!(e.marks().is_empty());
+    assert!(e.log().contains("not installed, skipped (--force installs it)"));
+    let out = run_updates(&e.providers(&["fake-absent"]), None, &e.opts(true), &mut no_keys);
+    assert_eq!(out.results[0].1, Ended::Updated);
+    assert_eq!(e.marks(), ["fake-absent@1.0"]);
+    // The menu's Enter on the row asks for the install without --force.
+    let ps = e.providers(&["fake-absent"]);
+    let mut c = providers::run_check(ps[0].as_ref());
+    c.action = Some(update::check::Action::Install);
+    assert_eq!(run_updates(&ps, Some(vec![c]), &e.opts(false), &mut no_keys).results[0].1, Ended::Updated);
+    assert_eq!(e.marks(), ["fake-absent@1.0", "fake-absent@1.0"]);
+}
+
+#[test]
+fn a_failing_install_fails_the_run_and_says_why() {
+    let e = Env::new("fail");
+    let out = run_updates(&e.providers(&["install-throws", "fake-old"]), None, &e.opts(false), &mut no_keys);
+    assert!(!out.ok);
+    // The next one still runs.
+    assert_eq!(e.marks(), ["fake-old@1.1"]);
+    let log = e.log();
+    assert!(log.contains("✗ fake install install-throws") && log.contains("exit code 1603"), "{log}");
+    assert!(log.lines().any(|l| l.starts_with("install-throws") && l.contains("failed: exit code 1603")), "{log}");
+}
+
+#[test]
+fn a_picked_version_or_an_uninstall_runs_even_when_current() {
+    let e = Env::new("pick");
+    let ps = e.providers(&["fake-current"]);
+    let mut c = providers::run_check(ps[0].as_ref());
+    c.version = Some("1.5".into());
+    assert!(run_updates(&ps, Some(vec![c.clone()]), &e.opts(false), &mut no_keys).ok);
+    c.version = None;
+    c.action = Some(update::check::Action::Uninstall);
+    assert!(run_updates(&ps, Some(vec![c]), &e.opts(false), &mut no_keys).ok);
+    assert_eq!(e.marks(), ["fake-current@1.5", "fake-current:uninstalled"]);
+    assert!(e.log().contains("→ 1.5 (picked)"));
+}
+
+fn pid_alive(pid: u32) -> bool {
+    update::sys::processes().iter().any(|p| p.pid == pid)
+}
+
+#[test]
+fn esc_twice_stops_the_install_skips_the_rest_and_leaves_no_process() {
+    let e = Env::new("cancel");
+    let started = Instant::now();
+    let mut sent = 0;
+    let marks = e.dir.join("marker.txt");
+    let mut keys = || {
+        // Once the install says it is running, press Esc twice.
+        if sent < 2 && std::fs::read_to_string(&marks).is_ok_and(|m| m.contains(":pid:")) {
+            sent += 1;
+            return Some(esc());
+        }
+        None
+    };
+    let out = run_updates(&e.providers(&["fake-hang", "fake-old"]), None, &e.opts(false), &mut keys);
+    assert!(out.cancelled && out.ok);
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    let pid: u32 = e.marks()[0].rsplit(':').next().unwrap().parse().unwrap();
+    assert!(!pid_alive(pid), "the install process {pid} still runs");
+    assert!(!e.marks().iter().any(|m| m.starts_with("fake-old")));
+    let log = e.log();
+    assert!(log.contains("skipped (cancelled)") && log.contains("■ cancelled"), "{log}");
+}
+
+#[test]
+fn a_cancel_also_ends_what_the_install_started_after_its_parent_exited() {
+    let e = Env::new("orphan");
+    let marks = e.dir.join("marker.txt");
+    let mut sent = 0;
+    let mut keys = || {
+        if sent < 2 && std::fs::read_to_string(&marks).is_ok_and(|m| m.contains(":pid:")) {
+            sent += 1;
+            return Some(esc());
+        }
+        None
+    };
+    let out = run_updates(&e.providers(&["fake-orphan"]), None, &e.opts(false), &mut keys);
+    assert!(out.cancelled);
+    let orphan: u32 = e.marks().iter().find_map(|m| m.strip_prefix("fake-orphan:orphan:")).unwrap().parse().unwrap();
+    let alive = pid_alive(orphan);
+    if alive {
+        let _ = std::process::Command::new("taskkill.exe").args(["/F", "/PID", &orphan.to_string()]).output();
+    }
+    assert!(!alive, "the process {orphan} the install started still runs");
+}
+
+#[test]
+fn one_esc_only_warns_and_the_install_goes_on() {
+    let e = Env::new("one-esc");
+    let marks = e.dir.join("marker.txt");
+    let mut sent = false;
+    let mut keys = || {
+        if !sent && std::fs::read_to_string(&marks).is_ok_and(|m| m.contains(":pid:")) {
+            sent = true;
+            return Some(esc());
+        }
+        None
+    };
+    let out = run_updates(&e.providers(&["fake-slow"]), None, &e.opts(false), &mut keys);
+    assert!(out.ok && !out.cancelled);
+    assert!(e.marks().iter().any(|m| m == "fake-slow@1.1"));
+    assert!(e.log().contains("press Esc again within 5 s"));
+}
+
+#[test]
+fn list_prints_a_table_without_the_disabled_rows() {
+    let e = Env::new("list");
+    std::fs::create_dir_all(e.dir.join("update")).unwrap();
+    std::fs::write(e.dir.join(r"update\disabled.json"), r#"["fake-hang"]"#).unwrap();
+    let (code, out) = e.cli(&["-l"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("disabled, not checked: fake-hang"), "{out}");
+    assert!(out.lines().any(|l| l.starts_with("fake-old") && l.contains("update available")), "{out}");
+    assert!(out.lines().any(|l| l.starts_with("fake-current") && l.contains("up to date")), "{out}");
+    assert!(!out.lines().any(|l| l.starts_with("fake-hang")), "{out}");
+}
+
+#[test]
+fn all_installs_what_a_would_pick_and_leaves_a_new_major_version() {
+    let e = Env::new("all");
+    let config = std::fs::read_to_string(e.config()).unwrap();
+    let major = "[[provider]]\nname = \"fake-major\"\nkind = \"fake\"\ninstalled = \"1.0\"\nlatest = \"2.0\"\n";
+    let keep = ["fake-current", "fake-old", "fake-absent"];
+    let rows: Vec<&str> =
+        config.split("[[provider]]").filter(|r| r.contains("self_update") || keep.iter().any(|k| r.contains(&format!("name = \"{k}\"")))).collect();
+    std::fs::write(e.config(), format!("{}{major}", rows.join("[[provider]]"))).unwrap();
+    let (code, out) = e.cli(&["-a"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(e.marks(), ["fake-old@1.1"], "{out}");
+    assert!(out.contains("not installed by --all (update <name> installs it): fake-major"), "{out}");
+    let (code, out) = e.cli(&["--all"]);
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn an_unknown_flag_or_a_clash_exits_2_with_the_help() {
+    let e = Env::new("usage");
+    for (args, why) in [(&["fake-old", "--forse"][..], "unknown option --forse"), (&["-l", "-a"][..], "--list and --all don't go together")] {
+        let (code, out) = e.cli(args);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains(why) && out.contains("update -l, --list"), "{out}");
+    }
+    assert!(e.marks().is_empty(), "nothing ran");
+    let (code, out) = e.cli(&["fake-old", "--version"]);
+    assert!(code == 2 && out.contains("--versions <name>"), "{out}");
+}
+
+#[test]
+fn update_by_name_installs_and_fails_with_exit_1() {
+    let e = Env::new("names");
+    let (code, out) = e.cli(&["fake-old"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains('\x1b'), "no colours or links in a pipe: {out:?}");
+    assert!(out.contains("fake-old · 1 of 1 · 1.0 → 1.1") && out.contains("Log: "), "{out}");
+    assert_eq!(e.marks(), ["fake-old@1.1"]);
+    let (code, _) = e.cli(&["install-throws"]);
+    assert_eq!(code, 1);
+    let (code, out) = e.cli(&["nope"]);
+    assert_eq!(code, 1);
+    assert!(out.contains("no provider named nope. Known: fake-absent, fake-current"), "{out}");
+    // An error goes to the console as text, whatever it quotes.
+    let (_, out) = e.cli(&["a\x1b]0;pwned\x07"]);
+    assert!(out.contains("no provider named a]0;pwned") && !out.contains('\x1b'), "{out:?}");
+    assert!(Path::new(&e.dir.join(r"update\logs")).is_dir());
+}
+
+#[test]
+fn a_first_run_makes_the_users_list_from_the_example() {
+    let e = Env::new("first-run");
+    let run = || {
+        let out = Command::new(EXE).arg("nope").env_remove("UPDATE_CONFIG").env("APPDATA", &e.dir).env("LOCALAPPDATA", &e.dir).output().unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let made = e.dir.join(r"update\providers.toml");
+    let err = run();
+    assert!(err.contains("from the example list") && err.contains("no provider named nope"), "{err}");
+    assert_eq!(std::fs::read_to_string(&made).unwrap(), update::providers::EXAMPLE);
+    // Made once: the user's edits stay.
+    std::fs::write(&made, "[[provider]]\nname = \"mine\"\nkind = \"fake\"\n").unwrap();
+    let err = run();
+    assert!(!err.contains("from the example list") && err.contains("Known: mine"), "{err}");
+}
+
+#[test]
+fn a_version_is_listed_and_picked_from_the_command_line() {
+    let e = Env::new("cli-pick");
+    let (code, out) = e.cli(&["--versions", "fake-current"]);
+    assert_eq!((code, out.lines().collect::<Vec<_>>()), (0, vec!["2.0  ← installed", "1.5", "1.4.2"]), "{out}");
+    let (code, out) = e.cli(&["fake-current@1.5", "fake-old"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("2.0 → 1.5 (picked)"), "{out}");
+    assert_eq!(e.marks(), ["fake-current@1.5", "fake-old@1.1"]);
+    // The saved list prints at once, and the run moved its installed mark.
+    let (_, out) = e.cli(&["--versions", "fake-current"]);
+    assert_eq!(out.lines().collect::<Vec<_>>(), ["2.0", "1.5  ← installed", "1.4.2"], "{out}");
+    let (code, out) = e.cli(&["fake-current@1.4"]);
+    assert_eq!(code, 1);
+    assert!(out.contains("fake-current has no version 1.4. Nearest: 1.4.2"), "{out}");
+}
+
+#[test]
+fn a_check_that_fails_becomes_the_rows_error() {
+    let e = Env::new("check");
+    std::fs::write(e.config(), "[[provider]]\nname = \"x\"\nkind = \"fake\"\nfail_check = \"page layout changed\"\n").unwrap();
+    let ps = e.providers(&["x"]);
+    let c: Check = providers::run_check(ps[0].as_ref());
+    assert_eq!(c.error.as_deref(), Some("page layout changed"));
+    let out = run_updates(&ps, Some(vec![c]), &e.opts(true), &mut no_keys);
+    assert!(!out.ok);
+    assert!(e.log().contains("✗ check failed: page layout changed"));
+}
+
+#[test]
+fn the_check_and_result_never_sit_in_temp_and_a_big_check_gets_through() {
+    let e = Env::new("pipes");
+    let marks = e.dir.join("marker.txt");
+    let mine = format!("update-install-{}-", std::process::id());
+    let mut seen = Vec::new();
+    let mut keys = || {
+        // While the slow install runs, look for the folder that held check.json and result.txt.
+        if std::fs::read_to_string(&marks).is_ok_and(|m| m.contains(":pid:")) {
+            let all = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
+            seen.extend(all.map(|d| d.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(&mine)));
+        }
+        None
+    };
+    let ps = e.providers(&["fake-slow"]);
+    // Far more than a pipe holds, so the parent's write has to wait for the child's read.
+    let mut c = providers::run_checks(&ps).remove(0);
+    c.data = serde_json::json!({ "pad": "x".repeat(400_000) });
+    let out = run_updates(&ps, Some(vec![c]), &e.opts(false), &mut keys);
+    assert!(out.ok, "{:?}", out.results);
+    assert_eq!(out.results[0].1, Ended::Updated);
+    assert!(seen.is_empty(), "a temp folder held the install's files: {seen:?}");
+}

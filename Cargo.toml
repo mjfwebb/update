@@ -1,0 +1,33 @@
+[package]
+name = "update"
+version = "0.1.0"
+edition = "2024"
+description = "One command to update the programs listed in providers.toml"
+license = "MIT"
+repository = "https://github.com/mjfwebb/update"
+rust-version = "1.100"
+# The name is taken on crates.io; this is installed from its GitHub releases.
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+crossterm = "0.29.0"
+httpdate = "1.0.4"
+minisign-verify = "0.3.2"
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
+# Schannel, Windows' own TLS: no C toolchain for the build, and the system's root certificates.
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default", "json", "gzip"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_System_SystemInformation", "Win32_System_JobObjects", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
+winreg = "0.56.0"
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"

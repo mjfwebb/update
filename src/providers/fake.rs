@@ -1,0 +1,102 @@
+//! A pretend program, for tests: its versions come from the entry, and its install and uninstall
+//! append a line to the marker file.
+
+use super::{Entry, Meta, Provider};
+use crate::check::{self, Check, Found};
+use crate::step;
+use anyhow::{Result, bail};
+use std::io::Write;
+use std::time::Duration;
+
+/// How many checks each fake row has started, for tests that count them.
+pub static CHECKS: std::sync::Mutex<std::collections::BTreeMap<String, usize>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+pub struct Fake {
+    meta: Meta,
+    e: Entry,
+}
+
+impl Fake {
+    pub fn new(e: &Entry) -> Self {
+        Fake { meta: e.meta(Some("nowhere".into()), "pretends"), e: e.clone() }
+    }
+
+    fn mark(&self, text: &str) -> Result<()> {
+        if let Some(m) = &self.e.marker {
+            writeln!(std::fs::OpenOptions::new().create(true).append(true).open(m)?, "{text}")?;
+        }
+        Ok(())
+    }
+}
+
+impl Provider for Fake {
+    fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    fn check(&self) -> Result<Found> {
+        *CHECKS.lock().unwrap().entry(self.meta.name.clone()).or_default() += 1;
+        if let Some(ms) = self.e.sleep_ms {
+            std::thread::sleep(Duration::from_millis(ms.min(500)));
+        }
+        if let Some(msg) = &self.e.fail_check {
+            bail!("{msg}");
+        }
+        let mut f = Found { installed: self.e.installed.clone(), latest: self.e.latest.clone(), ..Default::default() };
+        if let (Some(i), Some(l)) = (&f.installed, &f.latest) {
+            f.update = check::newer(l, i);
+        }
+        f.hold_major(false);
+        Ok(f)
+    }
+
+    fn install(&self, c: &Check) -> Result<()> {
+        step::step(&format!("fake install {}", self.meta.name), || {
+            if let Some(ms) = self.e.sleep_ms {
+                // A slow install says which process it is, so a test can check it was stopped.
+                if self.e.orphan {
+                    // A process whose parent has already exited, as an installer's helper can be:
+                    // no process tree leads to it.
+                    let (_, out) = crate::tool::run_command({
+                        let mut c = std::process::Command::new(crate::sys::windows_powershell());
+                        c.args(["-NoProfile", "-Command", "(Start-Process ping.exe -ArgumentList '-n','30','127.0.0.1' -WindowStyle Hidden -PassThru).Id"]);
+                        c
+                    })?;
+                    self.mark(&format!("{}:orphan:{}", self.meta.name, out.join("").trim()))?;
+                }
+                self.mark(&format!("{}:pid:{}", self.meta.name, std::process::id()))?;
+                let end = std::time::Instant::now() + Duration::from_millis(ms);
+                while std::time::Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(50));
+                    step::show("");
+                }
+            }
+            if let Some(msg) = &self.e.fail_install {
+                bail!("{msg}");
+            }
+            if self.e.panic_install {
+                panic!("fake panic in install");
+            }
+            self.mark(&format!("{}@{}", self.meta.name, c.version.as_deref().or(c.latest.as_deref()).unwrap_or("?")))
+        })
+    }
+
+    fn has_notes(&self) -> bool {
+        self.e.notes_url.is_some()
+    }
+    fn notes_url(&self, _c: &Check) -> Result<Option<String>> {
+        Ok(self.e.notes_url.clone())
+    }
+    fn has_versions(&self) -> bool {
+        !self.e.list.is_empty()
+    }
+    fn versions(&self) -> Result<Vec<String>> {
+        Ok(self.e.list.clone())
+    }
+    fn has_uninstall(&self) -> bool {
+        self.e.marker.is_some()
+    }
+    fn uninstall(&self, _c: &Check) -> Result<()> {
+        step::step("remove", || self.mark(&format!("{}:uninstalled", self.meta.name)))
+    }
+}

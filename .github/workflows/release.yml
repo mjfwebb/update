@@ -1,0 +1,159 @@
+# Pushing a tag v<version> builds update.exe, signs it, and publishes it as a release, which the
+# built-in `update` row installs from. The tag must match the version in Cargo.toml and sit on
+# main.
+#
+# Needs one secret, MINISIGN_KEY: the text of the minisign secret key whose public half is
+# release.pub (or, in a key rotation, release-next.pub; see README). Keep it in the Environment `release`, with a required reviewer, so a tag alone
+# never reaches it. The build job has no secret and no write access; only the publish job does,
+# and it runs no code from the repo.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+# The tag goes into scripts through the environment, never pasted into their text.
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check the tag matches Cargo.toml and is on main
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          # Only plain x.y.z: a pre-release or build suffix would not rank as the self-update expects.
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "tag $env:TAG isn't v<major>.<minor>.<patch>" }
+          if ("v$version" -ne $env:TAG) { throw "tag $env:TAG doesn't match version $version in Cargo.toml" }
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE) { throw "tag $env:TAG isn't on main" }
+
+      # One command a step: pwsh fails a step only on its last command's exit code.
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --release --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Check the version it reports, and that it has no fake kind
+        shell: pwsh
+        run: |
+          $said = (& target\release\update.exe --version)
+          if ($said -ne "update $($env:TAG.TrimStart('v'))") { throw "update.exe says $said" }
+          $cfg = "$env:RUNNER_TEMP\fake.toml"
+          Set-Content $cfg "[[provider]]`nname = `"x`"`nkind = `"fake`"`n"
+          $env:UPDATE_CONFIG = $cfg
+          $out = (& target\release\update.exe --list 2>&1) -join "`n"
+          if ($out -notmatch 'no kind named "fake"') { throw "the release build loaded a fake row: $out" }
+          exit 0
+
+      # One folder, so the artifact holds the two files at its top: with several paths it would
+      # keep target/release/ and the publish job would find no update.exe.
+      - name: Gather the files to publish
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target\release\update.exe, release.pub, release-next.pub dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update.exe
+          path: dist/
+          if-no-files-found: error
+
+  deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+
+  publish:
+    needs: [build, deny]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update.exe
+
+      - name: Check the files arrived at the top
+        shell: pwsh
+        run: |
+          if (-not ((Test-Path update.exe) -and (Test-Path release.pub) -and (Test-Path release-next.pub))) { throw "the artifact holds: $((Get-ChildItem -Recurse -File).FullName -join ', ')" }
+
+      # The tag can be deleted and made again while the release waits for its reviewer: sign only
+      # the commit that was built.
+      - name: Check the tag still names the built commit
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:TAG" --jq .sha
+          if ($LASTEXITCODE) { throw "can't read tag $env:TAG" }
+          if ($sha -ne $env:GITHUB_SHA) { throw "tag $env:TAG names $sha now, not the built $env:GITHUB_SHA" }
+
+      - name: Sign, and check the signature against release.pub or release-next.pub
+        shell: pwsh
+        # A key with a password would wait for one; the job's limit ends that, and the runner with it.
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+        run: |
+          $zip = "$env:RUNNER_TEMP\minisign.zip"
+          Invoke-WebRequest https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-win64.zip -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'C96DBA875B7B8AD9C0E5F1341182EE1854F03F8B0315DFD7FAA39A9770297BF9') { throw 'minisign download has the wrong hash' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\minisign"
+          $minisign = "$env:RUNNER_TEMP\minisign\minisign-win64\x86_64\minisign.exe"
+          $version = $env:TAG.TrimStart('v')
+          $key = "$env:RUNNER_TEMP\release.key"
+          try {
+            [IO.File]::WriteAllText($key, $env:MINISIGN_KEY)
+            & $minisign -S -s $key -m update.exe -x update.exe.minisig -t "update $version"
+            if ($LASTEXITCODE) { throw 'signing failed' }
+          } finally {
+            Remove-Item $key -ErrorAction Ignore
+          }
+          # A secret that isn't the other half of a built-in key would break every client's self-update.
+          $comment = $null
+          foreach ($pub in 'release.pub', 'release-next.pub') {
+            $comment = & $minisign -V -Q -p $pub -m update.exe -x update.exe.minisig
+            if (-not $LASTEXITCODE) { break }
+          }
+          if ($LASTEXITCODE) { throw "the signature doesn't verify with release.pub or release-next.pub: is MINISIGN_KEY the secret half of one?" }
+          if ($comment -ne "update $version") { throw "the signature's comment is '$comment'" }
+          (Get-FileHash update.exe -Algorithm SHA256).Hash.ToLower() + '  update.exe' | Set-Content update.exe.sha256 -NoNewline
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: update.exe
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:TAG --verify-tag update.exe update.exe.minisig update.exe.sha256 --repo $env:GITHUB_REPOSITORY --title $env:TAG --generate-notes

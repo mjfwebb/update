@@ -1,0 +1,5 @@
+# The C runtime linked in, so update.exe starts on a Windows without the VC++ redistributable.
+# /DEPENDENTLOADFLAG:0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32) makes a DLL that update.exe loads by
+# name come from the system folder, never from the folder update.exe sits in.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]

@@ -1,0 +1,167 @@
+# An example of the programs `update` checks and installs: one [[provider]] each, in name order.
+# A first run copies it to %APPDATA%\update\providers.toml. Edit that copy: an edit is live at
+# the next start, and nothing needs rebuilding.
+#
+# A built-in `update` row updates this program from its GitHub releases; `self_update = false`,
+# above the first [[provider]], leaves it out.
+#
+# Every provider has:
+#   name    the row's name, and the name for `update <name>` (letters, digits, - _ .)
+#   title   what the program is called, for people (default: the name)
+#   kind    how it is checked and installed (below)
+#   source  optional: where the new version comes from, one line for the details panel
+#   steps   optional: what the install does, one line for the details panel
+#
+# A setting a row's kind doesn't read is an error. A row whose program or tool isn't
+# installed says so; the menu's a key skips it, and `update <name> --force` installs it.
+#
+# Kinds:
+#   winget            a winget package.
+#                       id            the package id (required)
+#                       any_major     true when the major version is not a compatibility promise
+#                                     (7-Zip numbers by year); otherwise a new major version is
+#                                     offered, but the menu's a key skips it
+#                       verb, extra   the winget verb (default upgrade) and extra arguments
+#                       registry_name a regex for the name in Windows' list of programs, for an
+#                                     install winget doesn't list; the latest then comes from
+#                                     `winget show`
+#                       close_processes, close_folder, close_label
+#                                     what must not run during the install: process names
+#                                     (without .exe), or anything running from the folder a
+#                                     registry value names (HKLM\Key\Value); the check warns and
+#                                     the install stops early
+#                       stop_tasks    scheduled tasks ('\Folder\Task') stopped during an install
+#                                     or uninstall, such as a helper that holds a driver open,
+#                                     and started again after; one not running stays stopped
+#                       notes, versions, uninstall
+#                                     false turns off the o, v or u key (all on by default)
+#                       notes_url     a fixed release notes link instead of winget's
+#                       keep_line_in, keep_line, restart_service
+#                                     for an installer that writes a new config in a new folder
+#                                     (one per major version): a path with * in its names, and a
+#                                     regex for a line. A config that is new after the install
+#                                     gets the line the old configs had, then the service
+#                                     restarts (UAC)
+#   winget-group      several winget packages as one row, each updated in its own step.
+#                       ids           package ids
+#                       id_patterns   regexes for package ids
+#   npm               a global npm package: package, and optionally notes_url, uninstall_note,
+#                     and uninstall = false to turn off the u key
+#   scoop             every scoop app, as one row
+#   cargo-tools       every `cargo install` tool from crates.io, as one row
+#   go-tools          every tool in ~\go\bin, as one row
+#   installer         a program updated by running its own installer (elevated), found in the
+#                     latest GitHub release or as the newest link on a download page.
+#                       repo, asset   a GitHub repo, and a regex for the installer's file name
+#                       page, link_regex
+#                                     or a page, and a regex for installer links on it, with a
+#                                     (?<version>...) group; the highest version wins
+#                       registry_name a regex for the name in Windows' list of programs, for the
+#                                     installed version (required)
+#                       signer        a regex for the signer the installer must be signed by; it
+#                                     must match the whole name, so "Acme Inc" does not accept
+#                                     "NotAcme Inc Ltd" ("." and ".*" are refused; required)
+#                       extra         arguments for the installer, passed as written (NSIS's
+#                                     /D=<folder> takes a path with spaces unquoted)
+#                       stop_processes processes to stop before it runs (name* for a prefix of
+#                                     at least 3 characters; update itself is never stopped)
+#                       keep_node_version
+#                                     true makes the node version that was active before active
+#                                     again afterwards (an installer that moves node)
+#                       notes_url     release notes (default for GitHub: the latest release)
+#                       any_major     as for winget: true lets the a key take a new major version
+#   zip               a program shipped as a zip at a fixed URL that carries no version. New when
+#                     the zip's ETag differs from the last install's (before the first install,
+#                     when its Last-Modified date is more than a day after the installed build's).
+#                     At most 4 GB and 100,000 entries unpacked.
+#                       url, dir      the zip (https), and the program's folder (required; %VARS%
+#                                     expand)
+#                       exe           the program, relative to dir and in a folder of its own
+#                                     (bin\x.exe); that folder is swapped, the old one kept as
+#                                     bin.prev (required)
+#                       signer        a regex for the whole name of the signer every program file (any file starting
+#                                     with MZ: .exe, .dll) in the exe's folder must be signed by;
+#                                     that folder is all that is installed (required)
+#                       unsigned_files
+#                                     files in the exe's folder that may be unsigned: paths from
+#                                     it, with * for any run of characters. Every file that is
+#                                     not a program is refused unless it is a .txt or .md, or
+#                                     listed here: a signed exe loads a script, an .asar or a
+#                                     .config beside it without checking it. The zip is
+#                                     unpacked and checked beside the folder, not in TEMP
+#                       version_regex reads `<exe> --version`: a `version` group, and optionally
+#                                     a `built` group of Unix seconds
+#                       expires_days  builds stop working this long after their build date; the
+#                                     check warns from halfway
+#                       task          a scheduled task that runs the program: stopped before the
+#                                     swap and started after it
+
+
+[[provider]]
+name = "7zip"
+title = "7-Zip"
+kind = "winget"
+id = "7zip.7zip"
+any_major = true
+
+[[provider]]
+name = "git"
+title = "Git for Windows"
+kind = "winget"
+id = "Git.Git"
+# Git's installer refuses to run while a program from its folder (bash.exe, for one) is running.
+close_folder = 'HKLM\SOFTWARE\GitForWindows\InstallPath'
+close_label = "Git Bash windows"
+
+[[provider]]
+name = "jq"
+title = "jq"
+kind = "winget"
+id = "jqlang.jq"
+
+[[provider]]
+name = "runtimes"
+title = "Runtimes (VC++ redistributables, .NET)"
+kind = "winget-group"
+id_patterns = ['^Microsoft\.(VCRedist|DotNet\.(Runtime|DesktopRuntime|AspNetCore))\.']
+
+[[provider]]
+name = "typescript"
+title = "TypeScript (npm)"
+kind = "npm"
+package = "typescript"
+
+[[provider]]
+name = "scoop"
+title = "Scoop apps"
+kind = "scoop"
+
+[[provider]]
+name = "cargo-tools"
+title = "cargo install tools"
+kind = "cargo-tools"
+
+[[provider]]
+name = "go-tools"
+title = "go install tools (~\\go\\bin)"
+kind = "go-tools"
+
+[[provider]]
+name = "nvm-windows"
+title = "NVM for Windows"
+kind = "installer"
+repo = "coreybutler/nvm-windows"
+asset = '^nvm-.*-x64-setup\.exe$'
+registry_name = "^NVM for Windows"
+signer = '^Author Software Inc\.$'
+keep_node_version = true
+
+# A zip kind, for a program shipped as a zip at a fixed URL:
+# [[provider]]
+# name = "example"
+# kind = "zip"
+# url = "https://example.com/example_windows_x86_64.zip"
+# dir = '%LOCALAPPDATA%\example'
+# exe = 'bin\example.exe'
+# signer = "Example Inc"
+# version_regex = 'example (?<version>\d+\.\d+\.\d+)'

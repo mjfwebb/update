@@ -1,0 +1,257 @@
+//! winget packages: one package per row, or a group of packages as one row.
+
+use super::{Entry, Meta, Provider};
+use crate::check::{self, Check, Found};
+use crate::{step, sys, winget};
+use anyhow::{Context, Result, bail};
+use std::path::Path;
+
+pub struct Winget {
+    meta: Meta,
+    id: String,
+    any_major: bool,
+    verb: String,
+    extra: Vec<String>,
+    /// Installed version from Windows' list of programs, for an install winget doesn't list.
+    registry_name: Option<regex::Regex>,
+    notes: bool,
+    versions: bool,
+    uninstall: bool,
+    notes_url: Option<String>,
+    close: Close,
+    keep_line: Option<super::keep_line::KeepLine>,
+    /// Scheduled tasks stopped around an install or uninstall.
+    stop_tasks: Vec<String>,
+}
+
+/// What must be closed before the installer can run: named processes, or anything running from
+/// a folder that a registry value names.
+pub struct Close {
+    processes: Vec<String>,
+    folder: Option<String>,
+    label: Option<String>,
+}
+
+impl Close {
+    pub fn new(e: &Entry) -> Self {
+        Close { processes: e.close_processes.clone(), folder: e.close_folder.clone(), label: e.close_label.clone() }
+    }
+
+    /// "1 app.exe" or "12 helper.exe, 1 agent.exe", or None when nothing blocks.
+    pub fn busy(&self) -> Option<String> {
+        let mut procs = Vec::new();
+        if !self.processes.is_empty() {
+            procs.extend(sys::processes_named(&self.processes));
+        }
+        if let Some(dir) = self.folder.as_deref().and_then(sys::reg_value) {
+            procs.extend(sys::processes_under(Path::new(&dir)));
+        }
+        (!procs.is_empty()).then(|| sys::count_names(&procs))
+    }
+
+    fn label(&self) -> String {
+        self.label.as_deref().map(|l| format!(" ({l})")).unwrap_or_default()
+    }
+
+    pub fn warn(&self, f: &mut Found) {
+        if f.update
+            && let Some(b) = self.busy()
+        {
+            f.add_warning(format!("close {b} first{}", self.label()));
+        }
+    }
+
+    /// A step that stops the install while something it needs closed runs.
+    pub fn step(&self) -> Result<()> {
+        if self.processes.is_empty() && self.folder.is_none() {
+            return Ok(());
+        }
+        step::step("check that nothing blocks the installer", || match self.busy() {
+            Some(b) => bail!("still running: {b}{}. Close it, then update again", self.label()),
+            None => Ok(()),
+        })
+    }
+}
+
+impl Winget {
+    pub fn new(e: &Entry) -> Result<Self> {
+        let id = e.need("id", &e.id)?;
+        crate::tasks::check_names(&e.stop_tasks).with_context(|| e.name.clone())?;
+        Ok(Winget {
+            meta: e.meta(Some(format!("winget: {id}")), "winget upgrade, silent"),
+            any_major: e.any_major,
+            verb: e.verb.clone().unwrap_or_else(|| "upgrade".into()),
+            extra: e.extra.clone(),
+            registry_name: e.registry_name.as_deref().map(regex::Regex::new).transpose()?,
+            notes: e.notes.unwrap_or(true),
+            versions: e.versions.unwrap_or(true),
+            uninstall: e.uninstall.unwrap_or(true),
+            notes_url: e.notes_url.clone(),
+            close: Close::new(e),
+            keep_line: super::keep_line::KeepLine::new(e)?,
+            stop_tasks: e.stop_tasks.clone(),
+            id,
+        })
+    }
+}
+
+impl Provider for Winget {
+    fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    fn check(&self) -> Result<Found> {
+        let mut f = match &self.registry_name {
+            // Installed by hand, so winget doesn't list it: the version comes from Windows' list
+            // of programs and the latest from `winget show`.
+            Some(re) => {
+                let app = sys::installed_programs(re, true, true).into_iter().next();
+                let latest = winget::shown_version(&self.id)?;
+                let mut f = Found {
+                    update: app.as_ref().is_some_and(|a| check::newer(&latest, &a.version)),
+                    installed: app.map(|a| a.version),
+                    latest: Some(latest),
+                    ..Default::default()
+                };
+                f.hold_major(self.any_major);
+                f
+            }
+            None => winget::check(&self.id, self.any_major)?,
+        };
+        self.close.warn(&mut f);
+        Ok(f)
+    }
+
+    fn install(&self, c: &Check) -> Result<()> {
+        self.close.step()?;
+        let before = self.keep_line.as_ref().map(|k| k.snapshot());
+        crate::tasks::stopped_around(&self.stop_tasks, || winget::install(&self.id, &self.verb, &self.extra, c.version.as_deref()))?;
+        if let (Some(k), Some(b)) = (&self.keep_line, &before) {
+            k.apply(b)?;
+        }
+        Ok(())
+    }
+
+    fn has_notes(&self) -> bool {
+        self.notes
+    }
+    fn notes_url(&self, _c: &Check) -> Result<Option<String>> {
+        match &self.notes_url {
+            Some(u) => Ok(Some(u.clone())),
+            None => winget::notes_url(&self.id),
+        }
+    }
+    fn has_versions(&self) -> bool {
+        self.versions
+    }
+    fn versions(&self) -> Result<Vec<String>> {
+        winget::versions(&self.id)
+    }
+    fn has_uninstall(&self) -> bool {
+        self.uninstall
+    }
+    fn uninstall(&self, _c: &Check) -> Result<()> {
+        crate::tasks::stopped_around(&self.stop_tasks, || winget::uninstall(&self.id))
+    }
+}
+
+/// Several winget packages as one row (a set of runtimes, say): every package whose id is in `ids` or
+/// matches one of `id_patterns`. Each package behind updates in a step of its own, and one
+/// failure leaves the others to update.
+pub struct Group {
+    meta: Meta,
+    ids: Vec<String>,
+    patterns: Vec<regex::Regex>,
+}
+
+impl Group {
+    pub fn new(e: &Entry) -> Result<Self> {
+        if e.ids.is_empty() && e.id_patterns.is_empty() {
+            bail!("{}: kind winget-group needs ids or id_patterns", e.name);
+        }
+        Ok(Group {
+            meta: e.meta(Some("winget".into()), "winget upgrade, silent, for each package behind"),
+            ids: e.ids.clone(),
+            patterns: e.id_patterns.iter().map(|p| regex::Regex::new(p)).collect::<Result<_, _>>()?,
+        })
+    }
+
+    fn mine<'a>(&self, t: &'a [winget::Package]) -> Vec<&'a winget::Package> {
+        let mut v: Vec<_> =
+            t.iter().filter(|p| self.ids.iter().any(|i| i.eq_ignore_ascii_case(&p.id)) || self.patterns.iter().any(|r| r.is_match(&p.id))).collect();
+        v.sort_by(|a, b| a.id.cmp(&b.id));
+        v
+    }
+}
+
+impl Provider for Group {
+    fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    fn check(&self) -> Result<Found> {
+        let t = winget::table()?;
+        let mine = self.mine(&t);
+        let behind: Vec<_> = mine.iter().filter(|p| !p.available.is_empty()).collect();
+        Ok(Found {
+            detail: Some(behind.iter().map(|p| format!("{} {} → {}", p.id, p.version, p.available)).collect::<Vec<_>>().join(", ")),
+            data: serde_json::json!({ "ids": behind.iter().map(|p| p.id.clone()).collect::<Vec<_>>() }),
+            ..Found::counted(format!("{} packages", mine.len()), behind.len())
+        })
+    }
+
+    fn install(&self, c: &Check) -> Result<()> {
+        let ids: Vec<String> = c.data["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let mut failed = Vec::new();
+        for id in &ids {
+            if let Err(e) = winget::install(id, "upgrade", &[], None) {
+                failed.push(format!("{id} ({}{})", step::reason(&e), gone_note(id)));
+            }
+        }
+        if !failed.is_empty() {
+            bail!("{} of {} failed: {}", failed.len(), ids.len(), failed.join("; "));
+        }
+        Ok(())
+    }
+}
+
+/// A failed installer can take the package out of Windows' program list, and the group's next
+/// check would then not count it at all. Empty when winget still lists it, or can't say.
+fn gone_note(id: &str) -> String {
+    winget::clear_cache();
+    match winget::table() {
+        Ok(t) => gone_text(id, &t),
+        Err(_) => String::new(),
+    }
+}
+
+fn gone_text(id: &str, t: &[winget::Package]) -> String {
+    if t.iter().any(|p| p.id.eq_ignore_ascii_case(id)) {
+        return String::new();
+    }
+    format!("; it is no longer installed, and \"winget install --id {id}\" puts it back")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_group_takes_its_ids_in_any_case_and_its_patterns() {
+        let e = Entry { name: "g".into(), kind: "winget-group".into(), ids: vec!["ACME.Tool".into()], id_patterns: vec!["^Fab".into()], ..Default::default() };
+        let pkg = |id: &str| winget::Package { id: id.into(), version: "1".into(), available: String::new(), name: id.into(), source: "winget".into() };
+        let table = [pkg("acme.tool"), pkg("Fabrikam.Studio"), pkg("other")];
+        let ids: Vec<&str> = Group::new(&e).unwrap().mine(&table).iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["Fabrikam.Studio", "acme.tool"]);
+    }
+
+    #[test]
+    fn a_failed_package_no_longer_listed_says_how_to_get_it_back() {
+        let pkg = |id: &str| winget::Package { id: id.into(), version: "1".into(), available: String::new(), name: id.into(), source: "winget".into() };
+        assert_eq!(gone_text("namazso.PawnIO", &[pkg("namazso.pawnio")]), "");
+        assert_eq!(
+            gone_text("namazso.PawnIO", &[pkg("Python.Launcher")]),
+            "; it is no longer installed, and \"winget install --id namazso.PawnIO\" puts it back"
+        );
+    }
+}

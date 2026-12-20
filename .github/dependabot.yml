@@ -1,0 +1,12 @@
+# Weekly pull requests for the pinned actions and the crates. The actions are pinned to commit
+# SHAs, which dependabot moves along with their version comments.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly

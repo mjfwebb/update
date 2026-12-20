@@ -1,0 +1,420 @@
+//! Running the installs. Each runs in a child process of this program (`update __install`), so
+//! Esc twice can kill it and everything it started.
+
+use crate::check::Check;
+use crate::providers::{self, P};
+use crate::state;
+use crate::step;
+use crate::sys;
+use crate::term::{self, BOLD, DIM, GREEN, RED, RESET, YELLOW};
+use anyhow::{Context, Result, anyhow};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const KEEP_LOGS: usize = 30;
+
+pub struct Outcome {
+    /// Nothing failed.
+    pub ok: bool,
+    /// The user stopped it.
+    pub cancelled: bool,
+    /// Each provider's name and how it ended.
+    pub results: Vec<(String, Ended)>,
+    /// The run's log.
+    pub log: PathBuf,
+}
+
+/// How one row of a run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    Updated,
+    Uninstalled,
+    UpToDate,
+    NotInstalled,
+    CheckFailed,
+    Failed(String),
+    Cancelled,
+    /// A row after a cancel doesn't run.
+    Skipped,
+}
+
+impl Ended {
+    /// The install child's result: "updated", "uninstalled" or "failed: <reason>".
+    fn from_child(text: &str) -> Ended {
+        match text.trim() {
+            "updated" => Ended::Updated,
+            "uninstalled" => Ended::Uninstalled,
+            // Read from the child: shown as text, whatever it holds.
+            t => Ended::Failed(term::sanitize(t.strip_prefix("failed: ").unwrap_or(t))),
+        }
+    }
+
+    pub fn failed(&self) -> bool {
+        matches!(self, Ended::Failed(_) | Ended::CheckFailed)
+    }
+
+    fn color(&self) -> &'static str {
+        match self {
+            Ended::Updated | Ended::Uninstalled => GREEN,
+            Ended::Failed(_) | Ended::CheckFailed => RED,
+            Ended::Cancelled | Ended::Skipped => YELLOW,
+            Ended::UpToDate | Ended::NotInstalled => "",
+        }
+    }
+}
+
+impl std::fmt::Display for Ended {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Ended::Updated => f.write_str("updated"),
+            Ended::Uninstalled => f.write_str("uninstalled"),
+            Ended::UpToDate => f.write_str("up to date"),
+            Ended::NotInstalled => f.write_str("not installed"),
+            Ended::CheckFailed => f.write_str("check failed"),
+            Ended::Failed(why) => write!(f, "failed: {why}"),
+            Ended::Cancelled => f.write_str("cancelled"),
+            Ended::Skipped => f.write_str("skipped (cancelled)"),
+        }
+    }
+}
+
+/// What a run needs besides the providers.
+#[derive(Clone)]
+pub struct Opts {
+    /// Install even when current.
+    pub force: bool,
+    /// This program, which runs each install as `update __install`.
+    pub exe: PathBuf,
+    /// The providers.toml the installs read.
+    pub config: PathBuf,
+    /// Where the run's log goes; the last 30 are kept.
+    pub log_dir: PathBuf,
+    /// The saved version lists, whose installed version a run keeps right.
+    pub versions: PathBuf,
+    /// Turn back off what an update turned on at sign-in. Off in tests, which must not change
+    /// this machine's startup list.
+    pub keep_startup: bool,
+    /// Started from the menu, which comes back after: the output is centred like the menu, and
+    /// Esc says it goes back there. From a shell prompt it starts at the left edge.
+    pub from_menu: bool,
+}
+
+pub fn log_dir() -> PathBuf {
+    sys::local_dir().join("logs")
+}
+
+/// Runs the installs and prints a summary. `checks` are the menu's, or None to check first.
+/// A cancel skips the providers after it.
+pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mut dyn FnMut() -> Option<KeyEvent>) -> Outcome {
+    let log = o.log_dir.join(format!("{}.log", sys::local_stamp()));
+    // With admin rights, a logs folder that is a link would send the log and the prune's deletes
+    // somewhere else.
+    let log_ok = state::refuse_links(&o.log_dir);
+    if log_ok.is_ok() {
+        let _ = std::fs::create_dir_all(&o.log_dir);
+        let _ = term::open_log(&log);
+    }
+    term::set_centred(o.from_menu);
+    if o.from_menu && term::is_tty() {
+        // On the menu's screen, which it clears; the log keeps the run for the l key.
+        term::raw("\x1b[2J\x1b[H");
+    }
+    if let Err(e) = &log_ok {
+        term::say(&format!("{YELLOW}! no log kept: {}{RESET}", step::reason(e)));
+    }
+    let checks = checks.unwrap_or_else(|| {
+        term::say("Checking...");
+        providers::run_checks(ps)
+    });
+    let mut results: Vec<(String, Ended)> = Vec::new();
+    let mut cancelled = false;
+    let n = ps.len();
+    let mut order: Vec<_> = ps.iter().zip(checks).collect();
+    // The self-update swaps the exe that every later install's child runs from, so it goes last.
+    order.sort_by_key(|(p, _)| p.meta().name == providers::self_update::NAME);
+    for (i, (p, c)) in order.into_iter().enumerate() {
+        let name = p.meta().name.clone();
+        if cancelled {
+            results.push((name, Ended::Skipped));
+            continue;
+        }
+        let to = if c.uninstalling() {
+            " → uninstall".to_string()
+        } else if let Some(v) = &c.version {
+            format!(" → {v} (picked)")
+        } else {
+            // A current program shows its one version, not "1.8.2 → 1.8.2".
+            c.latest.as_deref().filter(|_| c.update || c.installed.is_none()).map(|l| format!(" → {l}")).unwrap_or_default()
+        };
+        term::say("");
+        term::say(&format!("{BOLD}{name}{RESET} {DIM}· {} of {n} · {}{to}{RESET}", i + 1, c.installed_text().unwrap_or_else(|| "not installed".into())));
+        if let Some(e) = &c.error {
+            term::say(&format!("  {RED}✗ check failed: {e}{RESET}")); // allowed: a Check's error, sanitized by run_check
+            results.push((name, Ended::CheckFailed));
+            continue;
+        }
+        if let Some(w) = c.warning.as_deref().filter(|_| !c.uninstalling()) {
+            term::say(&format!("  {YELLOW}! {w}{RESET}"));
+        }
+        if !c.update && !o.force && c.version.is_none() && c.action.is_none() {
+            if c.installed.is_none() {
+                term::say("  not installed, skipped (--force installs it)");
+                results.push((name, Ended::NotInstalled));
+            } else {
+                term::say("  up to date, skipped");
+                results.push((name, Ended::UpToDate));
+            }
+            continue;
+        }
+        // An update keeps the user's start-at-sign-in choices; a first install keeps its own.
+        let startup = (o.keep_startup && c.installed.is_some() && !c.uninstalling()).then(crate::startup::snapshot);
+        let r = install_child(&name, &c, &log, &o.exe, &o.config, next_key).unwrap_or_else(|e| Ended::Failed(step::reason(&e)));
+        if let Some(before) = startup {
+            let (off, failed) = crate::startup::keep_choices(&before);
+            if !off.is_empty() {
+                term::say(&format!("  {DIM}kept off at sign-in: {}{RESET}", off.join(", ")));
+            }
+            if !failed.is_empty() {
+                term::say(&format!("  {YELLOW}! the install turned on {} at sign-in; Task Manager's Startup apps turns it off{RESET}", failed.join(", ")));
+            }
+        }
+        cancelled = r == Ended::Cancelled;
+        match r {
+            Ended::Updated => crate::versions::installed_now(&o.versions, &name, c.version.clone().or(c.latest.clone())),
+            Ended::Uninstalled => crate::versions::installed_now(&o.versions, &name, None),
+            _ => {}
+        }
+        results.push((name, r));
+    }
+    term::say("");
+    // A long result wraps under its own column, so the names stay a column of their own.
+    for (name, r) in &results {
+        term::say_hanging(&format!("{name:<20} {}{r}{RESET}", r.color()), Some(21));
+    }
+    term::say(&format!("{DIM}Log: {}{RESET}", term::path_links(&log.to_string_lossy())));
+    term::close_log();
+    if log_ok.is_ok() {
+        prune_logs(&o.log_dir);
+    }
+    Outcome { ok: !results.iter().any(|(_, r)| r.failed()), cancelled, results, log }
+}
+
+fn prune_logs(dir: &Path) {
+    let Ok(dir) = std::fs::read_dir(dir) else { return };
+    let mut logs: Vec<PathBuf> = dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "log")).collect();
+    logs.sort();
+    logs.reverse();
+    for old in logs.into_iter().skip(KEEP_LOGS) {
+        let _ = std::fs::remove_file(term::coloured_log(&old));
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// Esc and Ctrl+C both stop an install.
+fn is_stop(k: &KeyEvent) -> bool {
+    k.code == KeyCode::Esc || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
+}
+
+/// A second stop key within 5 s of the first cancels; a later one starts the 5 s again.
+#[derive(Default)]
+struct Arm(Option<Instant>);
+
+impl Arm {
+    /// True when this press cancels.
+    fn press(&mut self, now: Instant) -> bool {
+        if self.0.is_some_and(|t| now.duration_since(t) < Duration::from_secs(5)) {
+            return true;
+        }
+        self.0 = Some(now);
+        false
+    }
+}
+
+/// The most of a result the parent keeps; the child's reason is cut well below this.
+const MAX_RESULT: usize = 64 * 1024;
+
+/// The result pipe has no name and no path, so no other process can read it or write to it
+/// without duplicating the handle out of this process. Only the child is meant to inherit it.
+fn set_inherit(h: std::os::windows::io::RawHandle, on: bool) -> bool {
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    // SAFETY: `h` is a live handle this process owns; the call only changes its flags.
+    unsafe { SetHandleInformation(h as _, HANDLE_FLAG_INHERIT, if on { HANDLE_FLAG_INHERIT } else { 0 }) != 0 }
+}
+
+/// Collects what the child writes to its result pipe. The thread ends at end of file, which comes
+/// when the child exits: nothing else holds the write end, because the child makes it
+/// non-inheritable before it starts anything.
+struct ResultPipe {
+    got: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl ResultPipe {
+    fn new(mut from: impl std::io::Read + Send + 'static) -> ResultPipe {
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = got.clone();
+        let thread = std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            // Keeps reading past the cap, so a child writing more never blocks on a full pipe.
+            while let Ok(n) = from.read(&mut chunk)
+                && n > 0
+            {
+                let mut v = sink.lock().unwrap_or_else(|e| e.into_inner());
+                let room = MAX_RESULT.saturating_sub(v.len()).min(n);
+                v.extend_from_slice(&chunk[..room]);
+            }
+        });
+        ResultPipe { got, thread }
+    }
+
+    /// What the child wrote, once it has exited. Waits a moment for the last bytes.
+    fn text(self) -> String {
+        let end = Instant::now() + Duration::from_secs(2);
+        while !self.thread.is_finished() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let v = self.got.lock().unwrap_or_else(|e| e.into_inner());
+        String::from_utf8_lossy(&v).into_owned()
+    }
+}
+
+/// Runs one install in a child process. The check goes to the child's stdin and the result comes
+/// back on a pipe whose handle number is the child's argument; nothing is written to a file that
+/// another process of the user could change.
+fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, next_key: &mut dyn FnMut() -> Option<KeyEvent>) -> Result<Ended> {
+    use std::os::windows::io::AsRawHandle;
+    let check = serde_json::to_vec(c)?;
+    let (reader, writer) = std::io::pipe().context("couldn't make a pipe for the install's result")?;
+    let handle = writer.as_raw_handle();
+    if !set_inherit(handle, true) {
+        return Err(anyhow!("couldn't share a pipe with the install process"));
+    }
+    let tty = term::is_tty();
+    if tty {
+        let back = if term::centred() { " and goes back to the menu" } else { "" };
+        term::say(&format!("  {YELLOW}Esc twice cancels this{back}{RESET}"));
+    }
+    let spawned = Command::new(exe)
+        .env("UPDATE_CENTRED", if term::centred() { "1" } else { "0" })
+        .args(["__install", name])
+        .arg((handle as usize).to_string())
+        .arg(log)
+        .env("UPDATE_CONFIG", config)
+        .env("PATH", crate::tool::path())
+        .stdin(Stdio::piped())
+        .spawn(); // allowed: the install child, in a job of its own that a cancel ends
+    // The child has its copy; this one closed, the pipe ends when the child's does.
+    drop(writer);
+    let mut child = spawned.with_context(|| format!("couldn't start {}", exe.display()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // On a thread: a check bigger than the pipe's buffer must not stall the Esc keys.
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&check);
+        });
+    }
+    let result = ResultPipe::new(reader);
+    // Not ended when it closes: an installer may start the program it installed, and that stays.
+    let job = sys::Job::new(false).filter(|j| j.add(&child));
+    let mut arm = Arm::default();
+    let out = loop {
+        if let Some(status) = child.try_wait()? {
+            let r = result.text();
+            break if r.trim().is_empty() {
+                Ended::Failed(format!("the install process exited with code {}", status.code().unwrap_or(-1)))
+            } else {
+                Ended::from_child(&r)
+            };
+        }
+        let Some(k) = next_key() else {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        if !is_stop(&k) {
+            continue;
+        }
+        if arm.press(Instant::now()) {
+            match &job {
+                Some(j) => j.end(),
+                None => sys::kill_tree(child.id()),
+            }
+            let _ = child.wait();
+            // Ended mid-step, the child deleted none of its own folders (a part download).
+            sys::remove_temp_dirs_of(child.id());
+            term::say(&format!("\r\x1b[2K  {YELLOW}■ cancelled (an installer that asked for admin rights keeps running){RESET}"));
+            break Ended::Cancelled;
+        }
+        term::say(&format!("\r\x1b[2K  {YELLOW}! press Esc again within 5 s to cancel: it stops mid-step{RESET}"));
+    };
+    // A child killed mid-redraw leaves the cursor hidden and the frame unfinished.
+    if tty {
+        term::raw("\x1b[?2026l\x1b[?25h");
+    }
+    Ok(out)
+}
+
+/// The child's side: `update __install <name> <result handle> <log>`, with the check on stdin.
+pub fn install_one(args: &[String]) -> Result<()> {
+    use std::io::{Read, Write};
+    use std::os::windows::io::FromRawHandle;
+    let [name, handle, log] = args else { return Err(anyhow!("usage: update __install <name> <result handle> <log>")) };
+    // Made non-inheritable first, so nothing the install starts keeps the pipe open.
+    let handle = handle.parse::<usize>().context("the result handle isn't a number")? as std::os::windows::io::RawHandle;
+    if !set_inherit(handle, false) {
+        return Err(anyhow!("the result pipe isn't open"));
+    }
+    // SAFETY: the parent passed this handle for this process alone; nothing else in this process
+    // owns it, and the call above showed it is a live handle.
+    let mut result = unsafe { std::fs::File::from_raw_handle(handle) };
+    if state::refuse_links(Path::new(log).parent().unwrap_or(Path::new("."))).is_ok() {
+        let _ = term::open_log(Path::new(log));
+    }
+    // The parent owns the screen: a panic here only prints its message, and leaves the menu's
+    // alternate screen and raw keys alone.
+    let _ = std::panic::take_hook();
+    let r = std::panic::catch_unwind(|| -> Result<&'static str> {
+        let mut text = String::new();
+        std::io::stdin().take(state::MAX_STATE).read_to_string(&mut text).context("couldn't read the check")?;
+        let c: Check = serde_json::from_str(&text)?;
+        let ps = providers::load(&providers::config_path())?;
+        let p = ps.iter().find(|p| &p.meta().name == name).ok_or_else(|| anyhow!("no provider named {name}"))?;
+        if c.uninstalling() {
+            p.uninstall(&c)?;
+            Ok("uninstalled")
+        } else {
+            p.install(&c)?;
+            Ok("updated")
+        }
+    });
+    let text = match r {
+        Ok(Ok(s)) => s.to_string(),
+        Ok(Err(e)) => format!("failed: {}", step::reason(&e)),
+        Err(p) => format!("failed: the install panicked: {}", step::panic_text(p.as_ref())),
+    };
+    // One write, cut to a size the parent keeps whole.
+    let text = term::cut(&text, 8 * 1024); // allowed: a cap on what the child sends back; its log has it whole
+    result.write_all(text.as_bytes())?;
+    term::close_log();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_stop_within_5_s_cancels_and_a_late_one_rearms() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mut arm = Arm::default();
+        assert!(!arm.press(t));
+        assert!(!arm.press(t + s(6)), "too late: arms again");
+        assert!(arm.press(t + s(10)));
+        let key = |code, m| KeyEvent::new(code, m);
+        assert!(is_stop(&key(KeyCode::Esc, KeyModifiers::NONE)));
+        assert!(is_stop(&key(KeyCode::Char('c'), KeyModifiers::CONTROL)));
+        assert!(!is_stop(&key(KeyCode::Char('c'), KeyModifiers::NONE)));
+    }
+}

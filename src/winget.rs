@@ -1,0 +1,647 @@
+//! winget: the shared package table, checks, installs, versions and release notes.
+
+use crate::check::{self, Found};
+use crate::step::{self, fail_detail};
+use crate::sys;
+use crate::tool::{self, ToolError};
+use anyhow::{Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// No applicable upgrade: fine when the check was stale.
+pub const NO_UPGRADE: i32 = -1978335189;
+/// Installed, but Windows must restart to finish (VC++ redistributables).
+pub const RESTART: i32 = -1978334967;
+/// "No installed package found": `upgrade` can't find some portable installs.
+pub const NOT_FOUND: i32 = -1978335212;
+
+const COMMON: &[&str] = &["--accept-source-agreements", "--disable-interactivity"];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+pub struct Package {
+    pub id: String,
+    pub version: String,
+    /// Empty when current.
+    pub available: String,
+    /// The name winget shows (it may end in … when long).
+    #[serde(default)]
+    pub name: String,
+    /// "winget", "msstore", or empty for a program winget only found installed.
+    #[serde(default)]
+    pub source: String,
+}
+
+/// Every package winget lists. One `winget list` serves every check: the first runs it and
+/// caches it for two minutes, the others wait and read the cache. Installs clear the cache.
+pub fn table() -> Result<Vec<Package>> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let f = crate::state::winget_list();
+    if let Some(rows) = cached(&f) {
+        return Ok(rows);
+    }
+    let mut args = vec!["list"];
+    args.extend(COMMON);
+    let rows = parse_list(&tool::run("winget", &args)?);
+    if rows.is_empty() {
+        bail!("winget list printed no table");
+    }
+    let _ = crate::state::write_json(&f, &rows);
+    Ok(rows)
+}
+
+/// The rows of the cache file when it is under two minutes old. Any process of the user can
+/// write it, so the rows are cleaned as freshly parsed ones are.
+fn cached(f: &std::path::Path) -> Option<Vec<Package>> {
+    let m = std::fs::metadata(f).ok()?;
+    if !m.modified().ok()?.elapsed().is_ok_and(|age| age < Duration::from_secs(120)) {
+        return None;
+    }
+    let rows = crate::state::read_json::<Vec<Package>>(f).ok().flatten()?;
+    Some(rows.into_iter().map(Package::sanitized).collect())
+}
+
+impl Package {
+    fn sanitized(self) -> Package {
+        let s = crate::term::sanitize;
+        Package { id: s(&self.id), version: s(&self.version), available: s(&self.available), name: s(&self.name), source: s(&self.source) }
+    }
+}
+
+pub fn clear_cache() {
+    let _ = std::fs::remove_file(crate::state::winget_list());
+}
+
+/// Parses winget's fixed-width table. Column starts come from the header line; the spinner
+/// winget draws before it ends in a carriage return, so only the text after the last one counts.
+/// winget pads by console columns, so a line is read as columns: a wide character (a name in
+/// Chinese) takes its column and an empty one after it.
+pub fn parse_list(lines: &[String]) -> Vec<Package> {
+    let as_columns = |l: &String| -> Vec<Option<char>> {
+        let text = crate::term::sanitize(l.rsplit('\r').next().unwrap_or(""));
+        text.chars().flat_map(|c| std::iter::once(Some(c)).chain((crate::term::col_width(c) > 1).then_some(None))).collect()
+    };
+    let lines: Vec<Vec<Option<char>>> = lines.iter().map(as_columns).collect();
+    let text = |l: &[Option<char>]| l.iter().flatten().collect::<String>();
+    let header = regex::Regex::new(r"^Name\s+Id\s+Version").unwrap();
+    let Some(h) = lines.iter().position(|l| header.is_match(&text(l))) else { return vec![] };
+    let head = text(&lines[h]);
+    let col = |name: &str| head.find(name).map(|b| crate::term::cols(&head[..b]));
+    let (Some(id), Some(ver)) = (col("Id"), col("Version")) else { return vec![] };
+    let src = col("Source");
+    let av = col("Available").or(src);
+    let cut = |l: &[Option<char>], from: Option<usize>, to: Option<usize>| -> String {
+        let Some(from) = from else { return String::new() };
+        if l.len() <= from {
+            return String::new();
+        }
+        let end = to.filter(|&t| t <= l.len()).unwrap_or(l.len());
+        text(&l[from..end.max(from)]).trim().to_string()
+    };
+    let mut rows = Vec::new();
+    for l in lines.iter().skip(h + 2) {
+        if l.len() < ver {
+            continue;
+        }
+        rows.push(Package {
+            id: cut(l, Some(id), Some(ver)),
+            version: cut(l, Some(ver), av),
+            available: if av != src { cut(l, av, src) } else { String::new() },
+            name: cut(l, Some(0), Some(id)),
+            source: cut(l, src, None),
+        });
+    }
+    rows
+}
+
+/// The check of a winget package. `any_major`: the program's major version is not a
+/// compatibility promise (a program numbered by year).
+pub fn check(id: &str, any_major: bool) -> Result<Found> {
+    Ok(check_in(&table()?, id, any_major))
+}
+
+pub fn check_in(table: &[Package], id: &str, any_major: bool) -> Found {
+    // A program can be installed twice under one id (an old 32-bit copy beside a newer
+    // 64-bit one): the newest is the one in use, and the row says the other is there.
+    // winget itself takes an id in any case.
+    let all: Vec<&Package> = table.iter().filter(|p| p.id.eq_ignore_ascii_case(id)).collect();
+    let Some(mut row) = all.first().copied() else { return Found::default() };
+    for r in &all {
+        if check::newer(&r.version, &row.version) {
+            row = r;
+        }
+    }
+    let mut f = Found {
+        installed: Some(row.version.clone()),
+        latest: Some(if row.available.is_empty() { row.version.clone() } else { row.available.clone() }),
+        update: !row.available.is_empty(),
+        ..Default::default()
+    };
+    f.hold_major(any_major);
+    let others: Vec<&str> = all.iter().filter(|p| !std::ptr::eq(**p, row)).map(|p| p.version.as_str()).collect();
+    if !others.is_empty() {
+        f.add_warning(format!("also installed: {}", others.join(", ")));
+    }
+    f
+}
+
+/// Installs or upgrades a package in a step. winget asks for UAC itself when a package installs
+/// for the whole machine. `version` (the menu's v key) installs that version with
+/// `winget install --force`, as `upgrade` refuses one older than the installed.
+pub fn install(id: &str, verb: &str, extra: &[String], version: Option<&str>) -> Result<()> {
+    let mut verb = verb.to_string();
+    let mut extra: Vec<String> = extra.to_vec();
+    if let Some(v) = version {
+        verb = "install".into();
+        extra.extend(["--version".into(), v.into(), "--force".into()]);
+        // `install` defaults to a per-user install, which puts a second copy beside one made for
+        // the whole machine instead of replacing it.
+        if let Some(scope) = installed_scope(id) {
+            extra.extend(["--scope".into(), scope.into()]);
+        }
+    }
+    // No UAC hint here: most winget installs raise none, and the run as administrator below names
+    // its own.
+    let title = format!("winget {verb} {id}{}", version.map(|v| format!(" {v}")).unwrap_or_default());
+    step::step(&title, || {
+        let started = Instant::now();
+        let _watch = crate::delivery::Watch::start();
+        let args = |verb: &str| -> Vec<String> {
+            let mut a: Vec<String> = [verb, "--id", id, "--exact", "--silent", "--accept-package-agreements"].map(String::from).to_vec();
+            a.extend(COMMON.iter().map(|s| s.to_string()));
+            a.extend(extra.iter().cloned());
+            a
+        };
+        let mut used = args(&verb);
+        let (mut code, mut out) = run_args(&used)?;
+        if code == NOT_FOUND && verb == "upgrade" {
+            // `upgrade` can't find some portable installs that `winget list` shows with an
+            // update across a major version; `install` finds them and upgrades in place.
+            step::show("upgrade can't find the install; trying winget install");
+            used = args("install");
+            (code, out) = run_args(&used)?;
+        }
+        let ok = [0, NO_UPGRADE, RESTART];
+        if !ok.contains(&code) {
+            (code, out) = retry_elevated(winget_error(code, &out, Some(started)), &used, &ok)?;
+        }
+        clear_cache();
+        remove_downloads(id, &sys::temp().join("WinGet"));
+        if code == NO_UPGRADE && version.is_none() {
+            // Fine only when the check was stale. If winget still lists a newer version, it
+            // refused it, often because the installed copy came from another installer type.
+            if let Some(p) = table()?.into_iter().find(|p| p.id.eq_ignore_ascii_case(id)).filter(|p| !p.available.is_empty()) {
+                bail!("{}", not_applied(&p, &last_line(&out)));
+            }
+        }
+        step::note(if code == RESTART { "installed; restart Windows to finish".to_string() } else { last_line(&out) });
+        Ok(())
+    })
+}
+
+/// Whether the install of `id` that update follows (the newest) was made for this user or for
+/// the machine, from Windows' lists of installed programs. None when it can't tell.
+fn installed_scope(id: &str) -> Option<&'static str> {
+    let table = table().ok()?;
+    let version = check_in(&table, id, false).installed?;
+    let row = table.iter().find(|p| p.id.eq_ignore_ascii_case(id) && p.version == version)?;
+    let re = regex::Regex::new(&format!("^{}$", regex::escape(&row.name))).ok()?;
+    scope_of(&sys::installed_programs(&re, true, false), &sys::installed_programs(&re, false, true), &version)
+}
+
+/// "user" or "machine": the one list that has `version`.
+fn scope_of(user: &[sys::Installed], machine: &[sys::Installed], version: &str) -> Option<&'static str> {
+    let has = |l: &[sys::Installed]| l.iter().any(|i| i.version == version);
+    match (has(user), has(machine)) {
+        (true, false) => Some("user"),
+        (false, true) => Some("machine"),
+        _ => None,
+    }
+}
+
+fn not_applied(p: &Package, said: &str) -> String {
+    format!(
+        "winget lists {} but won't install it over {} on this PC: {said} Uninstalling it and installing it again moves it to the package's current installer.",
+        p.available, p.version
+    )
+}
+
+pub fn uninstall(id: &str) -> Result<()> {
+    step::step(&format!("winget uninstall {id}"), || {
+        let started = Instant::now();
+        let mut args: Vec<String> = ["uninstall", "--id", id, "--exact", "--silent"].map(String::from).to_vec();
+        args.extend(COMMON.iter().map(|s| s.to_string()));
+        let (code, mut out) = run_args(&args)?;
+        if code != 0 {
+            out = retry_elevated(winget_error(code, &out, Some(started)), &args, &[0])?.1;
+        }
+        clear_cache();
+        remove_downloads(id, &sys::temp().join("WinGet"));
+        step::note(last_line(&out));
+        Ok(())
+    })
+}
+
+fn run_args(args: &[String]) -> Result<(i32, Vec<String>)> {
+    tool::run_code("winget", &args.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// When `e` says the installer needs admin rights (MSI error 1730: an install made for all users,
+/// which only an administrator can remove), runs the same winget command again as administrator,
+/// in a window of its own where winget shows its progress. Any other error, or one while already
+/// elevated, comes back as it is.
+fn retry_elevated(e: anyhow::Error, args: &[String], ok: &[i32]) -> Result<(i32, Vec<String>)> {
+    if !needs_admin(&e.to_string()) || sys::is_elevated() {
+        return Err(e);
+    }
+    // Only the app's own alias: a winget.cmd earlier on PATH must not get the admin prompt. The
+    // alias can't be signature-checked (WinVerifyTrust can't open it), so its place is the check.
+    let winget = sys::local_app_data().join(r"Microsoft\WindowsApps\winget.exe");
+    if !winget.exists() {
+        return Err(e);
+    }
+    step::show("it needs admin rights: running winget as administrator (accept the UAC prompt)");
+    let started = Instant::now();
+    let quoted: Vec<String> = args.iter().map(|a| sys::quote_arg(a)).collect();
+    let code = sys::run_elevated(&winget, &quoted.join(" "))?;
+    if ok.contains(&code) {
+        return Ok((code, vec!["done as administrator".into()]));
+    }
+    let reason = msi_error(started.elapsed()).map(|h| format!(": {h}")).unwrap_or_default();
+    bail!("winget failed as administrator too (code {code}){reason}")
+}
+
+pub fn needs_admin(reason: &str) -> bool {
+    reason.contains("Error 1730")
+}
+
+fn last_line(out: &[String]) -> String {
+    let l = out.iter().map(|l| l.rsplit('\r').next().unwrap_or("").trim()).rfind(|l| !l.is_empty()).unwrap_or("");
+    l.trim_start_matches(|c: char| !c.is_alphanumeric()).to_string()
+}
+
+/// winget leaves each installer it downloads in %TEMP%\WinGet\<id>.<version>, some of them
+/// hundreds of MB. After a successful install, every version's folder of the package goes; a failed
+/// install never gets here, so its download stays for a look.
+pub fn remove_downloads(id: &str, root: &Path) {
+    let Ok(dir) = std::fs::read_dir(root) else { return };
+    let re = regex::Regex::new(&format!(r"(?i)^{}\.\d", regex::escape(id))).unwrap();
+    for e in dir.flatten() {
+        if e.path().is_dir() && re.is_match(&e.file_name().to_string_lossy()) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Turns a failed winget run into a short reason. When the installer itself failed, winget
+/// prints only its exit code and log path, so the reason comes from the installer's log; the log
+/// path shows dimmed under the reason. An MSI that fails (1603 and its kin) says why only in the
+/// Application event log, so the reason comes from there, for runs since `started`.
+pub fn winget_error(code: i32, out: &[String], started: Option<Instant>) -> anyhow::Error {
+    let lines: Vec<String> = out.iter().map(|l| l.rsplit('\r').next().unwrap_or("").trim().to_string()).filter(|l| !l.is_empty()).collect();
+    if lines.is_empty() {
+        return ToolError { exe: "winget".into(), code, output: out.to_vec() }.into();
+    }
+    let text = lines.join(" ");
+    let failed =
+        regex::Regex::new(r"(Installer|Uninstall) failed with exit code: (-?\d+)").unwrap().captures(&text).map(|c| (c[1].to_string(), c[2].to_string()));
+    let log = regex::Regex::new(r"Installer log is available at: (\S.*?\.log)").unwrap().captures(&text).map(|c| c[1].to_string());
+    let detail: Vec<String> = log.iter().map(|l| format!("installer log: {l}")).collect();
+    let msg = match &failed {
+        Some((what, ic)) => {
+            let mut hint = log.as_ref().and_then(|l| read_tail(Path::new(l), LOG_TAIL).ok()).and_then(|b| installer_hint(&decode(&b)));
+            if hint.is_none() && ic.starts_with("16") {
+                hint = started.and_then(|s| msi_error(s.elapsed()));
+            }
+            let what = if what == "Uninstall" { "removing the installed version failed" } else { "the installer failed" };
+            format!("{what} (exit code {ic}){}", hint.map(|h| format!(": {h}")).unwrap_or_default())
+        }
+        None => format!("winget failed (code {code}): {}", lines.last().unwrap()),
+    };
+    fail_detail(msg, detail)
+}
+
+/// The newest Windows Installer error in the Application event log from the last `within`.
+fn msi_error(within: Duration) -> Option<String> {
+    let ms = within.as_millis() + 5000;
+    let query = format!("/q:*[System[Provider[@Name='MsiInstaller'] and EventID>=11000 and TimeCreated[timediff(@SystemTime) <= {ms}]]]");
+    let out = tool::run(&sys::system_exe("wevtutil.exe").to_string_lossy(), &["qe", "Application", &query, "/c:1", "/rd:true", "/f:text"]).ok()?;
+    parse_msi_event(&out)
+}
+
+/// "Error 1730. You must be an Administrator to remove this application." from wevtutil's text
+/// form of an MsiInstaller event: the first two sentences after the product name.
+pub fn parse_msi_event(out: &[String]) -> Option<String> {
+    let i = out.iter().position(|l| l.trim() == "Description:")?;
+    let d = out[i + 1..].iter().map(|l| l.trim()).find(|l| !l.is_empty())?;
+    let d = d.split_once(" -- ").map_or(d, |(_, r)| r);
+    let two: Vec<&str> = d.splitn(3, ". ").take(2).collect();
+    let s = two.join(". ");
+    Some(if s.ends_with('.') { s } else { format!("{s}.") })
+}
+
+/// Installer logs are UTF-16 or UTF-8.
+/// The most of an installer's log read for its reason, from the end, where the reason is: the
+/// log's path comes from winget's output, and a log can be any size.
+const LOG_TAIL: u64 = 4 << 20;
+
+/// The last `cap` bytes of a file, behind its byte order mark when it has one, cut on a whole
+/// UTF-16 unit, so `decode` reads the tail as it would the whole file.
+fn read_tail(path: &Path, cap: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    let mut bom = [0u8; 2];
+    let has_bom = len >= 2 && f.read_exact(&mut bom).is_ok() && bom == [0xFF, 0xFE];
+    let skip = len.saturating_sub(cap).max(if has_bom { 2 } else { 0 });
+    let skip = if has_bom { skip + (skip % 2) } else { skip };
+    f.seek(SeekFrom::Start(skip))?;
+    let mut b = if has_bom { bom.to_vec() } else { Vec::new() };
+    f.take(cap).read_to_end(&mut b)?;
+    Ok(b)
+}
+
+fn decode(b: &[u8]) -> Vec<String> {
+    let s = if b.len() >= 2 && b[0] == 0xFF && b[1] == 0xFE {
+        String::from_utf16_lossy(&b[2..].chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect::<Vec<_>>())
+    } else {
+        String::from_utf8_lossy(b).into_owned()
+    };
+    s.lines().map(str::to_string).collect()
+}
+
+/// The reason in an installer's log, or None. Inno Setup installers (Git and many others) log
+/// the message box they would have shown, then cancel, when run silently. Lines naming a process
+/// by PID are counted per program ("12 helper.exe"), and the "cancel to abandon" line is dropped.
+pub fn installer_hint(log: &[String]) -> Option<String> {
+    let i = log.iter().rposition(|l| l.contains("suppressed message box"))?;
+    let date = regex::Regex::new(r"^\d{4}-\d\d-\d\d ").unwrap();
+    let pid = regex::Regex::new(r"^(\S+) \(PID \d+\)$").unwrap();
+    let mut parts: Vec<String> = Vec::new();
+    let mut procs: Vec<(String, usize)> = Vec::new();
+    let flush = |procs: &mut Vec<(String, usize)>, parts: &mut Vec<String>| {
+        if !procs.is_empty() {
+            parts.push(procs.iter().map(|(n, c)| format!("{c} {n}")).collect::<Vec<_>>().join(", ") + ".");
+            procs.clear();
+        }
+    };
+    for l in &log[i + 1..] {
+        if date.is_match(l) {
+            break;
+        }
+        let l = l.trim();
+        if l.is_empty() || l.starts_with("Alternatively, cancel") {
+            continue;
+        }
+        if let Some(c) = pid.captures(l) {
+            match procs.iter_mut().find(|(n, _)| n == &c[1]) {
+                Some(p) => p.1 += 1,
+                None => procs.push((c[1].to_string(), 1)),
+            }
+            continue;
+        }
+        flush(&mut procs, &mut parts);
+        parts.push(l.to_string());
+    }
+    flush(&mut procs, &mut parts);
+    Some(parts.join(" "))
+}
+
+fn show(id: &str, versions: bool) -> Result<Vec<String>> {
+    let mut args = vec!["show", "--id", id, "--exact"];
+    if versions {
+        args.push("--versions");
+    }
+    args.extend(COMMON);
+    tool::run("winget", &args)
+}
+
+fn field(out: &[String], name: &str) -> Option<String> {
+    // "<name>:" then white space and a value, as `^name:\s*(\S.*)$` reads it.
+    out.iter().find_map(|l| {
+        let v = l.trim_end().strip_prefix(name)?.strip_prefix(':')?.trim_start();
+        (!v.is_empty()).then(|| v.to_string())
+    })
+}
+
+/// The version winget offers, from `winget show`.
+pub fn shown_version(id: &str) -> Result<String> {
+    field(&show(id, false)?, "Version").ok_or_else(|| anyhow!("winget show printed no version for {id}"))
+}
+
+/// The release notes of the version winget offers. Some manifests carry an older version's
+/// notes URL (Graphviz 16 pointed at 14's); then the release list it belongs to is opened
+/// instead, or the homepage when the URL isn't a GitHub or GitLab release.
+pub fn notes_url(id: &str) -> Result<Option<String>> {
+    let out = show(id, false)?;
+    let v = field(&out, "Version").unwrap_or_default();
+    Ok(pick_notes_url(&v, field(&out, "Release Notes Url").as_deref(), field(&out, "Homepage").as_deref()))
+}
+
+pub fn pick_notes_url(version: &str, notes: Option<&str>, homepage: Option<&str>) -> Option<String> {
+    let Some(notes) = notes else { return homepage.map(str::to_string) };
+    if url_names_version(notes, version) {
+        return Some(notes.into());
+    }
+    for re in [r"^(.*/releases)/tag/[^/]+$", r"^(.*/-/releases)/[^/]+$"] {
+        if let Some(c) = regex::Regex::new(re).unwrap().captures(notes) {
+            return Some(c[1].to_string());
+        }
+    }
+    Some(homepage.unwrap_or(notes).to_string())
+}
+
+/// Whether `url` names `version`: any "-" part of it, or that part's first three numbers
+/// ("23.1.8-20261215" is in ".../tag/20261215"; "2.56.1.2" is in ".../tag/v2.56.1.windows.2").
+pub fn url_names_version(url: &str, version: &str) -> bool {
+    version.split('-').filter(|p| !p.is_empty()).any(|part| {
+        let three = part.split('.').take(3).collect::<Vec<_>>().join(".");
+        url.contains(part) || (three.contains('.') && url.contains(&three))
+    })
+}
+
+/// Every version winget knows of the package, newest first.
+pub fn versions(id: &str) -> Result<Vec<String>> {
+    parse_versions(&show(id, true)?).ok_or_else(|| anyhow!("winget printed no version list for {id}"))
+}
+
+pub fn parse_versions(out: &[String]) -> Option<Vec<String>> {
+    let dash = regex::Regex::new(r"^-{3,}\s*$").unwrap();
+    let i = out.iter().position(|l| dash.is_match(l.rsplit('\r').next().unwrap_or("")))?;
+    Some(out[i + 1..].iter().map(|l| crate::term::sanitize(l.trim())).filter(|l| !l.is_empty()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(s: &str) -> Vec<String> {
+        s.lines().map(str::to_string).collect()
+    }
+
+    const LIST: &str = "   - \r   \\ \rName                 Id                    Version   Available Source
+------------------------------------------------------------------------------
+acme                 acme.tool             1.8.1     1.8.2     winget
+Fabrikam 3.0.2       Fabrikam.Studio       3.0.2               winget
+Fabrikam 3.7.8       Fabrikam.Studio       3.7.8     4.0.2     winget
+Some ARP thing       ARP-Machine-X64-x     Unknown
+";
+
+    #[test]
+    fn cached_rows_are_sanitized_on_read() {
+        let f = std::env::temp_dir().join(format!("update-winget-cache-{}.json", std::process::id()));
+        let row = Package { id: "a.b\u{1b}]0;x\u{7}".into(), version: "1\u{202e}2".into(), name: "n".into(), ..Default::default() };
+        crate::state::write_json(&f, &vec![row]).unwrap();
+        let rows = cached(&f).unwrap();
+        let _ = std::fs::remove_file(&f);
+        assert_eq!((rows[0].id.as_str(), rows[0].version.as_str()), ("a.b]0;x", "12"));
+    }
+
+    #[test]
+    fn a_field_is_the_text_after_its_name_and_colon() {
+        let out = lines("Version: 1.2.3 \nHomepage:\nRelease Notes Url:   https://x/y\nVersionX: 9");
+        assert_eq!(field(&out, "Version").as_deref(), Some("1.2.3"));
+        assert_eq!(field(&out, "Homepage"), None);
+        assert_eq!(field(&out, "Release Notes Url").as_deref(), Some("https://x/y"));
+        assert_eq!(field(&out, "Release"), None);
+    }
+
+    #[test]
+    fn the_list_table_parses_by_its_header() {
+        let rows = parse_list(&lines(LIST));
+        assert_eq!(
+            rows[0],
+            Package { id: "acme.tool".into(), version: "1.8.1".into(), available: "1.8.2".into(), name: "acme".into(), source: "winget".into() }
+        );
+        assert_eq!((rows[3].name.as_str(), rows[3].source.as_str()), ("Some ARP thing", ""));
+        assert_eq!(rows[1].available, "");
+        assert_eq!(rows[3].version, "Unknown");
+    }
+
+    #[test]
+    fn a_row_with_a_wide_name_parses_by_columns() {
+        // As winget prints it: padded by console columns, so the four wide characters take eight.
+        let head = format!("{:<20}{:<34}{:<10}Source", "Name", "Id", "Version");
+        let wide = format!("鬼谷八荒 Tale{}{:<34}1.0", " ".repeat(20 - 13), "Steam App 1468810");
+        let plain = format!("{:<20}{:<34}{:<10}winget", "Plain name", "Acme.Plain", "2.0");
+        let table = format!("{head}\n{}\n{wide}\n{plain}\n", "-".repeat(70));
+        let rows = parse_list(&lines(&table));
+        assert_eq!((rows[0].name.as_str(), rows[0].id.as_str(), rows[0].version.as_str()), ("鬼谷八荒 Tale", "Steam App 1468810", "1.0"));
+        assert_eq!((rows[1].id.as_str(), rows[1].source.as_str()), ("Acme.Plain", "winget"));
+    }
+
+    #[test]
+    fn a_picked_version_keeps_the_scope_of_the_install_it_replaces() {
+        let at = |v: &str| vec![sys::Installed { name: "Obsidian".into(), version: v.into() }];
+        assert_eq!(scope_of(&[], &at("1.15.1"), "1.15.1"), Some("machine"));
+        assert_eq!(scope_of(&at("1.15.1"), &[], "1.15.1"), Some("user"));
+        // The newest is per-machine, an older copy per-user: the newest decides.
+        assert_eq!(scope_of(&at("1.14.5"), &at("1.15.1"), "1.15.1"), Some("machine"));
+        assert_eq!(scope_of(&at("1.15.1"), &at("1.15.1"), "1.15.1"), None, "both: let winget pick");
+        assert_eq!(scope_of(&[], &[], "1.15.1"), None);
+    }
+
+    #[test]
+    fn two_installs_follow_the_newest_and_warn() {
+        let f = check_in(&parse_list(&lines(LIST)), "Fabrikam.Studio", false);
+        assert_eq!(f.installed.as_deref(), Some("3.7.8"));
+        assert!(f.update && f.skip_select);
+        let w = f.warning.unwrap();
+        assert!(w.contains("major version 3 → 4") && w.ends_with("also installed: 3.0.2"), "{w}");
+        let one = check_in(&parse_list(&lines(LIST)), "acme.tool", false);
+        assert!(one.update && !one.skip_select && one.warning.is_none());
+        assert!(check_in(&[], "x", false).installed.is_none());
+    }
+
+    #[test]
+    fn an_id_matches_in_any_case() {
+        let f = check_in(&parse_list(&lines(LIST)), "ACME.Tool", false);
+        assert!(f.installed.is_some() && f.update);
+    }
+
+    #[test]
+    fn versions_come_after_the_dashes() {
+        let out = lines("Found acme [acme.tool]\nVersion\n-------\n1.8.2\n1.8.1\n\n");
+        assert_eq!(parse_versions(&out).unwrap(), ["1.8.2", "1.8.1"]);
+        let out = lines("Version\n-------\n1.8.2\u{1b}]0;title\u{7}\n");
+        assert_eq!(parse_versions(&out).unwrap(), ["1.8.2]0;title"]);
+        assert!(parse_versions(&lines("No package found")).is_none());
+    }
+
+    #[test]
+    fn notes_url_falls_back_to_the_release_list() {
+        let gh = "https://github.com/x/y/releases/tag/14.0.0";
+        assert_eq!(pick_notes_url("16.1", Some(gh), Some("https://h")).unwrap(), "https://github.com/x/y/releases");
+        assert_eq!(pick_notes_url("23.1.8-20261215", Some("https://g/releases/tag/20261215"), None).unwrap(), "https://g/releases/tag/20261215");
+        assert_eq!(pick_notes_url("2.56.1.2", Some("https://g/tag/v2.56.1.build.2"), None).unwrap(), "https://g/tag/v2.56.1.build.2");
+        assert_eq!(pick_notes_url("1", None, Some("https://h")).unwrap(), "https://h");
+        assert_eq!(pick_notes_url("2", Some("https://n/1"), Some("https://h")).unwrap(), "https://h");
+    }
+
+    #[test]
+    fn installer_hint_counts_processes() {
+        let log = lines(
+            "2026-01-01 10:00:00.000   Defaulting to Yes for suppressed message box (Yes/No):
+Setup has detected that the following applications are running:
+helper.exe (PID 1)
+helper.exe (PID 2)
+agent.exe (PID 3)
+Alternatively, cancel to abandon.
+2026-01-01 10:00:01.000   Log closed.",
+        );
+        assert_eq!(installer_hint(&log).unwrap(), "Setup has detected that the following applications are running: 2 helper.exe, 1 agent.exe.");
+    }
+
+    #[test]
+    fn a_long_log_is_read_from_its_end_in_either_encoding() {
+        let dir = crate::sys::new_temp_dir("log-tail").unwrap();
+        let text = format!("{}\nlast line\n", "x".repeat(999));
+        let utf8 = dir.join("a.log");
+        std::fs::write(&utf8, &text).unwrap();
+        assert_eq!(decode(&read_tail(&utf8, 11).unwrap()), ["", "last line"]);
+        let utf16 = dir.join("b.log");
+        let mut b = vec![0xFF, 0xFE];
+        b.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(&utf16, &b).unwrap();
+        // An odd cap still lands on a whole character: 10 of them.
+        assert_eq!(decode(&read_tail(&utf16, 21).unwrap()), ["last line"]);
+        assert_eq!(decode(&read_tail(&utf16, 1 << 20).unwrap()).last().unwrap(), "last line");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_installer_names_its_log() {
+        let e = winget_error(-1, &lines("Installer failed with exit code: 5\nInstaller log is available at: C:\\nope\\x.log"), None);
+        assert_eq!(e.to_string(), "the installer failed (exit code 5)");
+        let d = e.downcast_ref::<crate::step::Detailed>().unwrap();
+        assert_eq!(d.detail, ["installer log: C:\\nope\\x.log"]);
+        let e = winget_error(-1978335184, &lines("Uninstall failed with exit code: 1603"), None);
+        assert_eq!(e.to_string(), "removing the installed version failed (exit code 1603)");
+    }
+
+    #[test]
+    fn an_msi_event_gives_the_reason() {
+        let ev = lines(
+            "Event[0]\n  Source: MsiInstaller\n  Event ID: 11730\n  Description: \nProduct: Fabrikam Server 8.0.4 (64 bit) -- Error 1730. You must be an Administrator to remove this application. To remove this application, you can log on as an Administrator. ",
+        );
+        assert_eq!(parse_msi_event(&ev).unwrap(), "Error 1730. You must be an Administrator to remove this application.");
+        assert_eq!(parse_msi_event(&lines("No events")), None);
+    }
+
+    #[test]
+    fn downloads_of_the_package_go() {
+        let root = std::env::temp_dir().join(format!("update-test-wg-{}", std::process::id()));
+        for d in ["acme.tool.1.8.2", "acme.tool.1.8.1", "acme.toolx.1.0", "other.1.0"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        // winget's id is case-blind, and the folder can use another case than the list.
+        remove_downloads("ACME.Tool", &root);
+        let mut left: Vec<String> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["acme.toolx.1.0", "other.1.0"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
