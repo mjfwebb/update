@@ -797,7 +797,8 @@ mod tests {
         for who in ["SYSTEM", "Administrators"] {
             assert!(text.contains(who), "{who} missing:\n{text}");
         }
-        for not in ["Users", "Everyone", "Authenticated", "(I)"] {
+        // Whole entries, as "name:(rights)": the folder's own path can hold "Users" (C:\Users\...).
+        for not in [r"BUILTIN\Users:", "Everyone:", "Authenticated Users:", "(I)"] {
             assert!(!text.contains(not), "{not} present:\n{text}");
         }
         // The owner can still use the folder.
