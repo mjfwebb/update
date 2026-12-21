@@ -18,7 +18,7 @@ fn upgrade_each(c: &Check, exe: &str, verb: &[&str], ok: fn(&str) -> bool, versi
         args.push(&install);
         step::step(&format!("{exe} {}", args.join(" ")), || {
             // Captured under a limit, not shown live: inside a step a tool's output would scroll
-            // under it, with stderr mixed into the JSON, and a hung list would hold the run.
+            // under it, and a hung list would hold the run.
             let read = || tool::with_limit(tool::VERSION_LIMIT, || version(&install));
             let before = read();
             tool::run(exe, &args)?;
@@ -58,7 +58,7 @@ fn pipx_name(name: &str) -> bool {
 /// `pipx list --json` and `pipx list --outdated --json`. Exit code 1: a tool's environment has a
 /// problem, or pipx failed as a whole; the JSON says which.
 fn pipx_json(args: &[&str]) -> Result<serde_json::Value> {
-    first_json(&tool::run_ok("pipx", args, &[0, 1])?).ok_or_else(|| anyhow!("pipx printed no JSON"))
+    first_json(&tool::run_stdout("pipx", args, &[0, 1])?).ok_or_else(|| anyhow!("pipx printed no JSON"))
 }
 
 /// The installed version of each environment in `pipx list --json`.

@@ -119,7 +119,14 @@ const OUTPUT_CAP: u64 = 16 << 20;
 /// a limit, a program past it is ended with every process it started. When the program ends,
 /// so does anything it left running (a helper holding its output open), so a check leaves
 /// nothing behind.
-fn capture_in_job(mut c: Command, limit: Option<Duration>) -> Result<(i32, Vec<String>)> {
+fn capture_in_job(c: Command, limit: Option<Duration>) -> Result<(i32, Vec<String>)> {
+    let (code, mut lines, err) = capture_streams(c, limit)?;
+    lines.extend(err);
+    Ok((code, lines))
+}
+
+/// capture_in_job with stdout and stderr apart: (exit code, stdout lines, stderr lines).
+fn capture_streams(mut c: Command, limit: Option<Duration>) -> Result<(i32, Vec<String>, Vec<String>)> {
     let name = std::path::Path::new(c.get_program()).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().with_context(|| format!("couldn't start {name}"))?;
@@ -162,9 +169,19 @@ fn capture_in_job(mut c: Command, limit: Option<Duration>) -> Result<(i32, Vec<S
     if let Some(j) = &job {
         j.end();
     }
-    let mut lines = split_lines(&out.join().unwrap_or_default());
-    lines.extend(split_lines(&err.join().unwrap_or_default()));
-    Ok((status.code().unwrap_or(-1), lines))
+    Ok((status.code().unwrap_or(-1), split_lines(&out.join().unwrap_or_default()), split_lines(&err.join().unwrap_or_default())))
+}
+
+/// Runs a program for what it prints on stdout alone, such as JSON, which a warning on stderr
+/// would break. Never shown live. An exit code outside `ok` is an error carrying both streams.
+pub fn run_stdout(exe: &str, args: &[&str], ok: &[i32]) -> Result<Vec<String>> {
+    let mut c = command(exe)?;
+    c.args(args);
+    let (code, out, err) = capture_streams(c, LIMIT.get())?;
+    if !ok.contains(&code) {
+        return Err(ToolError { exe: exe.to_string(), code, output: out.into_iter().chain(err).collect() }.into());
+    }
+    Ok(out)
 }
 /// Runs a program and returns its exit code and output lines (stdout, then stderr). Inside a
 /// step with no time limit set, each line shows under the step's name as it arrives, and the
@@ -187,6 +204,13 @@ pub fn run_command(c: Command) -> Result<(i32, Vec<String>)> {
 /// side inside one step).
 pub fn capture(c: Command) -> Result<(i32, Vec<String>)> {
     capture_in_job(c, LIMIT.get())
+}
+
+/// capture for a value read from stdout alone: (exit code, stdout lines). A tool's notes on
+/// stderr ("npm warn ...", "go: downloading ...") never become the value.
+pub fn capture_stdout(c: Command) -> Result<(i32, Vec<String>)> {
+    let (code, out, _) = capture_streams(c, LIMIT.get())?;
+    Ok((code, out))
 }
 
 /// The longest a program may take to print its version.
@@ -420,6 +444,23 @@ fn mb(b: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_read_from_stdout_leaves_stderr_out() {
+        // npm prints its JSON on stdout and "npm warn ..." on stderr.
+        let script = "echo [1]& echo npm warn [2] 1>&2";
+        let merged = run("cmd", &["/c", script]).unwrap();
+        assert!(crate::providers::npm::json(&merged).is_err(), "{merged:?}");
+        assert_eq!(crate::providers::npm::json(&run_stdout("cmd", &["/c", script], &[0]).unwrap()).unwrap(), serde_json::json!([1]));
+        // Inside a step too, where run would show the lines live.
+        assert_eq!(step::step("json", || run_stdout("cmd", &["/c", script], &[0])).unwrap(), ["[1]"]);
+        let mut c = command("cmd").unwrap();
+        c.args(["/c", script]);
+        assert_eq!(capture_stdout(c).unwrap(), (0, vec!["[1]".to_string()]));
+        // A failure quotes both streams.
+        let e = run_stdout("cmd", &["/c", "echo out& echo why 1>&2& exit 3"], &[0]).unwrap_err().to_string();
+        assert!(e.contains("out") && e.contains("why"), "{e}");
+    }
 
     #[test]
     fn megabytes_round_and_never_overflow() {

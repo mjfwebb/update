@@ -178,8 +178,7 @@ fn npm_globals() -> Result<Vec<(String, String)>> {
     if crate::tool::which("npm").is_none() {
         return Ok(vec![]);
     }
-    let lines = crate::tool::run_ok("npm", &["ls", "-g", "--depth=0", "--json"], &[0, 1])?;
-    let v: serde_json::Value = serde_json::from_str(&lines.join("\n")).context("npm printed no JSON")?;
+    let v = crate::providers::npm::json(&crate::tool::run_stdout("npm", &["ls", "-g", "--depth=0", "--json"], &[0, 1])?)?;
     let clean = crate::term::sanitize;
     Ok(v["dependencies"].as_object().map(|d| d.iter().map(|(k, x)| (clean(k), clean(x["version"].as_str().unwrap_or("")))).collect()).unwrap_or_default())
 }
