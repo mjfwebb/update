@@ -87,6 +87,38 @@ pub(super) fn found(out: &[String]) -> Found {
     Found { warning, ..behind_set(format!("{toolchains} toolchains"), &old) }
 }
 
+/// What `rustup update` did with a nightly that `rustup check` offered: rustup skips a nightly
+/// that lacks a component the toolchain has (miri, say), tries up to 21 days back, and can stay
+/// where it was with exit code 0. `rustup check` ignores components, so the row stays offered;
+/// this says why. Reads rustup's "info: skipping nightly with missing component(s): a, b" and
+/// its summary "<toolchain> unchanged - rustc <version>" or "updated - rustc <version> (from ...)".
+fn held_note(name: &str, toolchain: &str, out: &[String]) -> Option<String> {
+    let mut missing: Vec<String> = Vec::new();
+    for l in out {
+        if let Some((_, list)) = l.split_once("skipping nightly with missing component") {
+            let list = list.trim_start_matches('s').trim_start_matches(':');
+            for c in list.split(',').map(|c| c.trim()).filter(|c| !c.is_empty()) {
+                if !missing.iter().any(|m| m == c) {
+                    missing.push(crate::term::sanitize(c));
+                }
+            }
+        }
+    }
+    let summary = out.iter().map(|l| l.trim()).find_map(|l| l.strip_prefix(toolchain)?.strip_prefix(' '))?;
+    let version = |rest: &str| short_version(rest.split(" (from ").next().unwrap_or(rest).trim_start_matches("rustc "));
+    let lacks = || format!("newer nightlies lack {}", missing.join(", "));
+    if let Some(rest) = summary.strip_prefix("unchanged - ") {
+        let v = crate::term::sanitize(&version(rest));
+        return Some(if missing.is_empty() {
+            format!("{name} stays at {v}: rustup found nothing newer to install")
+        } else {
+            format!("{name} stays at {v}: {}", lacks())
+        });
+    }
+    let rest = summary.strip_prefix("updated - ")?;
+    (!missing.is_empty()).then(|| format!("{name} moved to {}, not the newest: {}", crate::term::sanitize(&version(rest)), lacks()))
+}
+
 impl Provider for Rustup {
     fn meta(&self) -> &Meta {
         &self.meta
@@ -105,7 +137,13 @@ impl Provider for Rustup {
         // Checked again: a name from the check data becomes an argument.
         let (me, toolchains): (Vec<_>, Vec<_>) = outdated_where(c, plain_name).into_iter().partition(|t| t.1 == SELF);
         for (name, toolchain) in toolchains {
-            step::step(&format!("rustup update {name}"), || tool::run("rustup", &["update", &toolchain, "--no-self-update"]).map(|_| ()))?;
+            step::step(&format!("rustup update {name}"), || {
+                let out = tool::run("rustup", &["update", &toolchain, "--no-self-update"])?;
+                if let Some(n) = held_note(&name, &toolchain, &out) {
+                    step::note(n);
+                }
+                Ok(())
+            })?;
         }
         if !me.is_empty() {
             step::step("rustup self update", || tool::run("rustup", &["self", "update"]).map(|_| ()))?;
@@ -121,6 +159,34 @@ mod tests {
 
     fn lines(s: &str) -> Vec<String> {
         s.lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_nightly_rustup_kept_says_why() {
+        // rustup's wording from its source (src/cli/common.rs, src/dist/mod.rs); stderr's info
+        // lines come after stdout's summary in a captured run.
+        let tc = "nightly-x86_64-pc-windows-msvc";
+        let held = lines(
+            "\n  nightly-x86_64-pc-windows-msvc unchanged - rustc 1.101.0-nightly (c36f14571 2026-10-01)\n\n\
+             info: syncing channel updates for 'nightly-x86_64-pc-windows-msvc'\n\
+             info: skipping nightly with missing components: miri, rust-src\n\
+             info: skipping nightly with missing component: miri\n",
+        );
+        assert_eq!(held_note("nightly", tc, &held).as_deref(), Some("nightly stays at 1.101.0-nightly 2026-10-01: newer nightlies lack miri, rust-src"));
+        let moved = lines(
+            "  nightly-x86_64-pc-windows-msvc updated - rustc 1.102.0-nightly (aaa 2026-12-15) (from rustc 1.101.0-nightly (c36f14571 2026-10-01))\n\
+             info: skipping nightly with missing component: miri",
+        );
+        assert_eq!(held_note("nightly", tc, &moved).as_deref(), Some("nightly moved to 1.102.0-nightly 2026-12-15, not the newest: newer nightlies lack miri"));
+        // An ordinary update says nothing more; an unchanged one without a skip says so plainly.
+        let plain = lines("  nightly-x86_64-pc-windows-msvc updated - rustc 1.103.0-nightly (b 2026-12-20) (from rustc 1.101.0-nightly (c 2026-10-01))");
+        assert_eq!(held_note("nightly", tc, &plain), None);
+        let same = lines("  nightly-x86_64-pc-windows-msvc unchanged - rustc 1.101.0-nightly (c 2026-10-01)");
+        assert_eq!(held_note("nightly", tc, &same).as_deref(), Some("nightly stays at 1.101.0-nightly 2026-10-01: rustup found nothing newer to install"));
+        // Another toolchain's summary, or none, is not this one's.
+        let other = lines("  stable-x86_64-pc-windows-msvc unchanged - rustc 1.100.1 (a 2026-11-25)\ninfo: skipping nightly with missing component: miri");
+        assert_eq!(held_note("nightly", tc, &other), None);
+        assert_eq!(held_note("nightly", tc, &[]), None);
     }
 
     #[test]
