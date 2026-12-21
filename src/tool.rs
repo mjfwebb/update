@@ -281,6 +281,12 @@ const LIVE_LINES_KEPT: usize = 10_000;
 /// The longest line kept from a program; the rest of it, up to its end, is dropped.
 const LINE_CAP: usize = 64 << 10;
 
+/// A line of a program's output without its colour codes: a tool can colour a pipe (rustup with
+/// RUSTUP_TERM_COLOR=always, uv with CLICOLOR_FORCE), and every parser reads plain text.
+fn plain(b: &[u8]) -> String {
+    crate::term::strip_ansi(&String::from_utf8_lossy(b))
+}
+
 /// Reads a stream line by line, splitting on \n, \r\n and a lone \r (each redraw of a progress
 /// bar is a line of its own).
 pub fn read_lines(mut r: impl Read, mut each: impl FnMut(String)) {
@@ -299,7 +305,7 @@ pub fn read_lines(mut r: impl Read, mut each: impl FnMut(String)) {
             }
             after_cr = false;
             if b == b'\n' || b == b'\r' {
-                each(String::from_utf8_lossy(&line).into_owned());
+                each(plain(&line));
                 line.clear();
                 after_cr = b == b'\r';
             } else if line.len() < LINE_CAP {
@@ -308,14 +314,14 @@ pub fn read_lines(mut r: impl Read, mut each: impl FnMut(String)) {
         }
     }
     if !line.is_empty() {
-        each(String::from_utf8_lossy(&line).into_owned());
+        each(plain(&line));
     }
 }
 
 fn split_lines(b: &[u8]) -> Vec<String> {
     let mut v = Vec::new();
     // Plain capture keeps \r inside lines, as winget's spinner does; parsers take what follows it.
-    for l in String::from_utf8_lossy(b).split('\n') {
+    for l in plain(b).split('\n') {
         v.push(l.strip_suffix('\r').unwrap_or(l).to_string());
     }
     if v.last().is_some_and(|l| l.is_empty()) {
@@ -455,6 +461,7 @@ mod tests {
         assert!(crate::providers::npm::json(&merged).is_err(), "{merged:?}");
         assert_eq!(crate::providers::npm::json(&run_stdout("cmd", &["/c", script], &[0]).unwrap()).unwrap(), serde_json::json!([1]));
         // Inside a step too, where run would show the lines live.
+        let _steps = step::test_lock();
         assert_eq!(step::step("json", || run_stdout("cmd", &["/c", script], &[0])).unwrap(), ["[1]"]);
         let mut c = command("cmd").unwrap();
         c.args(["/c", script]);
@@ -584,6 +591,17 @@ mod tests {
     }
 
     #[test]
+    fn colour_codes_leave_every_line_read() {
+        // rustup's check under RUSTUP_TERM_COLOR=always; the parsers read plain text.
+        let coloured = b"\x1b[1mstable-x86_64-pc-windows-msvc - \x1b[0m\x1b[1m\x1b[33mupdate available\x1b[0m : 1.0\r\n\x1b[1mruff v0.6.0\x1b[0m\n";
+        let want = ["stable-x86_64-pc-windows-msvc - update available : 1.0", "ruff v0.6.0"];
+        let mut live = Vec::new();
+        read_lines(&coloured[..], |l| live.push(l));
+        assert_eq!(live, want);
+        assert_eq!(split_lines(coloured), want);
+    }
+
+    #[test]
     fn a_line_without_end_is_cut_at_the_cap() {
         let mut long = vec![b'x'; LINE_CAP * 3];
         long.extend(b"\nnext");
@@ -594,6 +612,7 @@ mod tests {
 
     #[test]
     fn live_output_streams_into_the_step() {
+        let _steps = step::test_lock();
         let r = step::step("echo", || run_code("cmd.exe", &["/c", "echo one&& echo two&& exit 3"]));
         let (code, lines) = r.unwrap();
         assert_eq!(code, 3);
