@@ -287,9 +287,14 @@ const LIVE_LINES_KEPT: usize = 10_000;
 const LINE_CAP: usize = 64 << 10;
 
 /// A line of a program's output without its colour codes: a tool can colour a pipe (rustup with
-/// RUSTUP_TERM_COLOR=always, uv with CLICOLOR_FORCE), and every parser reads plain text.
-fn plain(b: &[u8]) -> String {
-    crate::term::strip_ansi(&String::from_utf8_lossy(b))
+/// RUSTUP_TERM_COLOR=always, uv with CLICOLOR_FORCE), and every parser reads plain text. Text
+/// with no escape code is not copied, nor the regex built for it.
+fn plain(b: &[u8]) -> std::borrow::Cow<'_, str> {
+    let s = String::from_utf8_lossy(b);
+    if !b.contains(&0x1b) {
+        return s;
+    }
+    std::borrow::Cow::Owned(crate::term::strip_ansi(&s))
 }
 
 /// Reads a stream line by line, splitting on \n, \r\n and a lone \r (each redraw of a progress
@@ -310,7 +315,7 @@ pub fn read_lines(mut r: impl Read, mut each: impl FnMut(String)) {
             }
             after_cr = false;
             if b == b'\n' || b == b'\r' {
-                each(plain(&line));
+                each(plain(&line).into_owned());
                 line.clear();
                 after_cr = b == b'\r';
             } else if line.len() < LINE_CAP {
@@ -319,7 +324,7 @@ pub fn read_lines(mut r: impl Read, mut each: impl FnMut(String)) {
         }
     }
     if !line.is_empty() {
-        each(plain(&line));
+        each(plain(&line).into_owned());
     }
 }
 
