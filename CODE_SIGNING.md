@@ -8,7 +8,7 @@ Releases carry no Authenticode signature yet, so Windows names no publisher for 
 
 Only `update.exe` as `.github/workflows/release.yml` builds it, from the source in this repository and nothing else:
 
-- A release starts from a tag `v<version>` that matches `Cargo.toml` and is on `main`. `main` can't be force-pushed or deleted, and a ruleset guards the release tags.
+- A release starts from a tag `v<version>` that matches `Cargo.toml` and is on `main`. The `bump` workflow makes it when a version change merges to `main`. `main` can't be force-pushed or deleted, and a ruleset guards the release tags.
 - The build job runs the format, lint, test and dependency checks, then builds. It has no secrets and no write access.
 - The signing job runs only after the maintainer approves it in the `release` environment, and it checks that the tag still names the commit that was built.
 - Each release also has a minisign signature (`update.exe.minisig`), a SHA-256 file and a GitHub build attestation, and its files can't be changed once published.

@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request makes its older scan moot. Every commit on main keeps its scan.
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   analyze:
     runs-on: ubuntu-latest

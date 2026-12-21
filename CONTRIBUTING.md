@@ -41,4 +41,4 @@ Installs work in `step::step("name", || ...)` blocks; `tool::run`, `tool::downlo
 
 ## Releases
 
-A release is made by pushing a tag `v<version>` (plain `x.y.z`, no `-` or `+` suffix) that matches `Cargo.toml` and is on `main`. `.github/workflows/release.yml` runs the checks, builds `update.exe`, signs it, attests its build and publishes it.
+A release starts from the `bump` workflow (Actions, bump, Run workflow, with the new version `x.y.z`). It opens a pull request that moves `Cargo.toml` and the lock files to that version. Merging it tags `v<version>` on `main`, and `.github/workflows/release.yml` then runs the checks, builds `update.exe`, signs it, attests its build and publishes it. A tag pushed by hand works the same way: it must be plain `x.y.z` (no `-` or `+` suffix), match `Cargo.toml` and be on `main`.
