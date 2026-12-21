@@ -11,7 +11,7 @@ cargo test
 pwsh -File install.ps1
 ```
 
-`install.ps1` builds `update.exe` into `~\bin`; Rust changes need it again. CI runs `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` (debug and release), `cargo test --locked` and `cargo deny check`.
+`install.ps1` builds `update.exe` into `~\bin`; Rust changes need it again. CI runs `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` (debug and release), `cargo test --locked` and `cargo deny check`, on `main` and on every pull request except one that changes only top-level Markdown and `docs/` files that no code or test reads.
 
 Unit tests drive the menu with scripted keys and fake providers (a kind that exists only in debug builds); parsers are checked against real tool output. `tests/run.rs` runs the built program end to end. No test changes a real program. `cargo test -- --ignored` also downloads nvm-windows' setup and checks its signature, stops and starts scheduled tasks of its own (under `\update-test\`, removed after), and adds and removes an entry in your start-at-sign-in list.
 

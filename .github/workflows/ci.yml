@@ -1,9 +1,12 @@
-# Every push and pull request: format, lints (debug and release), tests, and the dependency
-# check, which also runs weekly so a new advisory shows without a push.
+# Pushes to main, pull requests, and weekly, so a new advisory shows without a push: format,
+# lints (debug and release), tests, and the dependency check. A pull request that changes only
+# docs skips both jobs; main requires them, and a skipped job counts as passed. A branch runs
+# only through its pull request, so a push isn't tested twice.
 name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
   schedule:
     - cron: "17 6 * * 1"
@@ -18,13 +21,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Whether a pull request changes code. Docs-only means every path, a rename's old one too, is
+  # a top-level Markdown file or under docs/, and none is named in src/ or tests/ (a test reads
+  # docs/usage.md). Markdown under src/ or tests/ is code: an include there can name it without
+  # its folder.
+  # Every other event, a list GitHub cut short, and a failure here run the checks.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            src
+            tests
+      - id: files
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
+        # Here-strings, not pipes, so the step stays right if pipefail is turned on: grep -q
+        # exits at its first match, and under pipefail that would read as no match.
+        run: |
+          list=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --paginate --jq '.[] | "f \(.filename)", (.previous_filename // empty | "p \(.)")')
+          paths=$(cut -c3- <<< "$list")
+          listed=$(grep -c '^f ' <<< "$list" || true)
+          code=false
+          if [ "$listed" -lt "$CHANGED" ] || grep -qvE '(^[^/]*\.md$|^docs/)' <<< "$paths"; then code=true; fi
+          while IFS= read -r p; do
+            if [ -n "$p" ] && grep -rqF -- "$p" src tests; then code=true; fi
+          done <<< "$paths"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Installs the toolchain rust-toolchain.toml pins, in a step of its own so the log shows
+      # its time apart from the cache's.
+      - run: rustup toolchain install
       # The dependencies' builds, kept between runs. Not in release.yml: a signed exe is built
       # from nothing, so no cache another run wrote can reach it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -34,6 +82,8 @@ jobs:
       - run: cargo test --locked
 
   deny:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
