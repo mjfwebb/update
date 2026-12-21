@@ -172,4 +172,14 @@ mod tests {
             assert_eq!(flag(names[0]), Some(*f));
         }
     }
+
+    #[test]
+    fn the_readme_shows_the_help_as_the_program_prints_it() {
+        let readme = include_str!("../README.md").replace("\r\n", "\n");
+        assert!(readme.contains(&format!("```\n{}\n```", crate::HELP)), "README's Commands block differs from HELP");
+        // Every long flag is in the help, so the README names them all too.
+        for (_, names) in FLAGS {
+            assert!(crate::HELP.contains(names[0]), "{} is missing from HELP", names[0]);
+        }
+    }
 }

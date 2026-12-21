@@ -1,0 +1,62 @@
+# How it works
+
+## Checks
+
+Each row's check runs in a thread of its own while the menu is up. Until a check comes back, its row shows the last result, faint. Enter on a row still being checked waits for its check, and Esc stops the wait.
+
+A program a check runs gets 3 minutes before it is stopped and the row shows the error; anything it leaves running ends with it. After a run only the rows that ran are checked again; other checks are kept for 10 minutes. A row that failed in a run keeps that failure as a warning until a later run of it works, because a failed install can leave a row that looks current.
+
+What each kind checks and runs:
+
+| Kind | Checks | Installs |
+| --- | --- | --- |
+| `winget` | `winget list`, or Windows' program list with `registry_name` | `winget upgrade --silent`; an MSI that needs admin rights runs again as administrator |
+| `winget-group` | every package matching `ids` or `id_patterns` | each package behind, one step each |
+| `scoop` | scoop's folders, after pulling buckets older than 15 minutes | `scoop update`, then `scoop cleanup --cache` |
+| `npm` | `npm ls -g` and `npm view` | `npm i -g <package>@latest` |
+| `cargo-tools` | crates.io, for each `cargo install` | `cargo binstall --locked` |
+| `go-tools` | the Go module proxy, for each exe in `~\go\bin` | `go install <pkg>@latest` |
+| `installer` | the latest GitHub release, or the newest https installer link on a page | checks the signer, stops `stop_processes`, runs the installer (an `.exe` or `.msi` only) |
+| `zip` | a zip at a fixed https URL, by its ETag | unpacks and checks the signer, stops what runs from the folder, swaps the folder, restarts its task |
+
+Every download and web lookup is https only, redirects included. A signer is matched as a whole name, as a regex.
+
+## Runs
+
+Each install runs in its own child process (`update __install`) in a Windows job, so it can be ended. Esc or Ctrl+C twice within 5 s cancels a run: the install and every process it started are ended (the program may be left half updated), and the rest are skipped. An installer that asked for admin rights is the exception: Windows runs it apart, so it keeps running.
+
+In a run, the `update` row goes last, since it replaces the exe the other installs run from.
+
+An update keeps your start-at-sign-in choices: whatever was off in Task Manager's Startup apps before it, or not there at all, is turned off again after it, and the run says so. A first install keeps the installer's choice.
+
+`keep_line_in` on a `winget` row carries a config line, such as a database path, into the config a new major version installs in a new folder.
+
+## zip rows
+
+A `zip` row needs a server that sends `Last-Modified`. Before its first install, a zip counts as new when its date is more than a day after the installed build's.
+
+Every program file in the zip (any file that starts with `MZ`: .exe, .dll, .node) must be signed by the signer, and every other file must be a `.txt` or `.md` or listed in `unsigned_files`, or the install fails. The old folder is kept as `<folder>.prev`, and put back if the swap fails. A zip may unpack to at most 4 GB and 100,000 entries, and its task's program must start within 20 s.
+
+## Self-update
+
+The built-in `update` row installs the latest release of the repo named by `repository` in `Cargo.toml`. A release has `update.exe` and `update.exe.minisig`, a minisign signature made with a post-quantum (SLH-DSA) key.
+
+The row runs a download only when its signature checks against a public key built into the program and the signature's trusted comment names the version it expects. It then checks that the new exe reports that version. The verified file is written beside the running exe as `update.exe.new` and run from there, never from TEMP. Only a version strictly newer than the running one by semver is installed, so a pre-release of the running version is refused. The running exe moves aside as `update.exe.old`, which the next start deletes.
+
+`self_update = false` at the top of your list turns the row off.
+
+## The screen
+
+The layout is at most 100 columns, centred in a wider window; below 60 columns the version column goes. Without a console (from a pipe, or a tool that captures output), `update` opens the menu in a new Windows Terminal tab, or switches to the open one, and exits 2 when there is no Windows Terminal. Output that isn't a console gets no colours.
+
+## Files
+
+- `%APPDATA%\update\providers.toml`: your list. A `providers.toml` next to the exe is never used.
+- `%LOCALAPPDATA%\update\logs`: the last 30 runs, as a plain `.log` to share and a coloured `.ansi` copy that `l` shows.
+- `%LOCALAPPDATA%\update\cache\last-checks.json`: the menu's last results.
+- `%LOCALAPPDATA%\update\cache\winget-list.json`: `winget list`, shared by the checks for two minutes.
+- `%LOCALAPPDATA%\update\disabled.json`: the rows turned off with `d`. One that doesn't parse is left for you to fix.
+- `%LOCALAPPDATA%\update\versions.json`: version lists, printed at once by `--versions` and refreshed in the background; one older than a day is fetched first.
+- `.update-etag` in a `zip` row's program folder: the ETag of its last install.
+
+Each file is written whole or not at all.

@@ -1,0 +1,36 @@
+# Contributing
+
+## Build and test
+
+```
+cargo test
+pwsh -File install.ps1
+```
+
+`install.ps1` builds `update.exe` into `~\bin`; Rust changes need it again. CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (debug and release), `cargo test` and `cargo deny check`.
+
+Unit tests drive the menu with scripted keys and fake providers (a kind that exists only in debug builds); parsers are checked against real tool output. `tests/run.rs` runs the built program end to end. No test changes a real program. `cargo test -- --ignored` also downloads nvm-windows' setup and checks its signature, and stops and starts a scheduled task of its own.
+
+## Code
+
+- `src/main.rs`: the console set up and put back; `src/cli.rs`: reading the command line; `src/lib.rs`: running it; `src/complete.rs`: Tab completion
+- `src/check.rs`: a row's check and version comparison
+- `src/menu.rs`: the menu and its keys, with `src/menu/` holding its screens (`views.rs`), drawing (`screen.rs`) and checks (`checks.rs`); `src/run.rs`: runs and the install child process
+- `src/step.rs`: steps and progress; `src/term.rs`: output, the log, links
+- `src/tool.rs`: programs, PATH, HTTP; `src/sys.rs`: registry, processes, signatures, UAC; `src/tasks.rs`: scheduled tasks stopped around an install
+- `src/discover.rs`: `--discover`; `src/menu/pick.rs`: its picker
+- `src/winget.rs`, `src/delivery.rs` (download progress), `src/tab.rs` (finding the menu's tab), `src/versions.rs` (saved version lists), `src/state.rs` (the files kept between runs), `src/startup.rs` (start-at-sign-in choices kept across updates)
+- `src/providers/`: the kinds; `self_update.rs` is the built-in `update` row, and `keep_line.rs` carries a config line into a new major version's config
+- `src/guards.rs`: tests that read the source for the rules in [`docs/audits.md`](docs/audits.md)
+
+[How it works](docs/how-it-works.md) describes runs, checks and the files kept.
+
+## Adding a kind
+
+A new kind is a type in `src/providers` implementing `Provider` (`check`, `install`, and optionally `notes_url`, `versions`, `uninstall`), added to `build` in `src/providers/mod.rs`. List the settings it reads in `kind_reads`, and in the header of `providers.example.toml`; a test checks the two agree.
+
+Installs work in `step::step("name", || ...)` blocks; `tool::run`, `tool::download` and `sys::run_elevated` report progress inside them.
+
+## Releases
+
+A release is made by pushing a tag `v<version>` (plain `x.y.z`, no `-` or `+` suffix) that matches `Cargo.toml` and is on `main`. `.github/workflows/release.yml` runs the checks, builds `update.exe`, signs it, attests its build and publishes it.

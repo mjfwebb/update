@@ -1,6 +1,7 @@
 /target
 # Working notes, kept local
 /docs/workflow-exceptions.md
+/docs/releasing.md
 # Your own list lives in %APPDATA%\update\providers.toml; never commit one here
 /providers.toml
 # A minisign secret key never belongs in the repo
