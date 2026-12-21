@@ -419,13 +419,13 @@ fn mb(b: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn megabytes_round_and_never_overflow() {
         assert_eq!((mb(0), mb(524_287), mb(524_288), mb(3 << 20)), (0, 0, 1, 3));
         assert_eq!(mb(u64::MAX), u64::MAX >> 20);
     }
-
-    use super::*;
 
     #[test]
     fn a_program_starts_in_the_system_folder_without_the_current_folder_on_its_path() {

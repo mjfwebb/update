@@ -1,7 +1,7 @@
 //! One entry for the fuzz targets in `fuzz/`: the parsers of what another program, a web page
 //! or GitHub printed, on the same bytes, and the progress bars drawn from their numbers. That
-//! text comes from outside update, so none may panic. Left out: scoop's manifests and the
-//! installer log, which are read from files, and the Windows event log.
+//! text comes from outside update, so none may panic. Left out: reading scoop's manifests and
+//! the installer log from files, and querying the Windows event log; their parsers are in.
 
 use regex::Regex;
 use std::sync::LazyLock;
