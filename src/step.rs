@@ -61,7 +61,7 @@ impl Default for Progress {
 
 struct Current {
     name: String,
-    note: Option<String>,
+    notes: Vec<String>,
     p: Progress,
 }
 
@@ -83,13 +83,14 @@ pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Runs one named step. Call `note` inside it to print a detail after its ✓.
+/// Runs one named step. Call `note` inside it to print a detail after its ✓, or under its ✗
+/// when it fails.
 /// The step's name and notes can hold tool output or a version from the web, so they are
 /// sanitized like any outside text.
 pub fn step<T>(name: &str, body: impl FnOnce() -> Result<T>) -> Result<T> {
     let name = &term::sanitize(name);
     let tty = term::is_tty();
-    let mut first = Current { name: name.to_string(), note: None, p: Progress::new() };
+    let mut first = Current { name: name.to_string(), notes: Vec::new(), p: Progress::new() };
     redraw(&mut first);
     *current().lock().unwrap() = Some(first);
     let out = body();
@@ -99,26 +100,38 @@ pub fn step<T>(name: &str, body: impl FnOnce() -> Result<T>) -> Result<T> {
     }
     match out {
         Ok(v) => {
-            let parts: Vec<String> = cur.note.into_iter().filter(|n| !n.is_empty()).chain([term::elapsed(cur.p.start.elapsed())]).collect();
+            let parts: Vec<String> = cur.notes.into_iter().chain([term::elapsed(cur.p.start.elapsed())]).collect();
             term::say(&format!("  {GREEN}✓{RESET} {name}  {DIM}{}{RESET}", parts.join(" · ")));
             Ok(v)
         }
         Err(e) => {
-            term::say(&format!("  {RED}✗{RESET} {name}"));
-            term::say(&format!("    {RED}{}{RESET}", reason(&e)));
-            if let Some(d) = e.chain().find_map(|c| c.downcast_ref::<Detailed>()) {
-                for line in &d.detail {
-                    term::say(&format!("    {DIM}{}{RESET}", term::path_links(&term::sanitize(line))));
-                }
+            for l in failed_lines(name, &e, &cur.notes) {
+                term::say(&l);
             }
             Err(e)
         }
     }
 }
 
+/// What a failed step prints: its name, the reason, the notes it set before it failed, then the
+/// error's detail lines.
+fn failed_lines(name: &str, e: &anyhow::Error, notes: &[String]) -> Vec<String> {
+    let mut out = vec![format!("  {RED}✗{RESET} {name}"), format!("    {RED}{}{RESET}", reason(e))];
+    out.extend(notes.iter().map(|n| format!("    {DIM}{n}{RESET}")));
+    if let Some(d) = e.chain().find_map(|c| c.downcast_ref::<Detailed>()) {
+        out.extend(d.detail.iter().map(|line| format!("    {DIM}{}{RESET}", term::path_links(&term::sanitize(line)))));
+    }
+    out
+}
+
+/// Adds a note to the running step. Notes add up, so one a helper sets (an offline signature
+/// check) isn't replaced by the caller's own; an empty one or a repeat adds nothing.
 pub fn note(text: impl Into<String>) {
     if let Some(c) = current().lock().unwrap().as_mut() {
-        c.note = Some(term::sanitize(&text.into()));
+        let n = term::sanitize(&text.into());
+        if !n.is_empty() && !c.notes.contains(&n) {
+            c.notes.push(n);
+        }
     }
 }
 
@@ -250,6 +263,23 @@ pub fn clear_frame(lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_add_up_and_a_failed_step_shows_them() {
+        let _steps = test_lock();
+        let notes = step("check", || {
+            note("couldn't check whether the certificate was revoked (offline?)");
+            note("couldn't check whether the certificate was revoked (offline?)");
+            note("");
+            note("signed by Acme");
+            Ok(current().lock().unwrap().as_ref().unwrap().notes.clone())
+        })
+        .unwrap();
+        assert_eq!(notes, ["couldn't check whether the certificate was revoked (offline?)", "signed by Acme"]);
+        let lines: Vec<String> =
+            failed_lines("stop", &anyhow::anyhow!("B is still running"), &["stopped A".into()]).iter().map(|l| term::strip_ansi(l)).collect();
+        assert_eq!(lines.iter().map(|l| l.trim()).collect::<Vec<_>>(), ["✗ stop", "B is still running", "stopped A"]);
+    }
 
     #[test]
     fn cargo_bar_gives_counts_and_text() {
