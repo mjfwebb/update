@@ -4,33 +4,33 @@
 //! upgrade will leave alone (a version spec, a lock, a cooldown): the upgrade decides, and a tool
 //! it left where it was says so.
 
-use super::{Behind, Entry, Meta, Provider, behind_set, first_json, outdated, plain_name};
+use super::{Behind, Entry, Meta, Provider, behind_set, first_json, outdated_where, plain_name};
 use crate::check::{Check, Found};
 use crate::{step, tool};
 use anyhow::{Result, anyhow, bail};
 
 /// Upgrades each outdated tool in a step of its own; a tool that fails stops the rest, as for
-/// cargo-tools. `ok` checks each name again, since a name from the check data becomes an
-/// argument; `version` reads a tool's version after its upgrade.
+/// cargo-tools. `ok` checks each name again; `version` reads a tool's version, before and after
+/// its upgrade, from the one source so the two compare.
 fn upgrade_each(c: &Check, exe: &str, verb: &[&str], ok: fn(&str) -> bool, version: fn(&str) -> Option<String>) -> Result<()> {
-    let have =
-        |name: &str| c.data["outdated"].as_array().into_iter().flatten().find(|t| t["name"] == name).and_then(|t| t["have"].as_str()).map(str::to_string);
-    for (name, install) in outdated(c).into_iter().filter(|t| ok(&t.1)) {
+    for (name, install) in outdated_where(c, ok) {
         let mut args = verb.to_vec();
         args.push(&install);
         step::step(&format!("{exe} {}", args.join(" ")), || {
+            let before = version(&install);
             tool::run(exe, &args)?;
-            step::note(moved(&name, have(&name).as_deref(), version(&install).as_deref()));
+            step::note(moved(&name, exe, before.as_deref(), version(&install).as_deref()));
             Ok(())
         })?;
     }
     Ok(())
 }
 
-/// What an upgrade did to a tool, from its version before and after.
-fn moved(name: &str, before: Option<&str>, after: Option<&str>) -> String {
+/// What an upgrade did to a tool, from its version before and after. The tool doesn't say why
+/// it kept one (a version spec, a lock, a cooldown, no wheel for Windows), so neither does this.
+fn moved(name: &str, exe: &str, before: Option<&str>, after: Option<&str>) -> String {
     match (before, after) {
-        (Some(b), Some(a)) if a == b => format!("{name} stays at {a}: its install spec, lock or cooldown keeps it there"),
+        (Some(b), Some(a)) if a == b => format!("{name} stays at {a}: {exe} kept it there"),
         (Some(b), Some(a)) => format!("{name} {b} → {a}"),
         _ => format!("{name} upgraded"),
     }
@@ -220,19 +220,20 @@ mod tests {
 
     #[test]
     fn uv_offers_its_outdated_list() {
-        // Recorded from uv 0.14.0: the whole list, then `--outdated`, whose spec tag stays.
+        // Recorded from uv 0.14.0: the whole list, then `--outdated` (ruff installed as
+        // ruff==0.6.0), plus an odd name.
         let all = parse_uv(&lines("httpie v3.2.4\n- http\n- httpie\n- https\npipx v1.6.0\n- pipx\nruff v0.6.0\n- ruff\nwarning: something\n"));
         assert_eq!(all.len(), 3);
         assert_eq!(all[2], ("ruff".to_string(), "0.6.0".to_string(), None));
-        let behind = parse_uv(&lines("pipx v1.6.0 [latest: 1.22.0]\n- pipx\nruff v0.6.0 [required: ==0.6.0] [latest: 0.17.8]\n- ruff\n-x v1 [latest: 2]\n"));
+        let behind = parse_uv(&lines("pipx v1.6.0 [latest: 1.22.0]\n- pipx\nruff v0.6.0 [latest: 0.17.8]\n- ruff\n-x v1 [latest: 2]\n"));
         assert_eq!(behind, [("pipx".to_string(), "1.6.0".to_string(), Some("1.22.0".to_string())), ("ruff".into(), "0.6.0".into(), Some("0.17.8".into()))]);
         assert!(parse_uv(&lines("No tools installed\n")).is_empty());
     }
 
     #[test]
     fn an_upgrade_that_left_a_tool_says_so() {
-        assert_eq!(moved("ruff", Some("0.6.0"), Some("0.17.8")), "ruff 0.6.0 → 0.17.8");
-        assert_eq!(moved("ruff", Some("0.6.0"), Some("0.6.0")), "ruff stays at 0.6.0: its install spec, lock or cooldown keeps it there");
-        assert_eq!(moved("ruff", None, Some("0.6.0")), "ruff upgraded");
+        assert_eq!(moved("ruff", "uv", Some("0.6.0"), Some("0.17.8")), "ruff 0.6.0 → 0.17.8");
+        assert_eq!(moved("ruff", "uv", Some("0.6.0"), Some("0.6.0")), "ruff stays at 0.6.0: uv kept it there");
+        assert_eq!(moved("ruff", "uv", None, Some("0.6.0")), "ruff upgraded");
     }
 }

@@ -395,7 +395,7 @@ pub struct Behind {
 pub fn behind_set(have: String, old: &[Behind]) -> Found {
     Found {
         detail: Some(old.iter().map(|b| format!("{} {} → {}", b.name, b.have, b.latest)).collect::<Vec<_>>().join(", ")),
-        data: serde_json::json!({ "outdated": old.iter().map(|b| serde_json::json!({ "name": b.name, "have": b.have, "install": b.install })).collect::<Vec<_>>() }),
+        data: serde_json::json!({ "outdated": old.iter().map(|b| serde_json::json!({ "name": b.name, "install": b.install })).collect::<Vec<_>>() }),
         ..Found::counted(have, old.len())
     }
 }
@@ -412,6 +412,12 @@ pub fn first_json(lines: &[String]) -> Option<serde_json::Value> {
     let text = lines.join("\n");
     let start = text.find(['{', '['])?;
     serde_json::Deserializer::from_str(&text[start..]).into_iter::<serde_json::Value>().next()?.ok()
+}
+
+/// The (name, install) pairs from `outdated` whose install passes `ok`: the check data can come
+/// back from a file, and the install becomes an argument of the upgrade.
+pub fn outdated_where(c: &Check, ok: fn(&str) -> bool) -> Vec<(String, String)> {
+    outdated(c).into_iter().filter(|t| ok(&t.1)).collect()
 }
 
 /// The (name, install) pairs a tool set's check marked outdated.
@@ -531,6 +537,16 @@ mod tests {
             assert!(e.contains(says), "{e}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn installs_from_check_data_are_checked_again() {
+        let c = Check {
+            data: serde_json::json!({ "outdated": [{ "name": "a", "install": "a" }, { "name": "b", "install": "-toolexec=x" }] }),
+            ..Default::default()
+        };
+        assert_eq!(outdated_where(&c, plain_name), [("a".to_string(), "a".to_string())]);
+        assert!(plain_name("git") && !plain_name("-x") && !plain_name("") && !plain_name("a b") && !plain_name("a/b"));
     }
 
     #[test]

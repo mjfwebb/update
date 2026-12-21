@@ -1,6 +1,6 @@
 //! Every Chocolatey package, as one row.
 
-use super::{Behind, Entry, Meta, Provider, behind_set, outdated, plain_name};
+use super::{Behind, Entry, Meta, Provider, behind_set, outdated_where, plain_name};
 use crate::check::{Check, Found};
 use crate::{step, sys, tool};
 use anyhow::{Result, anyhow, bail};
@@ -59,7 +59,7 @@ impl Provider for Choco {
     /// prompt and not one for each.
     fn install(&self, c: &Check) -> Result<()> {
         // Checked again: the names go into an elevated command line.
-        let names: Vec<String> = outdated(c).into_iter().map(|t| t.1).filter(|n| plain_name(n)).collect();
+        let names: Vec<String> = outdated_where(c, plain_name).into_iter().map(|t| t.1).collect();
         if names.is_empty() {
             return Ok(());
         }

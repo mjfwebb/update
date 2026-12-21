@@ -1,6 +1,6 @@
 //! Rust's toolchains and rustup itself, as one row.
 
-use super::{Behind, Entry, Meta, Provider, behind_set, outdated, plain_name};
+use super::{Behind, Entry, Meta, Provider, behind_set, outdated_where, plain_name};
 use crate::check::{Check, Found};
 use crate::{step, tool};
 use anyhow::Result;
@@ -100,7 +100,7 @@ impl Provider for Rustup {
     /// The toolchains first, then rustup: a toolchain update must not update rustup halfway.
     fn install(&self, c: &Check) -> Result<()> {
         // Checked again: a name from the check data becomes an argument.
-        let (me, toolchains): (Vec<_>, Vec<_>) = outdated(c).into_iter().filter(|t| plain_name(&t.1)).partition(|t| t.1 == SELF);
+        let (me, toolchains): (Vec<_>, Vec<_>) = outdated_where(c, plain_name).into_iter().partition(|t| t.1 == SELF);
         for (name, toolchain) in toolchains {
             step::step(&format!("rustup update {name}"), || tool::run("rustup", &["update", &toolchain, "--no-self-update"]).map(|_| ()))?;
         }
@@ -114,6 +114,7 @@ impl Provider for Rustup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::outdated;
 
     fn lines(s: &str) -> Vec<String> {
         s.lines().map(str::to_string).collect()

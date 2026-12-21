@@ -17,8 +17,8 @@ What each kind checks and runs:
 | `cargo-tools` | crates.io, for each `cargo install` | `cargo binstall --locked` |
 | `go-tools` | the Go module proxy, for each exe in `~\go\bin` | `go install <pkg>@latest` |
 | `choco` | `choco outdated`; a pinned package is left alone | one `choco upgrade -y` for all of them, as administrator (UAC) |
-| `pipx` | `pipx list --outdated`, without the tools it marks pinned | `pipx upgrade <tool>`; a tool its install spec, lock or cooldown keeps where it is says so |
-| `uv-tools` | `uv tool list --outdated` | `uv tool upgrade <tool>`; a tool its install spec keeps where it is says so |
+| `pipx` | `pipx list --outdated`, without the tools it marks pinned | `pipx upgrade <tool>`; a tool it keeps where it is (a version spec, a lock, a cooldown) says so |
+| `uv-tools` | `uv tool list --outdated` | `uv tool upgrade <tool>`; a tool it keeps where it is (a version spec) says so |
 | `rustup` | `rustup check` | `rustup update <toolchain>` for each, then `rustup self update` |
 | `installer` | the latest GitHub release, or the newest https installer link on a page | checks the signer, stops `stop_processes`, runs the installer (an `.exe` or `.msi` only) |
 | `zip` | a zip at a fixed https URL, by its ETag | unpacks and checks the signer, stops what runs from the folder, swaps the folder, restarts its task |

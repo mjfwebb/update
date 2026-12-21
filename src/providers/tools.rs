@@ -1,6 +1,6 @@
 //! Tools installed with `cargo install` and `go install`, one row for each kind.
 
-use super::{Entry, Meta, Provider, outdated, plain_name, tool_set};
+use super::{Entry, Meta, Provider, outdated_where, plain_name, tool_set};
 use crate::check::{Check, Found};
 use crate::{step, sys, tool};
 use anyhow::{Result, bail};
@@ -75,8 +75,7 @@ impl Provider for Cargo {
         if tool::which("cargo-binstall").is_none() {
             step::step("cargo install cargo-binstall (once, so the tools can be downloaded prebuilt)", || cargo(&["install", "--locked", "cargo-binstall"]))?;
         }
-        // Checked again: a name from the check data becomes an argument.
-        for (name, install) in outdated(c).into_iter().filter(|t| plain_name(&t.1)) {
+        for (name, install) in outdated_where(c, plain_name) {
             step::step(&format!("cargo binstall {name}"), || cargo(&["binstall", "--no-confirm", "--locked", &install]))?;
         }
         Ok(())
@@ -162,8 +161,8 @@ impl Provider for Go {
     /// Four builds at a time: one after another took minutes, and go shares its build and module
     /// caches safely between processes. A tool that fails doesn't stop the others.
     fn install(&self, c: &Check) -> Result<()> {
-        // Checked again: a package path from the check data becomes an argument.
-        let tools: Vec<(String, String)> = outdated(c).into_iter().filter(|t| !t.1.is_empty() && !t.1.starts_with('-')).collect();
+        // A package path (golang.org/x/tools/cmd/stringer@latest) isn't a plain name.
+        let tools = outdated_where(c, |p| !p.is_empty() && !p.starts_with('-'));
         let n = tools.len();
         step::step(&format!("go install {n} tools, 4 at a time"), || {
             let (tx, rx) = mpsc::channel::<(String, Result<(i32, Vec<String>)>)>();
