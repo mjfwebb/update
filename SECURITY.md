@@ -8,7 +8,7 @@ Say what you found, how to reproduce it, and which version (`update --version`).
 
 ## Versions
 
-Only the latest release gets fixes. The built-in `update` row in the menu installs it.
+Only the latest release gets fixes. The built-in `update` row in the menu installs it. What a release is signed with, and by whom, is in [CODE_SIGNING.md](CODE_SIGNING.md).
 
 ## What counts
 
