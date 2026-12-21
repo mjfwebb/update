@@ -25,6 +25,10 @@ pub struct Tools {
     pub scoop: bool,
     pub cargo_tools: bool,
     pub go_tools: bool,
+    pub choco: bool,
+    pub pipx: bool,
+    pub uv_tools: bool,
+    pub rustup: bool,
     /// Global npm packages.
     pub npm: Vec<(String, String)>,
 }
@@ -84,9 +88,15 @@ pub fn candidates(entries: &[Entry], table: &[Package], tools: &Tools) -> Vec<Ca
         let body = format!("kind = \"npm\"\npackage = {}\n", quote(pkg));
         add(&mut out, &mut names, clean(pkg.rsplit('/').next().unwrap_or(pkg)), pkg.clone(), format!("npm {pkg} · {version}"), body);
     }
-    for (found, kind, title) in
-        [(tools.scoop, "scoop", "Scoop apps"), (tools.cargo_tools, "cargo-tools", "cargo install tools"), (tools.go_tools, "go-tools", "go install tools")]
-    {
+    for (found, kind, title) in [
+        (tools.scoop, "scoop", "Scoop apps"),
+        (tools.cargo_tools, "cargo-tools", "cargo install tools"),
+        (tools.go_tools, "go-tools", "go install tools"),
+        (tools.choco, "choco", "Chocolatey packages"),
+        (tools.pipx, "pipx", "pipx tools"),
+        (tools.uv_tools, "uv-tools", "uv tools"),
+        (tools.rustup, "rustup", "Rust toolchains"),
+    ] {
         if found && !has_kind(kind) {
             add(&mut out, &mut names, kind.into(), title.into(), format!("every {title}, as one row"), format!("kind = \"{kind}\"\n"));
         }
@@ -147,9 +157,21 @@ pub fn scan() -> Result<(Vec<Package>, Tools)> {
         scoop: crate::tool::which("scoop").is_some(),
         cargo_tools: home.join(r".cargo\.crates2.json").exists(),
         go_tools: std::fs::read_dir(&go_bin).is_ok_and(|mut d| d.any(|f| f.is_ok_and(|f| f.path().extension().is_some_and(|x| x == "exe")))),
+        choco: crate::tool::which("choco").is_some(),
+        pipx: crate::tool::which("pipx").is_some(),
+        uv_tools: crate::tool::which("uv").is_some() && std::fs::read_dir(uv_tool_dir()).is_ok_and(|mut d| d.any(|f| f.is_ok_and(|f| f.path().is_dir()))),
+        rustup: crate::tool::which("rustup").is_some(),
         npm,
     };
     Ok((table?, tools))
+}
+
+/// Where `uv tool install` puts its tools: UV_TOOL_DIR, else %APPDATA%\uv\tools.
+fn uv_tool_dir() -> std::path::PathBuf {
+    match std::env::var_os("UV_TOOL_DIR").filter(|d| !d.is_empty()) {
+        Some(d) => d.into(),
+        None => std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("uv").join("tools"),
+    }
 }
 
 fn npm_globals() -> Result<Vec<(String, String)>> {
@@ -215,15 +237,23 @@ mod tests {
             pkg("VC++ 2015", "Microsoft.VCRedist.2015+.x64", "winget"),
             pkg(".NET 8", "Microsoft.DotNet.Runtime.8", "winget"),
         ];
-        let tools = Tools { scoop: true, cargo_tools: true, go_tools: false, npm: vec![("npm".into(), "11.0".into()), ("@fabrikam/cli".into(), "2.1".into())] };
+        let tools = Tools {
+            scoop: true,
+            cargo_tools: true,
+            pipx: true,
+            rustup: true,
+            npm: vec![("npm".into(), "11.0".into()), ("@fabrikam/cli".into(), "2.1".into())],
+            ..Default::default()
+        };
         let c = candidates(&have, &table, &tools);
         let names: Vec<&str> = c.iter().map(|c| c.name.as_str()).collect();
         // acme is taken, so Contoso.Acme becomes acme-2; scoop is already a row.
-        assert_eq!(names, ["acme-2", "cargo-tools", "cli", "runtimes", "studio"]);
+        assert_eq!(names, ["acme-2", "cargo-tools", "cli", "pipx", "runtimes", "rustup", "studio"]);
         let acme2 = &c[0];
         assert_eq!(acme2.title, "Contoso.Acme");
         assert_eq!(acme2.toml, "[[provider]]\nname = \"acme-2\"\ntitle = \"Contoso.Acme\"\nkind = \"winget\"\nid = \"Contoso.Acme\"\n");
-        assert_eq!(c[3].detail, "2 winget packages");
+        assert_eq!(c[4].detail, "2 winget packages");
+        assert_eq!(c[5].toml, "[[provider]]\nname = \"rustup\"\ntitle = \"Rust toolchains\"\nkind = \"rustup\"\n");
         assert!(c[2].toml.contains("package = \"@fabrikam/cli\""));
     }
 
@@ -245,13 +275,14 @@ mod tests {
         let f = dir.join("providers.toml");
         let mine = "# mine\n[[provider]]\nname = \"acme\"\nkind = \"fake\"";
         std::fs::write(&f, mine).unwrap();
-        let tools = Tools { scoop: true, ..Default::default() };
+        // Every kind of tool row, so each one discover writes must load.
+        let tools = Tools { scoop: true, cargo_tools: true, go_tools: true, choco: true, pipx: true, uv_tools: true, rustup: true, npm: vec![] };
         let rows = candidates(&crate::providers::entries(&f).unwrap(), &[pkg("Runtime", "Microsoft.DotNet.Runtime.8", "winget")], &tools);
         append(&f, &rows.iter().collect::<Vec<_>>()).unwrap();
         let text = std::fs::read_to_string(&f).unwrap();
         assert!(text.starts_with(mine), "{text}");
         let names: Vec<String> = crate::providers::load(&f).unwrap().iter().map(|p| p.meta().name.clone()).collect();
-        assert_eq!(names, ["acme", "runtimes", "scoop", "update"]);
+        assert_eq!(names, ["acme", "cargo-tools", "choco", "go-tools", "pipx", "runtimes", "rustup", "scoop", "update", "uv-tools"]);
 
         // A row that doesn't load leaves the list as it was.
         let bad = Candidate { name: "x".into(), title: "x".into(), detail: String::new(), toml: "[[provider]]\nname = \"x\"\nkind = \"nope\"\n".into() };

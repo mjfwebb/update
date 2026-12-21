@@ -9,7 +9,7 @@ An audit takes one rule that the reviews found broken more than once, lists ever
 Rule: a program is never started by a bare name, and only `tool.rs` runs one, with its time limit, its job and a cap on its output.
 
 - Sinks, counted 20 December 2026: `Command::new|\.spawn\(\)|\.output\(\)|\.status\(\)|ShellExecute|CreateProcess` in `src`, 33 hits (tests and `c.status()` on checks included).
-- Shared places: `sys::system_exe` (Windows' tools, from `GetSystemDirectoryW`), `tool::command` (tools on PATH: winget, npm, git, scoop, cargo, go, node, nvm, wt), `tool::capture` and `tool::run_command`.
+- Shared places: `sys::system_exe` (Windows' tools, from `GetSystemDirectoryW`), `tool::command` (tools on PATH: winget, npm, git, scoop, cargo, go, node, nvm, wt, choco, pipx, uv, rustup), `tool::capture` and `tool::run_command`.
 - Sound by design, each marked: the install child (`run.rs`, a job of its own), the delivery poller (`delivery.rs`, the process-wide job), Windows Terminal (`lib.rs`), the background refresh (`versions.rs`), taskkill as the fallback (`sys.rs`).
 - Guards: `no_program_starts_from_a_bare_name` flags `Command::new("…")` and `tool::…("x.exe")`; `programs_start_only_through_tool` flags `.spawn()`, `.output()` and `.status()` outside `tool.rs`.
 - Open: a Windows tool named without `.exe` in `tool::run("taskkill", …)` would pass the first guard.

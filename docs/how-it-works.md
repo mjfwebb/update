@@ -16,6 +16,10 @@ What each kind checks and runs:
 | `npm` | `npm ls -g` and `npm view` | `npm i -g <package>@latest` |
 | `cargo-tools` | crates.io, for each `cargo install` | `cargo binstall --locked` |
 | `go-tools` | the Go module proxy, for each exe in `~\go\bin` | `go install <pkg>@latest` |
+| `choco` | `choco outdated`; a pinned package is left alone | one `choco upgrade -y` for all of them, as administrator (UAC) |
+| `pipx` | PyPI, for each `pipx list` tool; a pinned tool, or one installed from a version spec, URL or folder, is left alone | `pipx upgrade` |
+| `uv-tools` | `uv tool list --outdated`; a tool installed from a version spec is left alone | `uv tool upgrade` |
+| `rustup` | `rustup check` | `rustup update <toolchain>` for each, then `rustup self update` |
 | `installer` | the latest GitHub release, or the newest https installer link on a page | checks the signer, stops `stop_processes`, runs the installer (an `.exe` or `.msi` only) |
 | `zip` | a zip at a fixed https URL, by its ETag | unpacks and checks the signer, stops what runs from the folder, swaps the folder, restarts its task |
 

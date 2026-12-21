@@ -2,11 +2,14 @@
 //! into this program, and the kind's settings (a winget id, an npm package, ...).
 
 // Pretend rows for the tests; a release build doesn't know the kind.
+mod choco;
 #[cfg(debug_assertions)]
 pub(crate) mod fake;
 mod installers;
 mod keep_line;
 mod npm;
+mod python;
+mod rustup;
 mod scoop;
 pub mod self_update;
 mod tools;
@@ -296,7 +299,7 @@ fn kind_reads(kind: &str) -> Option<&'static [&'static str]> {
             "stop_tasks",
         ],
         "winget-group" => &["ids", "id_patterns"],
-        "scoop" | "cargo-tools" | "go-tools" => &[],
+        "scoop" | "cargo-tools" | "go-tools" | "choco" | "pipx" | "uv-tools" | "rustup" => &[],
         "npm" => &["package", "uninstall", "uninstall_note", "notes_url"],
         "installer" => {
             &["repo", "asset", "page", "link_regex", "registry_name", "signer", "extra", "stop_processes", "keep_node_version", "notes_url", "any_major"]
@@ -351,6 +354,10 @@ fn build(e: &Entry) -> Result<P> {
         "npm" => Arc::new(npm::Npm::new(e)?),
         "cargo-tools" => Arc::new(tools::Cargo::new(e)),
         "go-tools" => Arc::new(tools::Go::new(e)),
+        "choco" => Arc::new(choco::Choco::new(e)),
+        "pipx" => Arc::new(python::Pipx::new(e)),
+        "uv-tools" => Arc::new(python::Uv::new(e)),
+        "rustup" => Arc::new(rustup::Rustup::new(e)),
         "installer" => Arc::new(installers::Installer::new(e)?),
         "zip" => Arc::new(zip::Zip::new(e)?),
         #[cfg(debug_assertions)]

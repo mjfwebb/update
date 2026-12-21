@@ -1,6 +1,6 @@
 # update
 
-One menu to update everything on a Windows PC: winget, scoop, npm, cargo and Go tools, and programs with their own installer.
+One menu to update everything on a Windows PC: winget, scoop, Chocolatey, npm, cargo, Go and Python tools, Rust toolchains, and programs with their own installer.
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/mjfwebb/update/badge)](https://scorecard.dev/viewer/?uri=github.com/mjfwebb/update)
 

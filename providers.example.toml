@@ -50,6 +50,10 @@
 #   scoop             every scoop app, as one row
 #   cargo-tools       every `cargo install` tool from crates.io, as one row
 #   go-tools          every tool in ~\go\bin, as one row
+#   choco             every Chocolatey package, as one row; the install asks for admin rights
+#   pipx              every pipx tool from PyPI, as one row
+#   uv-tools          every `uv tool install` tool, as one row
+#   rustup            every Rust toolchain, and rustup itself, as one row
 #   installer         a program updated by running its own installer (elevated), found in the
 #                     latest GitHub release or as the newest link on a download page.
 #                       repo, asset   a GitHub repo, and a regex for the installer's file name
