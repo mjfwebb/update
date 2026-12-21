@@ -50,7 +50,7 @@
 #   scoop             every scoop app, as one row
 #   cargo-tools       every `cargo install` tool from crates.io, as one row
 #   go-tools          every tool in ~\go\bin, as one row
-#   choco             every Chocolatey package, as one row; the install asks for admin rights
+#   choco             every Chocolatey package, as one row; a machine-wide Chocolatey needs update run as administrator
 #   pipx              every pipx tool, as one row
 #   uv-tools          every `uv tool install` tool, as one row
 #   rustup            every Rust toolchain, and rustup itself, as one row

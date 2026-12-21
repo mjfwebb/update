@@ -11,7 +11,7 @@ pub struct Choco {
 
 impl Choco {
     pub fn new(e: &Entry) -> Self {
-        Choco { meta: e.meta(Some("Chocolatey's sources".into()), "choco upgrade <packages> -y, as administrator (UAC)") }
+        Choco { meta: e.meta(Some("Chocolatey's sources".into()), "choco upgrade <packages> -y") }
     }
 }
 
@@ -33,30 +33,16 @@ fn parse_outdated(lines: &[String]) -> Vec<Behind> {
         .collect()
 }
 
-/// The choco.exe to run as administrator: the one in the machine's Chocolatey folder, from the
-/// machine-wide ChocolateyInstall that only an administrator can set. Never the first choco on
-/// PATH: a choco.cmd in a folder the user can write must not get the admin prompt.
-fn admin_choco() -> Result<std::path::PathBuf> {
-    choco_in(sys::reg_value(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\ChocolateyInstall"))
-}
-
-/// choco.exe in the machine's Chocolatey folder `machine_root`. With no such value there is no
-/// fallback: a user can make C:\ProgramData\chocolatey, and a Chocolatey installed without admin
-/// rights doesn't need them to upgrade.
-fn choco_in(machine_root: Option<String>) -> Result<std::path::PathBuf> {
-    let Some(root) = machine_root.map(std::path::PathBuf::from) else {
-        bail!("Chocolatey isn't installed for the whole machine (no ChocolateyInstall in the machine's environment), so it isn't run as administrator");
-    };
-    let exe = root.join("choco.exe");
-    if !exe.is_absolute() || !exe.is_file() {
-        bail!("no choco.exe in {}, so it isn't run as administrator", root.display());
-    }
-    Ok(exe)
-}
-
 /// Chocolatey's exit codes for a finished upgrade: 1641 and 3010 ask for a restart, and 2 (with
 /// enhanced exit codes on) says there was nothing left to upgrade.
 const UPGRADE_OK: [i32; 4] = [0, 2, 1641, 3010];
+
+/// What a failed upgrade says. update never asks for admin rights for choco: the admin run would
+/// still read a user's ChocolateyInstall and could start from a folder a user can write.
+fn upgrade_failed(code: i32, elevated: bool) -> String {
+    let fix = if elevated { "" } else { ": a Chocolatey installed for the whole machine needs admin rights, so run update as administrator" };
+    format!("choco upgrade ended with code {code}{fix}")
+}
 
 impl Provider for Choco {
     fn meta(&self) -> &Meta {
@@ -76,26 +62,20 @@ impl Provider for Choco {
         Ok(behind_set(format!("{count} packages"), &behind))
     }
 
-    /// One `choco upgrade` for every package: choco needs administrator rights, so one UAC
-    /// prompt and not one for each.
+    /// One `choco upgrade` for every package, at this process's own level.
     fn install(&self, c: &Check) -> Result<()> {
-        // Checked again: the names go into an elevated command line.
+        // Checked again: the names go on choco's command line.
         let names: Vec<String> = outdated_where(c, plain_name).into_iter().map(|t| t.1).collect();
         if names.is_empty() {
             return Ok(());
         }
-        let mut args = vec!["upgrade".to_string()];
-        args.extend(names.iter().cloned());
-        args.extend(["-y", "--no-progress"].map(String::from));
+        let mut args = vec!["upgrade"];
+        args.extend(names.iter().map(String::as_str));
+        args.extend(["-y", "--no-progress"]);
         step::step(&format!("choco upgrade {}", names.join(" ")), || {
-            let code = if sys::is_elevated() {
-                let a: Vec<&str> = args.iter().map(String::as_str).collect();
-                tool::run_code("choco", &a)?.0
-            } else {
-                sys::run_elevated(&admin_choco()?, &args.join(" "))?
-            };
+            let code = tool::run_code("choco", &args)?.0;
             if !UPGRADE_OK.contains(&code) {
-                bail!("choco upgrade ended with code {code}");
+                bail!(upgrade_failed(code, sys::is_elevated()));
             }
             if code == 1641 || code == 3010 {
                 step::note("restart Windows to finish");
@@ -121,18 +101,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_machines_choco_exe_is_run_as_administrator() {
-        let dir = std::env::temp_dir().join(format!("update-choco-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let root = dir.to_string_lossy().into_owned();
-        // No choco.exe there (a choco.cmd doesn't count), or a relative root: refused.
-        std::fs::write(dir.join("choco.cmd"), "").unwrap();
-        assert!(choco_in(Some(root.clone())).is_err());
-        assert!(choco_in(Some("chocolatey".into())).is_err());
-        // No machine value: no fallback to a folder a user could have made.
-        assert!(choco_in(None).unwrap_err().to_string().contains("isn't installed for the whole machine"));
-        std::fs::write(dir.join("choco.exe"), "").unwrap();
-        assert_eq!(choco_in(Some(root)).unwrap(), dir.join("choco.exe"));
-        std::fs::remove_dir_all(dir).unwrap();
+    fn a_failure_without_admin_rights_says_how_to_get_them() {
+        assert_eq!(upgrade_failed(1, true), "choco upgrade ended with code 1");
+        assert!(upgrade_failed(1, false).ends_with("run update as administrator"));
     }
 }

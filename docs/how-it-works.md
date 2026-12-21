@@ -16,7 +16,7 @@ What each kind checks and runs:
 | `npm` | `npm ls -g` and `npm view` | `npm i -g <package>@latest` |
 | `cargo-tools` | crates.io, for each `cargo install` | `cargo binstall --locked` |
 | `go-tools` | the Go module proxy, for each exe in `~\go\bin` | `go install <pkg>@latest` |
-| `choco` | `choco outdated`; a pinned package is left alone | one `choco upgrade -y` for all of them, as administrator (UAC) |
+| `choco` | `choco outdated`; a pinned package is left alone | one `choco upgrade -y` for all of them, at update's own level: a Chocolatey for the whole machine needs update run as administrator |
 | `pipx` | `pipx list --outdated`, without the tools it marks pinned | `pipx upgrade <tool>`; a tool it keeps where it is (a lock, a cooldown) says so |
 | `uv-tools` | `uv tool list --outdated` | `uv tool upgrade <tool>`; a tool it keeps where it is (a version spec) says so |
 | `rustup` | `rustup check` | `rustup update <toolchain>` for each, then `rustup self update` |
