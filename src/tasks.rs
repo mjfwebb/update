@@ -109,6 +109,16 @@ pub fn stopped_around(names: &[String], f: impl FnOnce() -> Result<()>) -> Resul
     stopped_around_with(names, &powershell, f)
 }
 
+/// The stop step's note. After a failed stop, a task not in `stopped` may still be running, so
+/// "was not running" is said only of a stop that worked.
+fn stop_note(stopped: &[String], failed: bool) -> Option<String> {
+    match (stopped.is_empty(), failed) {
+        (false, _) => Some(format!("stopped {}", stopped.join(", "))),
+        (true, false) => Some("was not running".into()),
+        (true, true) => None,
+    }
+}
+
 fn stopped_around_with(names: &[String], run: &dyn Fn(Op, &[String]) -> Result<Done>, f: impl FnOnce() -> Result<()>) -> Result<()> {
     if names.is_empty() {
         return f();
@@ -123,7 +133,9 @@ fn stopped_around_with(names: &[String], run: &dyn Fn(Op, &[String]) -> Result<D
             }
         };
         stopped = done.iter().filter_map(|&i| names.get(i).cloned()).collect();
-        step::note(if stopped.is_empty() { "was not running".to_string() } else { format!("stopped {}", stopped.join(", ")) });
+        if let Some(n) = stop_note(&stopped, error.is_some()) {
+            step::note(n);
+        }
         match error {
             Some(e) => bail!("{e}"),
             None => Ok(()),
@@ -247,6 +259,15 @@ mod tests {
         assert!(e.to_string().contains("took longer"), "{e}");
         assert!(e.to_string().contains("all of them start again"), "{e}");
         assert_eq!(fake.calls.borrow().last().unwrap(), &(Op::Start, names()));
+    }
+
+    #[test]
+    fn a_failed_stop_never_says_a_task_was_not_running() {
+        let a = vec![r"\a\one".to_string()];
+        assert_eq!(stop_note(&[], false).as_deref(), Some("was not running"));
+        assert_eq!(stop_note(&[], true), None);
+        assert_eq!(stop_note(&a, true).as_deref(), Some(r"stopped \a\one"));
+        assert_eq!(stop_note(&a, false).as_deref(), Some(r"stopped \a\one"));
     }
 
     #[test]
