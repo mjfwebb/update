@@ -119,8 +119,8 @@ fn stopped_around_with(names: &[String], run: &dyn Fn(Op, &[String]) -> Result<D
             Ok(d) => d,
             Err(e) => {
                 stopped = names.to_vec();
-                step::note("can't tell which tasks were running, so all of them start again");
-                bail!("{}", step::reason(&e));
+                // In the error: a failed step shows no note.
+                bail!("{}; can't tell which tasks were running, so all of them start again", step::reason(&e));
             }
         };
         stopped = done.iter().filter_map(|&i| names.get(i).cloned()).collect();
@@ -246,6 +246,7 @@ mod tests {
         .unwrap_err();
         assert!(!ran);
         assert!(e.to_string().contains("took longer"), "{e}");
+        assert!(e.to_string().contains("all of them start again"), "{e}");
         assert_eq!(fake.calls.borrow().last().unwrap(), &(Op::Start, names()));
     }
 
