@@ -370,14 +370,48 @@ fn build(e: &Entry) -> Result<P> {
 /// what to install); latest None when it couldn't be looked up. The outdated ones go into
 /// data.outdated and the detail line; the unknown ones into the warning.
 pub fn tool_set(tools: &[(String, String, Option<String>, String)]) -> Found {
-    let old: Vec<_> = tools.iter().filter(|t| t.2.as_ref().is_some_and(|l| crate::check::newer(l, &t.1))).collect();
+    let old: Vec<Behind> = tools
+        .iter()
+        .filter_map(|t| {
+            let latest = t.2.as_ref().filter(|l| crate::check::newer(l, &t.1))?;
+            Some(Behind { name: t.0.clone(), have: t.1.clone(), latest: latest.clone(), install: t.3.clone() })
+        })
+        .collect();
     let unknown: Vec<&str> = tools.iter().filter(|t| t.2.is_none()).map(|t| t.0.as_str()).collect();
+    Found { warning: (!unknown.is_empty()).then(|| format!("couldn't check {}", unknown.join(", "))), ..behind_set(format!("{} tools", tools.len()), &old) }
+}
+
+/// One package a package manager says is behind; `install` is what its upgrade is given.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Behind {
+    pub name: String,
+    pub have: String,
+    pub latest: String,
+    pub install: String,
+}
+
+/// The check for a row of many packages whose outdated ones are already known: `have` is the
+/// installed count ("12 packages"); the outdated go into data.outdated and the detail line.
+pub fn behind_set(have: String, old: &[Behind]) -> Found {
     Found {
-        warning: (!unknown.is_empty()).then(|| format!("couldn't check {}", unknown.join(", "))),
-        detail: Some(old.iter().map(|t| format!("{} {} → {}", t.0, t.1, t.2.as_ref().unwrap())).collect::<Vec<_>>().join(", ")),
-        data: serde_json::json!({ "outdated": old.iter().map(|t| serde_json::json!({ "name": t.0, "install": t.3 })).collect::<Vec<_>>() }),
-        ..Found::counted(format!("{} tools", tools.len()), old.len())
+        detail: Some(old.iter().map(|b| format!("{} {} → {}", b.name, b.have, b.latest)).collect::<Vec<_>>().join(", ")),
+        data: serde_json::json!({ "outdated": old.iter().map(|b| serde_json::json!({ "name": b.name, "install": b.install })).collect::<Vec<_>>() }),
+        ..Found::counted(have, old.len())
     }
+}
+
+/// A package or toolchain name a tool printed, safe to pass to that tool's upgrade: letters,
+/// digits and . _ - only, and not starting with -, so it can't become an option.
+pub fn plain_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// The first JSON value in a tool's output: the output also holds stderr, which a tool can fill
+/// after its JSON (pipx prints "nothing has been installed" there).
+pub fn first_json(lines: &[String]) -> Option<serde_json::Value> {
+    let text = lines.join("\n");
+    let start = text.find(['{', '['])?;
+    serde_json::Deserializer::from_str(&text[start..]).into_iter::<serde_json::Value>().next()?.ok()
 }
 
 /// The (name, install) pairs a tool set's check marked outdated.
@@ -460,7 +494,7 @@ mod tests {
             seen.push(kind);
             i = end;
         }
-        for kind in ["winget", "winget-group", "npm", "scoop", "cargo-tools", "go-tools", "installer", "zip"] {
+        for kind in ["winget", "winget-group", "npm", "scoop", "cargo-tools", "go-tools", "choco", "pipx", "uv-tools", "rustup", "installer", "zip"] {
             assert!(seen.iter().any(|s| s == kind), "kind {kind} has no section in the header");
         }
     }

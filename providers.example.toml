@@ -51,7 +51,7 @@
 #   cargo-tools       every `cargo install` tool from crates.io, as one row
 #   go-tools          every tool in ~\go\bin, as one row
 #   choco             every Chocolatey package, as one row; the install asks for admin rights
-#   pipx              every pipx tool from PyPI, as one row
+#   pipx              every pipx tool, as one row
 #   uv-tools          every `uv tool install` tool, as one row
 #   rustup            every Rust toolchain, and rustup itself, as one row
 #   installer         a program updated by running its own installer (elevated), found in the

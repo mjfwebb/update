@@ -1,6 +1,6 @@
 //! Rust's toolchains and rustup itself, as one row.
 
-use super::{Entry, Meta, Provider, outdated};
+use super::{Behind, Entry, Meta, Provider, behind_set, outdated, plain_name};
 use crate::check::{Check, Found};
 use crate::{step, tool};
 use anyhow::Result;
@@ -33,15 +33,16 @@ struct Line {
 /// available : 1.29.3 -> 1.29.4". rustup's word decides: a nightly keeps its version number for
 /// weeks while its date moves.
 fn parse_check(lines: &[String]) -> Vec<Line> {
-    let re = regex::Regex::new(r"^(\S+) - (up to date|update available)\s*: (.+?)(?: -> (.+))?$").unwrap();
+    // Any case: rustup 1.27 printed "Up to date" and "Update available".
+    let re = regex::Regex::new(r"(?i)^(\S+) - (up to date|update available)\s*: (.+?)(?: -> (.+))?$").unwrap();
     lines
         .iter()
         .filter_map(|l| {
             let c = re.captures(l.trim())?;
             let name = &c[1];
-            let plain = !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
-            let newer = (&c[2] == "update available").then(|| c.get(4).map(|m| m.as_str().to_string())).flatten();
-            (plain && (&c[2] == "up to date" || newer.is_some())).then(|| Line { name: name.into(), have: c[3].to_string(), newer })
+            let available = c[2].eq_ignore_ascii_case("update available");
+            let newer = available.then(|| c.get(4).map(|m| m.as_str().to_string())).flatten();
+            (plain_name(name) && (!available || newer.is_some())).then(|| Line { name: name.into(), have: c[3].to_string(), newer })
         })
         .collect()
 }
@@ -62,6 +63,24 @@ fn short_name(name: &str) -> &str {
     ["-x86_64-", "-i686-", "-aarch64-"].iter().find_map(|h| name.find(h).map(|i| &name[..i])).unwrap_or(name)
 }
 
+/// The row for what `rustup check` printed.
+fn found(out: &[String]) -> Found {
+    let lines = parse_check(out);
+    let toolchains = lines.iter().filter(|l| l.name != SELF).count();
+    let old: Vec<Behind> = lines
+        .iter()
+        .filter_map(|l| {
+            let newer = l.newer.as_deref()?;
+            Some(Behind { name: short_name(&l.name).into(), have: short_version(&l.have), latest: short_version(newer), install: l.name.clone() })
+        })
+        .collect();
+    Found {
+        // A wording this doesn't know must not read as "all current".
+        warning: (lines.is_empty() && out.iter().any(|l| !l.trim().is_empty())).then(|| "couldn't read what rustup check printed".to_string()),
+        ..behind_set(format!("{toolchains} toolchains"), &old)
+    }
+}
+
 impl Provider for Rustup {
     fn meta(&self) -> &Meta {
         &self.meta
@@ -72,26 +91,15 @@ impl Provider for Rustup {
             return Ok(Found::default());
         }
         // Exit code 100 says an update is available.
-        let lines = parse_check(&tool::run_ok("rustup", &["check"], &[0, 100])?);
-        let toolchains = lines.iter().filter(|l| l.name != SELF).count();
-        let old: Vec<&Line> = lines.iter().filter(|l| l.newer.is_some()).collect();
-        Ok(Found {
-            detail: Some(
-                old.iter()
-                    .map(|l| format!("{} {} → {}", short_name(&l.name), short_version(&l.have), short_version(l.newer.as_deref().unwrap_or(""))))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ),
-            data: serde_json::json!({ "outdated": old.iter().map(|l| serde_json::json!({ "name": l.name, "install": l.name })).collect::<Vec<_>>() }),
-            ..Found::counted(format!("{toolchains} toolchains"), old.len())
-        })
+        Ok(found(&tool::run_ok("rustup", &["check"], &[0, 100])?))
     }
 
     /// The toolchains first, then rustup: a toolchain update must not update rustup halfway.
     fn install(&self, c: &Check) -> Result<()> {
-        let (me, toolchains): (Vec<_>, Vec<_>) = outdated(c).into_iter().partition(|t| t.0 == SELF);
-        for (name, _) in toolchains {
-            step::step(&format!("rustup update {}", short_name(&name)), || tool::run("rustup", &["update", &name, "--no-self-update"]).map(|_| ()))?;
+        // Checked again: a name from the check data becomes an argument.
+        let (me, toolchains): (Vec<_>, Vec<_>) = outdated(c).into_iter().filter(|t| plain_name(&t.1)).partition(|t| t.1 == SELF);
+        for (name, toolchain) in toolchains {
+            step::step(&format!("rustup update {name}"), || tool::run("rustup", &["update", &toolchain, "--no-self-update"]).map(|_| ()))?;
         }
         if !me.is_empty() {
             step::step("rustup self update", || tool::run("rustup", &["self", "update"]).map(|_| ()))?;
@@ -110,21 +118,43 @@ mod tests {
 
     #[test]
     fn check_lines_follow_rustups_word() {
-        // Recorded from rustup 1.29.3, plus an up-to-date rustup line and noise.
+        // Recorded from rustup 1.29.3, plus an up-to-date rustup line, the capitals of older
+        // rustups, and noise.
         let l = parse_check(&lines(
             "stable-x86_64-pc-windows-msvc - up to date: 1.100.1 (20ddd0171 2026-11-25)\n\
              nightly-x86_64-pc-windows-msvc - update available: 1.101.0-nightly (c36f14571 2026-10-01) -> 1.103.0-nightly (47a8f579a 2026-12-20)\n\
              rustup - update available : 1.29.3 -> 1.29.4\n\
              rustup - up to date : 1.29.4\n\
+             beta-x86_64-pc-windows-msvc - Update available : 1.99.0-beta.1 (abc 2026-11-01) -> 1.99.0-beta.2 (def 2026-11-08)\n\
              info: checking for updates\n\
-             --evil - update available: 1 -> 2\n",
+             --evil - update available: 1 -> 2\n\
+             odd - update available: 1\n",
         ));
         let names: Vec<_> = l.iter().map(|x| (x.name.as_str(), x.newer.is_some())).collect();
-        assert_eq!(names, [("stable-x86_64-pc-windows-msvc", false), ("nightly-x86_64-pc-windows-msvc", true), ("rustup", true), ("rustup", false)]);
+        assert_eq!(
+            names,
+            [
+                ("stable-x86_64-pc-windows-msvc", false),
+                ("nightly-x86_64-pc-windows-msvc", true),
+                ("rustup", true),
+                ("rustup", false),
+                ("beta-x86_64-pc-windows-msvc", true)
+            ]
+        );
         assert_eq!(short_version(&l[1].have), "1.101.0-nightly 2026-10-01");
         assert_eq!(short_version(&l[0].have), "1.100.1");
         assert_eq!(short_version(l[2].newer.as_deref().unwrap()), "1.29.4");
         assert_eq!(short_name(&l[1].name), "nightly");
         assert_eq!(short_name("1.80.0-aarch64-pc-windows-msvc"), "1.80.0");
+        let f = found(&lines(
+            "nightly-x86_64-pc-windows-msvc - update available: 1.101.0-nightly (c 2026-10-01) -> 1.101.0-nightly (d 2026-10-08)\nrustup - up to date : 1.29.4",
+        ));
+        assert_eq!(f.installed.as_deref(), Some("1 toolchains"));
+        assert_eq!(f.detail.as_deref(), Some("nightly 1.101.0-nightly 2026-10-01 → 1.101.0-nightly 2026-10-08"));
+        assert_eq!(outdated(&Check { data: f.data, ..Default::default() }), [("nightly".to_string(), "nightly-x86_64-pc-windows-msvc".to_string())]);
+        assert!(f.warning.is_none());
+        // A wording this doesn't know: warned, not "all current" in silence.
+        assert!(found(&lines("stable: all fine")).warning.is_some());
+        assert!(found(&[]).warning.is_none());
     }
 }

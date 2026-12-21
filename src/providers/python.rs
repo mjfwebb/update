@@ -1,19 +1,15 @@
 //! Python tools installed with pipx and with `uv tool`, one row for each kind.
 
-use super::{Entry, Meta, Provider, outdated, tool_set};
+use super::{Behind, Entry, Meta, Provider, behind_set, first_json, outdated, plain_name};
 use crate::check::{Check, Found};
 use crate::{step, tool};
-use anyhow::{Context, Result};
-
-/// A plain package name, so nothing a tool list says can become an option of the upgrade.
-fn plain(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-}
+use anyhow::{Result, anyhow};
 
 /// Upgrades each outdated tool in a step of its own; a tool that fails stops the rest, as for
 /// cargo-tools.
 fn upgrade_each(c: &Check, exe: &str, verb: &[&str]) -> Result<()> {
-    for (name, install) in outdated(c) {
+    // Checked again: a name from the check data becomes an argument.
+    for (name, install) in outdated(c).into_iter().filter(|t| plain_name(&t.1)) {
         let mut args = verb.to_vec();
         args.push(&install);
         step::step(&format!("{exe} {}", args.join(" ")), || tool::run(exe, &args).map(|_| step::note(format!("{name} upgraded"))))?;
@@ -27,29 +23,28 @@ pub struct Pipx {
 
 impl Pipx {
     pub fn new(e: &Entry) -> Self {
-        Pipx { meta: e.meta(Some("PyPI, newest version of each".into()), "pipx upgrade <package>, for each newer tool") }
+        Pipx { meta: e.meta(Some("each tool's package index, as `pipx list --outdated` asks it".into()), "pipx upgrade <tool>, for each newer tool") }
     }
 }
 
-/// A package name as PyPI compares them: `Jupyter_Core` and `jupyter-core` are one package.
-fn pep503(name: &str) -> String {
-    regex::Regex::new(r"[-_.]+").unwrap().replace_all(&name.to_lowercase(), "-").into_owned()
-}
-
-/// The tools in `pipx list --json`: (package, installed version, held). A tool is held when it
-/// was pinned, or installed from a version spec, a URL or a folder: `pipx upgrade` keeps it
-/// where it is, so it is never offered.
-fn parse_pipx(v: &serde_json::Value) -> Vec<(String, String, bool)> {
-    let Some(venvs) = v["venvs"].as_object() else { return vec![] };
-    venvs
-        .values()
-        .filter_map(|venv| {
-            let m = &venv["metadata"]["main_package"];
-            let (package, version) = (m["package"].as_str()?, m["package_version"].as_str()?);
-            let held = m["pinned"].as_bool() == Some(true) || m["package_or_url"].as_str().is_some_and(|p| pep503(p) != pep503(package));
-            plain(package).then(|| (package.to_string(), version.to_string(), held))
+/// Reads `pipx list --outdated --json`: pipx applies its own rules (a pinned tool, one installed
+/// from a URL or a folder) and its own indexes, and names each tool by the environment its
+/// upgrade takes, which differs from the package for a tool installed with `--suffix`. Returns
+/// the count checked, the outdated tools and the environments it couldn't check.
+fn parse_pipx(v: &serde_json::Value) -> Option<(u64, Vec<Behind>, Vec<String>)> {
+    let data = &v["data"];
+    let checked = data["packages_checked"].as_u64()?;
+    let old = data["packages"]
+        .as_array()?
+        .iter()
+        .filter(|p| p["pinned"].as_bool() != Some(true) && p["injected"].as_bool() != Some(true))
+        .filter_map(|p| {
+            let env = p["environment"].as_str().filter(|e| plain_name(e))?;
+            Some(Behind { name: env.into(), have: p["version"].as_str()?.into(), latest: p["latest_version"].as_str()?.into(), install: env.into() })
         })
-        .collect()
+        .collect();
+    let failed = v["errors"].as_array().into_iter().flatten().map(|e| e["environment"].as_str().unwrap_or("a tool").to_string()).collect();
+    Some((checked, old, failed))
 }
 
 impl Provider for Pipx {
@@ -61,26 +56,13 @@ impl Provider for Pipx {
         if tool::which("pipx").is_none() {
             return Ok(Found::default());
         }
-        let list: serde_json::Value = serde_json::from_str(&tool::run("pipx", &["list", "--json"])?.join("\n")).context("pipx printed no JSON")?;
-        let found = parse_pipx(&list);
-        // All PyPI lookups at once; a held tool counts as current.
-        let tools = std::thread::scope(|s| {
-            let hs: Vec<_> = found
-                .iter()
-                .map(|(name, have, held)| {
-                    tool::spawn_scoped(s, move || {
-                        let latest = if *held {
-                            Some(have.clone())
-                        } else {
-                            tool::get_json(&format!("https://pypi.org/pypi/{name}/json")).ok().and_then(|j| j["info"]["version"].as_str().map(str::to_string))
-                        };
-                        (name.clone(), have.clone(), latest, name.clone())
-                    })
-                })
-                .collect();
-            hs.into_iter().filter_map(|h| h.join().ok()).collect::<Vec<_>>()
-        });
-        Ok(tool_set(&tools))
+        // Exit code 1 says some tool's environment has a problem; the rest are still listed.
+        let out = tool::run_ok("pipx", &["list", "--outdated", "--json"], &[0, 1])?;
+        let (checked, old, failed) = first_json(&out)
+            .as_ref()
+            .and_then(parse_pipx)
+            .ok_or_else(|| anyhow!("pipx printed no list of outdated tools (an older pipx has no `pipx list --outdated`: upgrade pipx)"))?;
+        Ok(Found { warning: (!failed.is_empty()).then(|| format!("couldn't check {}", failed.join(", "))), ..behind_set(format!("{checked} tools"), &old) })
     }
 
     fn install(&self, c: &Check) -> Result<()> {
@@ -104,7 +86,7 @@ impl Uv {
 struct UvLine {
     name: String,
     have: String,
-    required: bool,
+    required: Option<String>,
     latest: Option<String>,
 }
 
@@ -116,25 +98,20 @@ fn parse_uv(lines: &[String]) -> Vec<UvLine> {
         .filter_map(|l| {
             let c = re.captures(l.trim_end())?;
             let tags: Vec<(String, String)> = tag.captures_iter(&c[3]).map(|t| (t[1].to_string(), t[2].to_string())).collect();
-            plain(&c[1]).then(|| UvLine {
-                name: c[1].to_string(),
-                have: c[2].to_string(),
-                required: tags.iter().any(|t| t.0 == "required"),
-                latest: tags.into_iter().find(|t| t.0 == "latest").map(|t| t.1),
-            })
+            let get = |k: &str| tags.iter().find(|t| t.0 == k).map(|t| t.1.clone());
+            plain_name(&c[1]).then(|| UvLine { name: c[1].to_string(), have: c[2].to_string(), required: get("required"), latest: get("latest") })
         })
         .collect()
 }
 
-/// Every tool with its latest version: the one `--outdated` named, else the installed one. A
-/// tool installed from a version spec counts as current: `uv tool upgrade` keeps it inside the
-/// spec, though `--outdated` names the newest anyway.
-fn uv_tools(all: &[UvLine], behind: &[UvLine]) -> Vec<(String, String, Option<String>, String)> {
-    all.iter()
-        .map(|t| {
-            let newer = behind.iter().find(|b| b.name == t.name && !b.required && !t.required).and_then(|b| b.latest.clone());
-            (t.name.clone(), t.have.clone(), Some(newer.unwrap_or_else(|| t.have.clone())), t.name.clone())
-        })
+/// The tools `--outdated` named that `uv tool upgrade` would move. That upgrade stays inside the
+/// spec a tool was installed with, but `--outdated` names the newest anyway, so a tool whose spec
+/// has a ceiling (`==0.6.0`, `<2`, `~=1.4`) is left out.
+fn uv_behind(behind: &[UvLine]) -> Vec<Behind> {
+    behind
+        .iter()
+        .filter(|t| !t.required.as_deref().is_some_and(|r| r.contains('<') || r.contains("==") || r.contains("~=")))
+        .filter_map(|t| Some(Behind { name: t.name.clone(), have: t.have.clone(), latest: t.latest.clone()?, install: t.name.clone() }))
         .collect()
 }
 
@@ -147,12 +124,9 @@ impl Provider for Uv {
         if tool::which("uv").is_none() {
             return Ok(Found::default());
         }
-        let all = parse_uv(&tool::run("uv", &["tool", "list", "--show-version-specifiers"])?);
-        if all.is_empty() {
-            return Ok(Found::default());
-        }
-        let behind = parse_uv(&tool::run("uv", &["tool", "list", "--outdated", "--show-version-specifiers"])?);
-        Ok(tool_set(&uv_tools(&all, &behind)))
+        let all = parse_uv(&tool::run("uv", &["tool", "list"])?).len();
+        let behind = if all == 0 { vec![] } else { parse_uv(&tool::run("uv", &["tool", "list", "--outdated", "--show-version-specifiers"])?) };
+        Ok(behind_set(format!("{all} tools"), &uv_behind(&behind)))
     }
 
     fn install(&self, c: &Check) -> Result<()> {
@@ -169,38 +143,47 @@ mod tests {
     }
 
     #[test]
-    fn pipx_holds_pinned_and_spec_installs() {
-        // Trimmed from `pipx list --json` (pipx 1.22.0), with ruff installed as ruff==0.6.0.
-        let v = serde_json::json!({ "pipx_spec_version": "0.1", "venvs": {
-            "ruff": { "metadata": { "main_package": { "package": "ruff", "package_or_url": "ruff==0.6.0", "package_version": "0.6.0", "pinned": false } } },
-            "pycowsay": { "metadata": { "main_package": { "package": "pycowsay", "package_or_url": "PyCowSay", "package_version": "0.0.0.2", "pinned": false } } },
-            "jupyter-core": { "metadata": { "main_package": { "package": "jupyter-core", "package_or_url": "jupyter_core", "package_version": "5.0", "pinned": false } } },
-            "black": { "metadata": { "main_package": { "package": "black", "package_or_url": "black", "package_version": "24.1.0", "pinned": true } } },
-            "evil": { "metadata": { "main_package": { "package": "--index-url=x", "package_or_url": "x", "package_version": "1" } } },
-        }});
-        let mut got = parse_pipx(&v);
-        got.sort();
-        assert_eq!(
-            got,
-            [
-                ("black".into(), "24.1.0".into(), true),
-                ("jupyter-core".into(), "5.0".into(), false),
-                ("pycowsay".into(), "0.0.0.2".into(), false),
-                ("ruff".into(), "0.6.0".into(), true)
-            ]
+    fn pipx_offers_its_outdated_tools_by_environment() {
+        // `pipx list --outdated --json` from pipx 1.22.0 (black installed with --suffix=-old),
+        // with stderr after it, plus a pinned, an injected and a failed tool.
+        let mut out = lines(
+            r#"{"command": ["list"], "data": {"packages": [
+                {"environment": "black-old", "injected": false, "latest_version": "26.12.0", "package": "black-old", "pinned": false, "version": "24.1.0"},
+                {"environment": "ruff", "injected": false, "latest_version": "0.17.8", "package": "ruff", "pinned": false, "version": "0.6.0"},
+                {"environment": "httpie", "injected": false, "latest_version": "4.0", "package": "httpie", "pinned": true, "version": "3.2"},
+                {"environment": "jupyter", "injected": true, "latest_version": "2", "package": "ipykernel", "pinned": false, "version": "1"},
+                {"environment": "--evil", "injected": false, "latest_version": "2", "package": "x", "pinned": false, "version": "1"}
+            ], "packages_checked": 6, "skipped": []},
+            "errors": [{"code": "environment_outdated_check_failed", "message": "bad python", "environment": "broken"}],
+            "exit_code": 1, "pipx_result_version": "1", "status": "error"}"#,
         );
+        out.push("nothing has been installed with pipx 😴".into());
+        let (checked, old, failed) = parse_pipx(&first_json(&out).unwrap()).unwrap();
+        assert_eq!(checked, 6);
+        assert_eq!(old.iter().map(|b| (b.name.as_str(), b.install.as_str())).collect::<Vec<_>>(), [("black-old", "black-old"), ("ruff", "ruff")]);
+        assert_eq!(failed, ["broken"]);
+        // No tools at all: the JSON, then pipx's note on stderr.
+        let empty =
+            lines("{\n\"data\": {\"packages\": [], \"packages_checked\": 0, \"skipped\": []}, \"errors\": []\n}\nnothing has been installed with pipx 😴");
+        assert_eq!(parse_pipx(&first_json(&empty).unwrap()).unwrap().0, 0);
+        assert!(first_json(&lines("pipx: error: unrecognized arguments: --outdated")).is_none());
     }
 
     #[test]
-    fn uv_offers_only_tools_outside_a_version_spec() {
-        // Recorded from uv 0.14.0: the whole list, then the --outdated one.
-        let all =
-            parse_uv(&lines("httpie v3.2.4\n- http\n- httpie\n- https\npipx v1.6.0\n- pipx\nruff v0.6.0 [required: ==0.6.0]\n- ruff\nwarning: something\n"));
-        let behind = parse_uv(&lines("pipx v1.6.0 [latest: 1.22.0]\n- pipx\nruff v0.6.0 [required: ==0.6.0] [latest: 0.17.8]\n- ruff\n"));
-        let f = tool_set(&uv_tools(&all, &behind));
-        assert_eq!(f.installed.as_deref(), Some("3 tools"));
-        assert_eq!(f.detail.as_deref(), Some("pipx 1.6.0 → 1.22.0"));
-        assert_eq!(outdated(&Check { data: f.data, ..Default::default() }), [("pipx".to_string(), "pipx".to_string())]);
+    fn uv_offers_only_tools_an_upgrade_would_move() {
+        // Recorded from uv 0.14.0, with specs added to show each ceiling.
+        let all = parse_uv(&lines("httpie v3.2.4\n- http\n- httpie\n- https\npipx v1.6.0\n- pipx\nruff v0.6.0\n- ruff\nwarning: something\n"));
+        assert_eq!(all.len(), 3);
+        let behind = parse_uv(&lines(
+            "black v24.1.0 [required: >=24] [latest: 26.12.0]\n- black\npipx v1.6.0 [latest: 1.22.0]\n- pipx\nruff v0.6.0 [required: ==0.6.0] [latest: 0.17.8]\n- ruff\n\
+             httpie v3.2.4 [required: <4] [latest: 4.0]\nflake8 v7.0 [required: ~=7.0] [latest: 8.0]\n",
+        ));
+        let f = behind_set("5 tools".into(), &uv_behind(&behind));
+        assert_eq!(f.detail.as_deref(), Some("black 24.1.0 → 26.12.0, pipx 1.6.0 → 1.22.0"));
+        assert_eq!(
+            outdated(&Check { data: f.data, ..Default::default() }),
+            [("black".to_string(), "black".to_string()), ("pipx".to_string(), "pipx".to_string())]
+        );
         assert!(parse_uv(&lines("No tools installed\n")).is_empty());
     }
 }
