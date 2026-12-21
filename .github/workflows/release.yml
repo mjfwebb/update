@@ -48,8 +48,13 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # cargo auditable puts the dependency list in the exe, so `cargo audit bin` or a scanner can
+      # check a downloaded update.exe for crates with a known hole.
+      - name: Install cargo-auditable
+        run: cargo install cargo-auditable --locked --version 0.7.8
+
       - name: Build
-        run: cargo build --release --locked
+        run: cargo auditable build --release --locked
 
       - name: Check the version it reports, and that it has no fake kind
         shell: pwsh
