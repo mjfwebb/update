@@ -17,9 +17,12 @@ fn upgrade_each(c: &Check, exe: &str, verb: &[&str], ok: fn(&str) -> bool, versi
         let mut args = verb.to_vec();
         args.push(&install);
         step::step(&format!("{exe} {}", args.join(" ")), || {
-            let before = version(&install);
+            // Captured under a limit, not shown live: inside a step a tool's output would scroll
+            // under it, with stderr mixed into the JSON, and a hung list would hold the run.
+            let read = || tool::with_limit(tool::VERSION_LIMIT, || version(&install));
+            let before = read();
             tool::run(exe, &args)?;
-            step::note(moved(&name, exe, before.as_deref(), version(&install).as_deref()));
+            step::note(moved(&name, exe, before.as_deref(), read().as_deref()));
             Ok(())
         })?;
     }
@@ -127,7 +130,7 @@ impl Uv {
 }
 
 /// The tool lines of `uv tool list`, with `--outdated` or without: (name, version, latest).
-/// "ruff v0.6.0 [required: ==0.6.0] [latest: 0.17.8]" is one; the lines under it, "- ruff",
+/// "ruff v0.6.0 [latest: 0.17.8]" is one; the lines under it, "- ruff",
 /// are the tool's programs.
 fn parse_uv(lines: &[String]) -> Vec<(String, String, Option<String>)> {
     let re = regex::Regex::new(r"^(\S+) v(\S+)((?: \[[a-z]+: [^\]]*\])*)$").unwrap();
@@ -221,7 +224,7 @@ mod tests {
     #[test]
     fn uv_offers_its_outdated_list() {
         // Recorded from uv 0.14.0: the whole list, then `--outdated` (ruff installed as
-        // ruff==0.6.0), plus an odd name.
+        // ruff==0.6.0), plus a warning line and an odd name.
         let all = parse_uv(&lines("httpie v3.2.4\n- http\n- httpie\n- https\npipx v1.6.0\n- pipx\nruff v0.6.0\n- ruff\nwarning: something\n"));
         assert_eq!(all.len(), 3);
         assert_eq!(all[2], ("ruff".to_string(), "0.6.0".to_string(), None));
