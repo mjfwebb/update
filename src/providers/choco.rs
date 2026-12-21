@@ -40,9 +40,13 @@ fn admin_choco() -> Result<std::path::PathBuf> {
     choco_in(sys::reg_value(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\ChocolateyInstall"))
 }
 
-/// choco.exe in the machine's Chocolatey folder `machine_root`, or in Chocolatey's default one.
+/// choco.exe in the machine's Chocolatey folder `machine_root`. With no such value there is no
+/// fallback: a user can make C:\ProgramData\chocolatey, and a Chocolatey installed without admin
+/// rights doesn't need them to upgrade.
 fn choco_in(machine_root: Option<String>) -> Result<std::path::PathBuf> {
-    let root = machine_root.map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\ProgramData\chocolatey".into());
+    let Some(root) = machine_root.map(std::path::PathBuf::from) else {
+        bail!("Chocolatey isn't installed for the whole machine (no ChocolateyInstall in the machine's environment), so it isn't run as administrator");
+    };
     let exe = root.join("choco.exe");
     if !exe.is_absolute() || !exe.is_file() {
         bail!("no choco.exe in {}, so it isn't run as administrator", root.display());
@@ -121,10 +125,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("update-choco-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let root = dir.to_string_lossy().into_owned();
-        // No choco.exe there (a choco.cmd doesn't count), a relative root: refused.
+        // No choco.exe there (a choco.cmd doesn't count), or a relative root: refused.
         std::fs::write(dir.join("choco.cmd"), "").unwrap();
         assert!(choco_in(Some(root.clone())).is_err());
         assert!(choco_in(Some("chocolatey".into())).is_err());
+        // No machine value: no fallback to a folder a user could have made.
+        assert!(choco_in(None).unwrap_err().to_string().contains("isn't installed for the whole machine"));
         std::fs::write(dir.join("choco.exe"), "").unwrap();
         assert_eq!(choco_in(Some(root)).unwrap(), dir.join("choco.exe"));
         std::fs::remove_dir_all(dir).unwrap();
