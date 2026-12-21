@@ -455,9 +455,10 @@ pub fn pick_notes_url(version: &str, notes: Option<&str>, homepage: Option<&str>
     if url_names_version(notes, version) {
         return Some(notes.into());
     }
-    static RELEASES: std::sync::LazyLock<[regex::Regex; 2]> =
-        std::sync::LazyLock::new(|| [r"^(.*/releases)/tag/[^/]+$", r"^(.*/-/releases)/[^/]+$"].map(|r| regex::Regex::new(r).unwrap()));
-    for re in RELEASES.iter() {
+    // One each, so the GitLab pattern is built only when the GitHub one misses.
+    static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(.*/releases)/tag/[^/]+$").unwrap());
+    static GITLAB: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(.*/-/releases)/[^/]+$").unwrap());
+    for re in [&TAG, &GITLAB] {
         if let Some(c) = re.captures(notes) {
             return Some(c[1].to_string());
         }
