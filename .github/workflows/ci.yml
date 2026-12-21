@@ -22,7 +22,9 @@ concurrency:
 
 jobs:
   # Whether a pull request changes code. Docs-only means every path, a rename's old one too, is
-  # Markdown or under docs/, and none is named in src/ or tests/ (a test reads docs/usage.md).
+  # a top-level Markdown file or under docs/, and none is named in src/ or tests/ (a test reads
+  # docs/usage.md). Markdown under src/ or tests/ is code: an include there can name it without
+  # its folder.
   # Every other event, a list GitHub cut short, and a failure here run the checks.
   changes:
     runs-on: ubuntu-latest
@@ -46,13 +48,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           CHANGED: ${{ github.event.pull_request.changed_files }}
-        # No pipes: under pipefail an early exit of grep -q would read as no match.
+        # Here-strings, not pipes, so the step stays right if pipefail is turned on: grep -q
+        # exits at its first match, and under pipefail that would read as no match.
         run: |
-          list=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[] | "f \(.filename)", (.previous_filename // empty | "p \(.)")')
+          list=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --paginate --jq '.[] | "f \(.filename)", (.previous_filename // empty | "p \(.)")')
           paths=$(cut -c3- <<< "$list")
           listed=$(grep -c '^f ' <<< "$list" || true)
           code=false
-          if [ "$listed" -lt "$CHANGED" ] || grep -qvE '(\.md$|^docs/)' <<< "$paths"; then code=true; fi
+          if [ "$listed" -lt "$CHANGED" ] || grep -qvE '(^[^/]*\.md$|^docs/)' <<< "$paths"; then code=true; fi
           while IFS= read -r p; do
             if [ -n "$p" ] && grep -rqF -- "$p" src tests; then code=true; fi
           done <<< "$paths"
