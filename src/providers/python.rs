@@ -18,7 +18,7 @@ fn upgrade_each(c: &Check, exe: &str, verb: &[&str], ok: fn(&str) -> bool, versi
         args.push(&install);
         step::step(&format!("{exe} {}", args.join(" ")), || {
             // Captured under a limit, not shown live: inside a step a tool's output would scroll
-            // under it, with stderr mixed into the JSON, and a hung list would hold the run.
+            // under it, and a hung list would hold the run.
             let read = || tool::with_limit(tool::VERSION_LIMIT, || version(&install));
             let before = read();
             tool::run(exe, &args)?;
@@ -58,7 +58,7 @@ fn pipx_name(name: &str) -> bool {
 /// `pipx list --json` and `pipx list --outdated --json`. Exit code 1: a tool's environment has a
 /// problem, or pipx failed as a whole; the JSON says which.
 fn pipx_json(args: &[&str]) -> Result<serde_json::Value> {
-    first_json(&tool::run_ok("pipx", args, &[0, 1])?).ok_or_else(|| anyhow!("pipx printed no JSON"))
+    first_json(&tool::run_stdout("pipx", args, &[0, 1])?).ok_or_else(|| anyhow!("pipx printed no JSON"))
 }
 
 /// The installed version of each environment in `pipx list --json`.
@@ -181,7 +181,7 @@ mod tests {
     fn pipx_offers_its_outdated_list() {
         // `pipx list --outdated --json` from pipx 1.22.0 (black installed with --suffix=-old,
         // ruff from ruff==0.6.0, which pipx's upgrade still moves), plus a pinned, a failed, an
-        // `@` suffix and an odd tool, with text after it as stderr would add.
+        // `@` suffix and an odd tool, with stray text after the JSON.
         let mut out = lines(
             r#"{"command": ["list"], "data": {"packages": [
                 {"environment": "black-old", "injected": false, "latest_version": "26.12.0", "package": "black-old", "pinned": false, "version": "24.1.0"},
@@ -193,7 +193,7 @@ mod tests {
             "errors": [{"code": "environment_outdated_check_failed", "message": "bad python", "environment": "broken"}],
             "exit_code": 1, "pipx_result_version": "1", "status": "error"}"#,
         );
-        out.push("a note on stderr".into());
+        out.push("a stray line".into());
         let (old, failed) = parse_pipx(&first_json(&out).unwrap()).unwrap();
         let names: Vec<_> = old.iter().map(|b| (b.name.as_str(), b.have.as_str(), b.install.as_str())).collect();
         assert_eq!(names, [("black-old", "24.1.0", "black-old"), ("ruff", "0.6.0", "ruff"), ("black@22", "22.1.0", "black@22")]);

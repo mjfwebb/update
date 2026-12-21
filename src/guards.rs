@@ -88,6 +88,17 @@ fn errors_reach_the_user_only_through_reason() {
     assert!(bad.is_empty(), "show an error with step::reason:\n{}", bad.join("\n"));
 }
 
+/// JSON is read from a tool's stdout alone (`tool::run_stdout`): the other runners add stderr
+/// after it, and a warning there ("npm warn ...") breaks the parse. Checks the parse and the run
+/// written in one expression, not a run kept in a variable first.
+#[test]
+fn json_is_read_from_stdout_alone() {
+    let files = program_sources();
+    let merged = regex::Regex::new(r"json\(&(crate::)?tool::(run|run_ok|run_code|capture|run_command)\(").unwrap();
+    let bad = hits(&merged, &files, &[]);
+    assert!(bad.is_empty(), "read JSON with tool::run_stdout:\n{}", bad.join("\n"));
+}
+
 /// Every web request goes through tool.rs, whose clients are https only, redirects included,
 /// with a time limit and a cap on what they read.
 #[test]

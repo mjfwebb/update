@@ -115,7 +115,7 @@ fn go_latest(module: &str) -> Option<String> {
         // `go list -m` must not run inside someone's module, or it answers for that module.
         let mut c = tool::command("go").ok()?;
         c.args(["list", "-m", "-f", "{{.Version}}", &format!("{m}@latest")]).current_dir(sys::temp());
-        if let Ok((0, out)) = tool::capture(c)
+        if let Ok((0, out)) = tool::capture_stdout(c)
             && let Some(v) = out.iter().rev().find(|l| !l.trim().is_empty())
         {
             return Some(v.trim().to_string());

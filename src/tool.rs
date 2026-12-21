@@ -119,7 +119,14 @@ const OUTPUT_CAP: u64 = 16 << 20;
 /// a limit, a program past it is ended with every process it started. When the program ends,
 /// so does anything it left running (a helper holding its output open), so a check leaves
 /// nothing behind.
-fn capture_in_job(mut c: Command, limit: Option<Duration>) -> Result<(i32, Vec<String>)> {
+fn capture_in_job(c: Command, limit: Option<Duration>) -> Result<(i32, Vec<String>)> {
+    let (code, mut lines, err) = capture_streams(c, limit)?;
+    lines.extend(err);
+    Ok((code, lines))
+}
+
+/// capture_in_job with stdout and stderr apart: (exit code, stdout lines, stderr lines).
+fn capture_streams(mut c: Command, limit: Option<Duration>) -> Result<(i32, Vec<String>, Vec<String>)> {
     let name = std::path::Path::new(c.get_program()).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().with_context(|| format!("couldn't start {name}"))?;
@@ -162,13 +169,25 @@ fn capture_in_job(mut c: Command, limit: Option<Duration>) -> Result<(i32, Vec<S
     if let Some(j) = &job {
         j.end();
     }
-    let mut lines = split_lines(&out.join().unwrap_or_default());
-    lines.extend(split_lines(&err.join().unwrap_or_default()));
-    Ok((status.code().unwrap_or(-1), lines))
+    Ok((status.code().unwrap_or(-1), split_lines(&out.join().unwrap_or_default()), split_lines(&err.join().unwrap_or_default())))
 }
-/// Runs a program and returns its exit code and output lines (stdout, then stderr). Inside a
-/// step with no time limit set, each line shows under the step's name as it arrives, and the
-/// clock keeps moving while the program prints nothing.
+
+/// Runs a program for what it prints on stdout alone, such as JSON, which a warning on stderr
+/// would break. Never shown live, and inside a step it has no limit of its own: run it under
+/// with_limit there. An exit code outside `ok` is an error carrying both streams.
+pub fn run_stdout(exe: &str, args: &[&str], ok: &[i32]) -> Result<Vec<String>> {
+    let mut c = command(exe)?;
+    c.args(args);
+    let (code, out, err) = capture_streams(c, LIMIT.get())?;
+    if !ok.contains(&code) {
+        return Err(ToolError { exe: exe.to_string(), code, output: out.into_iter().chain(err).collect() }.into());
+    }
+    Ok(out)
+}
+/// Runs a program and returns its exit code and output lines: stdout, then stderr, or in the
+/// order they arrive when shown live. Inside a step with no time limit set, each line shows
+/// under the step's name as it arrives, and the clock keeps moving while the program prints
+/// nothing.
 pub fn run_code(exe: &str, args: &[&str]) -> Result<(i32, Vec<String>)> {
     let mut c = command(exe)?;
     c.args(args);
@@ -189,8 +208,20 @@ pub fn capture(c: Command) -> Result<(i32, Vec<String>)> {
     capture_in_job(c, LIMIT.get())
 }
 
+/// capture for a value read from stdout alone: (exit code, stdout lines). A tool's notes on
+/// stderr ("npm warn ...", "go: downloading ...") never become the value. Inside a step, run it
+/// under with_limit, as run_stdout.
+pub fn capture_stdout(c: Command) -> Result<(i32, Vec<String>)> {
+    let (code, out, _) = capture_streams(c, LIMIT.get())?;
+    Ok((code, out))
+}
+
 /// The longest a program may take to print its version.
 pub const VERSION_LIMIT: Duration = Duration::from_secs(30);
+
+/// The longest `schtasks` may take to end or run one task. An install runs with no limit,
+/// and a captured run inside a step shows nothing while it waits.
+pub const TASK_LIMIT: Duration = Duration::from_secs(60);
 
 /// `<exe> --version`, inside a step or not, ended after VERSION_LIMIT: a program that waits for
 /// input instead can't hold a run.
@@ -255,6 +286,17 @@ const LIVE_LINES_KEPT: usize = 10_000;
 /// The longest line kept from a program; the rest of it, up to its end, is dropped.
 const LINE_CAP: usize = 64 << 10;
 
+/// A line of a program's output without its colour codes: a tool can colour a pipe (rustup with
+/// RUSTUP_TERM_COLOR=always, uv with CLICOLOR_FORCE), and every parser reads plain text. Text
+/// with no escape code is not copied, nor the regex built for it.
+fn plain(b: &[u8]) -> std::borrow::Cow<'_, str> {
+    let s = String::from_utf8_lossy(b);
+    if !b.contains(&0x1b) {
+        return s;
+    }
+    std::borrow::Cow::Owned(crate::term::strip_ansi(&s))
+}
+
 /// Reads a stream line by line, splitting on \n, \r\n and a lone \r (each redraw of a progress
 /// bar is a line of its own).
 pub fn read_lines(mut r: impl Read, mut each: impl FnMut(String)) {
@@ -273,7 +315,7 @@ pub fn read_lines(mut r: impl Read, mut each: impl FnMut(String)) {
             }
             after_cr = false;
             if b == b'\n' || b == b'\r' {
-                each(String::from_utf8_lossy(&line).into_owned());
+                each(plain(&line).into_owned());
                 line.clear();
                 after_cr = b == b'\r';
             } else if line.len() < LINE_CAP {
@@ -282,14 +324,14 @@ pub fn read_lines(mut r: impl Read, mut each: impl FnMut(String)) {
         }
     }
     if !line.is_empty() {
-        each(String::from_utf8_lossy(&line).into_owned());
+        each(plain(&line).into_owned());
     }
 }
 
 fn split_lines(b: &[u8]) -> Vec<String> {
     let mut v = Vec::new();
     // Plain capture keeps \r inside lines, as winget's spinner does; parsers take what follows it.
-    for l in String::from_utf8_lossy(b).split('\n') {
+    for l in plain(b).split('\n') {
         v.push(l.strip_suffix('\r').unwrap_or(l).to_string());
     }
     if v.last().is_some_and(|l| l.is_empty()) {
@@ -422,6 +464,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_value_read_from_stdout_leaves_stderr_out() {
+        // npm prints its JSON on stdout and "npm warn ..." on stderr.
+        let script = "echo [1]& echo npm warn [2] 1>&2";
+        let merged = run("cmd", &["/c", script]).unwrap();
+        assert!(crate::providers::npm::json(&merged).is_err(), "{merged:?}");
+        assert_eq!(crate::providers::npm::json(&run_stdout("cmd", &["/c", script], &[0]).unwrap()).unwrap(), serde_json::json!([1]));
+        // Inside a step too, where run would show the lines live.
+        let _steps = step::test_lock();
+        assert_eq!(step::step("json", || run_stdout("cmd", &["/c", script], &[0])).unwrap(), ["[1]"]);
+        let mut c = command("cmd").unwrap();
+        c.args(["/c", script]);
+        assert_eq!(capture_stdout(c).unwrap(), (0, vec!["[1]".to_string()]));
+        // A failure quotes both streams.
+        let e = run_stdout("cmd", &["/c", "echo out& echo why 1>&2& exit 3"], &[0]).unwrap_err().to_string();
+        assert!(e.contains("out") && e.contains("why"), "{e}");
+    }
+
+    #[test]
     fn megabytes_round_and_never_overflow() {
         assert_eq!((mb(0), mb(524_287), mb(524_288), mb(3 << 20)), (0, 0, 1, 3));
         assert_eq!(mb(u64::MAX), u64::MAX >> 20);
@@ -541,6 +601,17 @@ mod tests {
     }
 
     #[test]
+    fn colour_codes_leave_every_line_read() {
+        // rustup's check under RUSTUP_TERM_COLOR=always; the parsers read plain text.
+        let coloured = b"\x1b[1mstable-x86_64-pc-windows-msvc - \x1b[0m\x1b[1m\x1b[33mupdate available\x1b[0m : 1.0\r\n\x1b[1mruff v0.6.0\x1b[0m\n";
+        let want = ["stable-x86_64-pc-windows-msvc - update available : 1.0", "ruff v0.6.0"];
+        let mut live = Vec::new();
+        read_lines(&coloured[..], |l| live.push(l));
+        assert_eq!(live, want);
+        assert_eq!(split_lines(coloured), want);
+    }
+
+    #[test]
     fn a_line_without_end_is_cut_at_the_cap() {
         let mut long = vec![b'x'; LINE_CAP * 3];
         long.extend(b"\nnext");
@@ -551,6 +622,7 @@ mod tests {
 
     #[test]
     fn live_output_streams_into_the_step() {
+        let _steps = step::test_lock();
         let r = step::step("echo", || run_code("cmd.exe", &["/c", "echo one&& echo two&& exit 3"]));
         let (code, lines) = r.unwrap();
         assert_eq!(code, 3);

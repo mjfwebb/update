@@ -27,7 +27,7 @@ impl Npm {
     }
 }
 
-pub(super) fn json(lines: &[String]) -> Result<serde_json::Value> {
+pub(crate) fn json(lines: &[String]) -> Result<serde_json::Value> {
     serde_json::from_str(&lines.join("\n")).context("npm printed no JSON")
 }
 
@@ -41,9 +41,10 @@ impl Provider for Npm {
         if tool::which("npm").is_none() {
             return Ok(Found::default());
         }
-        let ls = json(&tool::run_ok("npm", &["ls", "-g", &self.package, "--depth=0", "--json"], &[0, 1])?)?;
+        let ls = json(&tool::run_stdout("npm", &["ls", "-g", &self.package, "--depth=0", "--json"], &[0, 1])?)?;
         let installed = ls["dependencies"][&self.package]["version"].as_str().map(str::to_string);
-        let latest = tool::run("npm", &["view", &self.package, "version"])?.iter().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string());
+        let latest =
+            tool::run_stdout("npm", &["view", &self.package, "version"], &[0])?.iter().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string());
         Ok(Found {
             update: match (&installed, &latest) {
                 (Some(i), Some(l)) => check::newer(l, i),
@@ -76,7 +77,7 @@ impl Provider for Npm {
         true
     }
     fn versions(&self) -> Result<Vec<String>> {
-        Ok(parse_versions(&json(&tool::run("npm", &["view", &self.package, "versions", "--json"])?)?))
+        Ok(parse_versions(&json(&tool::run_stdout("npm", &["view", &self.package, "versions", "--json"], &[0])?)?))
     }
     fn has_uninstall(&self) -> bool {
         self.uninstall

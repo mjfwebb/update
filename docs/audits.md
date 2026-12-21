@@ -9,7 +9,7 @@ An audit takes one rule that the reviews found broken more than once, lists ever
 Rule: a program is never started by a bare name, and only `tool.rs` runs one, with its time limit, its job and a cap on its output.
 
 - Sinks, counted 20 December 2026: `Command::new|\.spawn\(\)|\.output\(\)|\.status\(\)|ShellExecute|CreateProcess` in `src`, 33 hits (tests and `c.status()` on checks included).
-- Shared places: `sys::system_exe` (Windows' tools, from `GetSystemDirectoryW`), `tool::command` (tools on PATH: winget, npm, git, scoop, cargo, go, node, nvm, wt, choco, pipx, uv, rustup), `tool::capture` and `tool::run_command`.
+- Shared places: `sys::system_exe` (Windows' tools, from `GetSystemDirectoryW`), `tool::command` (tools on PATH: winget, npm, git, scoop, cargo, go, node, nvm, wt, choco, pipx, uv, rustup), `tool::capture`, `tool::run_command`, and `tool::run_stdout` and `tool::capture_stdout` for a value read from stdout alone.
 - Sound by design, each marked: the install child (`run.rs`, a job of its own), the delivery poller (`delivery.rs`, the process-wide job), Windows Terminal (`lib.rs`), the background refresh (`versions.rs`), taskkill as the fallback (`sys.rs`).
 - Guards: `no_program_starts_from_a_bare_name` flags `Command::new("…")` and `tool::…("x.exe")`; `programs_start_only_through_tool` flags `.spawn()`, `.output()` and `.status()` outside `tool.rs`.
 - Open: a Windows tool named without `.exe` in `tool::run("taskkill", …)` would pass the first guard.
@@ -66,6 +66,15 @@ Rule: text for the user (step names, tool output, reasons, menu messages) wraps 
 - Shared places: `term::fit` (wrap, colour-aware), `term::cols` and `term::col_width` (width), `term::cut` (a cut by columns), and `Screen::head` in the menu, which puts a message too long for the title on wrapped lines below it.
 - Guard: `text_is_cut_only_where_marked` in `guards.rs`, over every program file under `src`. A planted unmarked `term::cut(` fails it with file and line.
 - Open: `col_width` knows the common wide blocks, not the whole Unicode width table; a rare wide character outside them counts as one column.
+
+### A value is read from a tool's stdout alone
+
+Rule: JSON or a single value read from a tool comes from its stdout, never with stderr mixed in, where a warning ("npm warn ...") breaks the parse.
+
+- Sinks, counted 21 December 2026: `from_str|first_json\(|json\(&` over tool output in `src`, 4 JSON reads (npm's check and versions, discover's npm list, pipx), and the single values of `npm view`, `go list -m` and `node --version`.
+- Shared places: `tool::run_stdout` and `tool::capture_stdout`; every runner also strips colour codes from each line it reads (`tool::plain`), so no parser meets them.
+- Guard: `json_is_read_from_stdout_alone` in `guards.rs` flags a JSON parse written around `tool::run`, `run_ok`, `run_code`, `capture` or `run_command` in one expression. A planted merged pipx read fails it.
+- Open: a run kept in a variable first and parsed later passes the guard.
 
 ## Planned
 

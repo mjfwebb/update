@@ -1,15 +1,15 @@
 //! Providers: one per row of the menu, read from providers.toml. Each entry names a kind, built
 //! into this program, and the kind's settings (a winget id, an npm package, ...).
 
-// Pretend rows for the tests; a release build doesn't know the kind.
 mod choco;
+// Pretend rows for the tests; a release build doesn't know the kind.
 #[cfg(debug_assertions)]
 pub(crate) mod fake;
 #[doc(hidden)]
 pub mod fuzz;
 mod installers;
 mod keep_line;
-mod npm;
+pub(crate) mod npm;
 mod python;
 mod rustup;
 mod scoop;
@@ -408,8 +408,8 @@ pub fn plain_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-/// The first JSON value in a tool's output: the output also holds stderr, which a tool can fill
-/// after its JSON (pipx prints "nothing has been installed" there).
+/// The first JSON value in a tool's output, past any text around it. Read stdout alone
+/// (tool::run_stdout): stderr can hold a note such as pipx's "nothing has been installed".
 pub fn first_json(lines: &[String]) -> Option<serde_json::Value> {
     let text = lines.join("\n");
     let start = text.find(['{', '['])?;
