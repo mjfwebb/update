@@ -86,8 +86,9 @@ thread_local! {
     static LIMIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
-/// Runs `f` with a time limit on each program it runs on this thread, outside a step: a check
-/// or a lookup, never an install. Each such program also joins a job that ends it when this
+/// Runs `f` with a time limit on each program it runs on this thread: a check, a lookup or a
+/// version read, never an install. Inside a step, it also makes the program's output captured,
+/// not shown live. Each such program also joins a job that ends it when this
 /// process ends, so a quit menu leaves none behind.
 pub fn with_limit<T>(limit: Duration, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<Duration>);
@@ -166,7 +167,7 @@ fn capture_in_job(mut c: Command, limit: Option<Duration>) -> Result<(i32, Vec<S
     Ok((status.code().unwrap_or(-1), lines))
 }
 /// Runs a program and returns its exit code and output lines (stdout, then stderr). Inside a
-/// step, each line shows under the step's name as it arrives, and the clock keeps moving while
+/// step with no time limit set, each line shows under the step's name as it arrives, and the clock keeps moving while
 /// the program prints nothing.
 pub fn run_code(exe: &str, args: &[&str]) -> Result<(i32, Vec<String>)> {
     let mut c = command(exe)?;
