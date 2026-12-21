@@ -98,4 +98,4 @@ A setting the kind doesn't read is an error, so a typo never goes unnoticed.
 
 ## Reporting a bug
 
-Open an issue with the output of `update --version`, what you ran, and the log of the run (the newest `.log` in `%LOCALAPPDATA%\update\logs`). Leave out anything from your list you don't want public.
+Open an issue with the output of `update --version`, what you ran, and the log of the run (the newest `.log` in `%LOCALAPPDATA%\update\logs`). Leave out anything from your list you don't want public. A security problem goes privately instead, as [SECURITY.md](../SECURITY.md) says.

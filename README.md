@@ -23,6 +23,7 @@ The first run makes your list of programs. Press `+` in the menu to find the pro
 - [Usage](docs/usage.md): every command, key and list setting
 - [How it works](docs/how-it-works.md): checks, signatures, self-update, files
 - [Contributing](CONTRIBUTING.md): building, tests, code layout
+- [Security](SECURITY.md): reporting a security problem privately
 
 ## License
 
