@@ -317,10 +317,12 @@ impl Zip {
         let swapped = (|| -> Result<()> {
             step::step("stop the program", || {
                 if let Some(t) = &self.task {
-                    let _ = tool::capture({
-                        let mut c = std::process::Command::new(sys::system_exe("schtasks.exe"));
-                        c.args(["/End", "/TN", t]);
-                        c
+                    let _ = tool::with_limit(tool::TASK_LIMIT, || {
+                        tool::capture({
+                            let mut c = std::process::Command::new(sys::system_exe("schtasks.exe"));
+                            c.args(["/End", "/TN", t]);
+                            c
+                        })
                     });
                 }
                 for p in sys::processes_under(self.bin()) {
@@ -339,10 +341,12 @@ impl Zip {
         })();
         if stopped && let Some(task) = &self.task {
             step::step("start the scheduled task", || {
-                let _ = tool::capture({
-                    let mut c = std::process::Command::new(sys::system_exe("schtasks.exe"));
-                    c.args(["/Run", "/TN", task]);
-                    c
+                let _ = tool::with_limit(tool::TASK_LIMIT, || {
+                    tool::capture({
+                        let mut c = std::process::Command::new(sys::system_exe("schtasks.exe"));
+                        c.args(["/Run", "/TN", task]);
+                        c
+                    })
                 });
                 let exe = sys::normalize(&self.exe);
                 let deadline = Instant::now() + Duration::from_secs(20);

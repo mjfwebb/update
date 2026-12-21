@@ -89,7 +89,7 @@ fn powershell(op: Op, names: &[String]) -> Done {
     let mut c = std::process::Command::new(sys::windows_powershell());
     c.args(["-NoProfile", "-NonInteractive", "-Command", &format!("{READ}{}", if op == Op::Stop { STOP } else { START })]);
     c.env(VAR, serde_json::Value::Array(tasks).to_string());
-    match tool::capture(c) {
+    match tool::with_limit(tool::TASK_LIMIT, || tool::capture(c)) {
         Ok((code, out)) => parse(code, &out),
         Err(e) => (Vec::new(), Some(step::reason(&e))),
     }

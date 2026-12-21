@@ -209,7 +209,8 @@ pub fn capture(c: Command) -> Result<(i32, Vec<String>)> {
 }
 
 /// capture for a value read from stdout alone: (exit code, stdout lines). A tool's notes on
-/// stderr ("npm warn ...", "go: downloading ...") never become the value.
+/// stderr ("npm warn ...", "go: downloading ...") never become the value. Inside a step, run it
+/// under with_limit, as run_stdout.
 pub fn capture_stdout(c: Command) -> Result<(i32, Vec<String>)> {
     let (code, out, _) = capture_streams(c, LIMIT.get())?;
     Ok((code, out))
@@ -217,6 +218,10 @@ pub fn capture_stdout(c: Command) -> Result<(i32, Vec<String>)> {
 
 /// The longest a program may take to print its version.
 pub const VERSION_LIMIT: Duration = Duration::from_secs(30);
+
+/// The longest Task Scheduler may take to stop or start a task. An install runs with no limit,
+/// and a captured run inside a step shows nothing while it waits.
+pub const TASK_LIMIT: Duration = Duration::from_secs(60);
 
 /// `<exe> --version`, inside a step or not, ended after VERSION_LIMIT: a program that waits for
 /// input instead can't hold a run.
