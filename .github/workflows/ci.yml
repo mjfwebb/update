@@ -1,7 +1,7 @@
-# Pushes to main and pull requests: format, lints (debug and release), tests, and the
-# dependency check, which also runs weekly so a new advisory shows without a push. A pull
-# request that changes only docs skips both jobs; main requires them, and a skipped job counts
-# as passed. A branch runs only through its pull request, so a push isn't tested twice.
+# Pushes to main, pull requests, and weekly, so a new advisory shows without a push: format,
+# lints (debug and release), tests, and the dependency check. A pull request that changes only
+# docs skips both jobs; main requires them, and a skipped job counts as passed. A branch runs
+# only through its pull request, so a push isn't tested twice.
 name: ci
 
 on:
@@ -21,24 +21,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Whether a pull request changes anything but Markdown and docs/. Every other event, and a
-  # failure here, runs the checks.
+  # Whether a pull request changes code. Docs-only means every path, a rename's old one too, is
+  # Markdown or under docs/, and none is named in src/ or tests/ (a test reads docs/usage.md).
+  # Every other event, a list GitHub cut short, and a failure here run the checks.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       pull-requests: read
     outputs:
       code: ${{ steps.files.outputs.code }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            src
+            tests
       - id: files
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
+        # No pipes: under pipefail an early exit of grep -q would read as no match.
         run: |
-          files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')
-          if printf '%s\n' "$files" | grep -qvE '(\.md$|^docs/)'; then echo code=true; else echo code=false; fi >> "$GITHUB_OUTPUT"
+          list=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[] | "f \(.filename)", (.previous_filename // empty | "p \(.)")')
+          paths=$(cut -c3- <<< "$list")
+          listed=$(grep -c '^f ' <<< "$list" || true)
+          code=false
+          if [ "$listed" -lt "$CHANGED" ] || grep -qvE '(\.md$|^docs/)' <<< "$paths"; then code=true; fi
+          while IFS= read -r p; do
+            if [ -n "$p" ] && grep -rqF -- "$p" src tests; then code=true; fi
+          done <<< "$paths"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
 
   test:
     needs: changes
