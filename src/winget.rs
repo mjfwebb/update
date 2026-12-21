@@ -306,10 +306,12 @@ pub fn winget_error(code: i32, out: &[String], started: Option<Instant>) -> anyh
     if lines.is_empty() {
         return ToolError { exe: "winget".into(), code, output: out.to_vec() }.into();
     }
+    static FAILED: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(Installer|Uninstall) failed with exit code: (-?\d+)").unwrap());
+    static LOG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"Installer log is available at: (\S.*?\.log)").unwrap());
     let text = lines.join(" ");
-    let failed =
-        regex::Regex::new(r"(Installer|Uninstall) failed with exit code: (-?\d+)").unwrap().captures(&text).map(|c| (c[1].to_string(), c[2].to_string()));
-    let log = regex::Regex::new(r"Installer log is available at: (\S.*?\.log)").unwrap().captures(&text).map(|c| c[1].to_string());
+    let failed = FAILED.captures(&text).map(|c| (c[1].to_string(), c[2].to_string()));
+    let log = LOG.captures(&text).map(|c| c[1].to_string());
     let detail: Vec<String> = log.iter().map(|l| format!("installer log: {l}")).collect();
     let msg = match &failed {
         Some((what, ic)) => {
@@ -365,7 +367,7 @@ fn read_tail(path: &Path, cap: u64) -> std::io::Result<Vec<u8>> {
     Ok(b)
 }
 
-fn decode(b: &[u8]) -> Vec<String> {
+pub(crate) fn decode(b: &[u8]) -> Vec<String> {
     let s = if b.len() >= 2 && b[0] == 0xFF && b[1] == 0xFE {
         String::from_utf16_lossy(&b[2..].chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect::<Vec<_>>())
     } else {
@@ -379,8 +381,9 @@ fn decode(b: &[u8]) -> Vec<String> {
 /// by PID are counted per program ("12 helper.exe"), and the "cancel to abandon" line is dropped.
 pub fn installer_hint(log: &[String]) -> Option<String> {
     let i = log.iter().rposition(|l| l.contains("suppressed message box"))?;
-    let date = regex::Regex::new(r"^\d{4}-\d\d-\d\d ").unwrap();
-    let pid = regex::Regex::new(r"^(\S+) \(PID \d+\)$").unwrap();
+    static DATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\d{4}-\d\d-\d\d ").unwrap());
+    static PID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(\S+) \(PID \d+\)$").unwrap());
+    let (date, pid) = (&*DATE, &*PID);
     let mut parts: Vec<String> = Vec::new();
     let mut procs: Vec<(String, usize)> = Vec::new();
     let flush = |procs: &mut Vec<(String, usize)>, parts: &mut Vec<String>| {
@@ -420,7 +423,7 @@ fn show(id: &str, versions: bool) -> Result<Vec<String>> {
     tool::run("winget", &args)
 }
 
-fn field(out: &[String], name: &str) -> Option<String> {
+pub(crate) fn field(out: &[String], name: &str) -> Option<String> {
     // "<name>:" then white space and a value, as `^name:\s*(\S.*)$` reads it.
     out.iter().find_map(|l| {
         let v = l.trim_end().strip_prefix(name)?.strip_prefix(':')?.trim_start();
@@ -447,8 +450,10 @@ pub fn pick_notes_url(version: &str, notes: Option<&str>, homepage: Option<&str>
     if url_names_version(notes, version) {
         return Some(notes.into());
     }
-    for re in [r"^(.*/releases)/tag/[^/]+$", r"^(.*/-/releases)/[^/]+$"] {
-        if let Some(c) = regex::Regex::new(re).unwrap().captures(notes) {
+    static RELEASES: std::sync::LazyLock<[regex::Regex; 2]> =
+        std::sync::LazyLock::new(|| [r"^(.*/releases)/tag/[^/]+$", r"^(.*/-/releases)/[^/]+$"].map(|r| regex::Regex::new(r).unwrap()));
+    for re in RELEASES.iter() {
+        if let Some(c) = re.captures(notes) {
             return Some(c[1].to_string());
         }
     }
@@ -470,7 +475,8 @@ pub fn versions(id: &str) -> Result<Vec<String>> {
 }
 
 pub fn parse_versions(out: &[String]) -> Option<Vec<String>> {
-    let dash = regex::Regex::new(r"^-{3,}\s*$").unwrap();
+    static DASH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^-{3,}\s*$").unwrap());
+    let dash = &*DASH;
     let i = out.iter().position(|l| dash.is_match(l.rsplit('\r').next().unwrap_or("")))?;
     Some(out[i + 1..].iter().map(|l| crate::term::sanitize(l.trim())).filter(|l| !l.is_empty()).collect())
 }

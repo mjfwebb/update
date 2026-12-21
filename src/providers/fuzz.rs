@@ -1,26 +1,57 @@
-//! One entry for the fuzz targets in `fuzz/`: every parser of what another program printed, on
-//! the same bytes. Their output comes from tools update doesn't control, so none may panic.
+//! One entry for the fuzz targets in `fuzz/`: every parser of what another program, a web page
+//! or GitHub printed, on the same bytes. That text comes from outside update, so none may panic.
+//! The parsers that read files (scoop's manifests) and the Windows event log are left out.
 
-/// Runs each line parser on `data` split into lines, then each JSON parser on its first JSON
-/// value, then the version comparisons on its first two lines.
+use regex::Regex;
+use std::sync::LazyLock;
+
+/// Patterns like the ones a program list gives, for the parsers that take one.
+static ZIP_VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"v(?<version>\S+)(?: build (?<built>\d+))?").unwrap());
+static ASSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.exe$").unwrap());
+static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[^"\s<>]*?(?<version>\d+(?:\.\d+)+)[^"\s<>]*"#).unwrap());
+const PAGE: &str = "https://example.com/downloads/index.html";
+
+/// Runs each parser on `data`: as bytes, as text, as lines, as the first JSON value in it, and
+/// its first two lines as a pair of versions or URLs.
 pub fn tool_output(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     let lines: Vec<String> = text.lines().map(String::from).collect();
+    let (a, b) = (lines.first().map_or("", String::as_str), lines.get(1).map_or("", String::as_str));
+
     super::choco::parse_outdated(&lines);
     super::python::parse_uv(&lines);
     super::rustup::found(&lines);
     super::tools::parse_cargo_list(&lines);
     super::tools::parse_go_version(&lines);
+    super::zip::parse_version(&ZIP_VERSION, &text);
+    super::installers::newest_link(&text, &LINK, PAGE);
+    super::installers::decode_entities(&text);
+    super::installers::join_link(PAGE, a);
+    let _ = super::npm::json(&lines);
+
     crate::winget::parse_list(&lines);
     crate::winget::parse_versions(&lines);
     crate::winget::parse_msi_event(&lines);
+    crate::winget::decode(data);
+    crate::winget::installer_hint(&lines);
+    crate::winget::field(&lines, "Version");
+    crate::winget::pick_notes_url(a, Some(b), Some(PAGE));
+    crate::winget::url_names_version(b, a);
+    crate::winget::winget_error(1, &lines, None);
+    crate::tasks::parse(0, &lines);
+    crate::tasks::parse(1, &lines);
+    let mut p = crate::step::Progress { start: std::time::Instant::now(), done: None, total: None, unit: None, text: String::new(), lines: 0 };
+    for l in &lines {
+        crate::step::update_progress(&mut p, l);
+    }
+
     if let Some(v) = super::first_json(&lines) {
         let _ = super::python::parse_pipx(&v);
         super::python::pipx_versions(&v);
         super::npm::parse_versions(&v);
         let _ = super::self_update::parse_release(&v);
+        let _ = super::installers::release_asset(&v, "a/b", &ASSET);
     }
-    let (a, b) = (lines.first().map_or("", String::as_str), lines.get(1).map_or("", String::as_str));
     crate::check::newer(a, b);
     crate::check::strictly_newer(a, b);
 }
@@ -29,13 +60,14 @@ pub fn tool_output(data: &[u8]) {
 mod tests {
     #[test]
     fn odd_output_reaches_every_parser_without_a_panic() {
-        let cases: [&[u8]; 6] = [
+        let cases: [&[u8]; 7] = [
             b"",
             b"git|1|2|false\n|||\n{\"venvs\":{\"x\":{}}}",
             b"[\"1.0\",2,null]",
             b"{\"data\":{\"packages\":[{\"environment\":7}]},\"packages_checked\":1}",
             b"stable-x - update available : 1 -> \nName Id Version\n----\n\xff\xfe",
             b"1.0.0-\n1.0.0-rc.1+\xe4\xb8\xad",
+            b"v1.2 build 20261215093000\n<a href=\"//x/1.2.zip\">&amp;</a>\nBuilding [=> ] 3/2",
         ];
         for c in cases {
             super::tool_output(c);

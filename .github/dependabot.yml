@@ -10,3 +10,8 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+  # The fuzz crate keeps a lockfile of its own.
+  - package-ecosystem: cargo
+    directory: "/fuzz"
+    schedule:
+      interval: weekly

@@ -67,7 +67,7 @@ enum Op {
 type Done = (Vec<usize>, Option<String>);
 
 /// Reads a script's output.
-fn parse(code: i32, out: &[String]) -> Done {
+pub(crate) fn parse(code: i32, out: &[String]) -> Done {
     let done = out.iter().filter_map(|l| l.trim().strip_prefix("done ")?.parse().ok()).collect();
     let errors: Vec<&str> = out.iter().filter_map(|l| l.trim().strip_prefix("error: ")).collect();
     let error = match (code, errors.is_empty()) {

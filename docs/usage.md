@@ -10,7 +10,7 @@ To check the download first, get `update.exe.minisig` too, and run this with the
 minisign -Vm update.exe -x update.exe.minisig -p release.pub
 ```
 
-`gh attestation verify update.exe -R mjfwebb/update` checks that GitHub Actions built it from this repo. Releases after 0.1.0 also carry their list of crates, so `cargo audit bin update.exe` checks them for known holes.
+`gh attestation verify update.exe -R mjfwebb/update` checks that GitHub Actions built it from this repo. Releases after 0.1.0 also have that attestation as a file, `update.exe.intoto.jsonl` (add `--bundle update.exe.intoto.jsonl` to check against it instead of GitHub's copy), and carry their list of crates, so `cargo audit bin update.exe` checks them for known holes.
 
 To build it instead, with PowerShell 7 and a Rust toolchain:
 

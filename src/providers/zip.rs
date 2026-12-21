@@ -79,10 +79,11 @@ impl Zip {
     }
 }
 
-/// The `version` and `built` (Unix seconds) groups of `re` in `text`.
+/// The `version` and `built` (Unix seconds) groups of `re` in `text`. A `built` past what a
+/// SystemTime holds (a 14-digit build stamp, not seconds) is left unknown.
 pub fn parse_version(re: &regex::Regex, text: &str) -> Option<(String, Option<SystemTime>)> {
     let c = re.captures(text)?;
-    let built = c.name("built").and_then(|b| b.as_str().parse().ok()).map(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s));
+    let built = c.name("built").and_then(|b| b.as_str().parse().ok()).and_then(|s| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(s)));
     Some((c.name("version")?.as_str().to_string(), built))
 }
 
@@ -433,6 +434,9 @@ mod tests {
         assert_eq!(day(SystemTime::UNIX_EPOCH), "1970-01-01");
         let plain = regex::Regex::new(r"v(?<version>\S+)").unwrap();
         assert_eq!(parse_version(&plain, "tool v2.1").unwrap(), ("2.1".to_string(), None));
+        // A date stamp where seconds were expected: no crash, the version without a date.
+        let (v, b) = parse_version(&re, "app 1.3.10 build 20261215093000").unwrap();
+        assert_eq!((v.as_str(), b), ("1.3.10", None));
     }
 
     /// A test's own folder, removed when it ends.
