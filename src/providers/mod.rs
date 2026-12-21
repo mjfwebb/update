@@ -335,6 +335,10 @@ fn build(e: &Entry) -> Result<P> {
     if e.name.is_empty() || !e.name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
         bail!("{:?}: a name is letters, digits, - _ and . only", e.name);
     }
+    // The command line reads a word starting with - as a flag, and __ words as its own.
+    if e.name.starts_with(['-', '_']) {
+        bail!("{:?}: a name can't start with - or _, or `update <name>` couldn't reach it", e.name);
+    }
     Ok(match e.kind.as_str() {
         "winget" => Arc::new(wingets::Winget::new(e)?),
         "winget-group" => Arc::new(wingets::Group::new(e)?),
@@ -473,6 +477,8 @@ mod tests {
             ("[[provider]]\nname = \"a\"\nkind = \"zip\"\nnotes_url = \"https://x\"\n", "a: kind zip doesn't read notes_url"),
             ("[[provider]]\nname = \"a\"\nkind = \"winget\"\nid = \"x\"\nstop_tasks = ['\\My apps\\']\n", "a: stop_tasks: \"\\My apps\\\" is not a task name"),
             ("[[provider]]\nname = \"a\"\nkind = \"winget-group\"\nids = [\"x\"]\nstop_tasks = [\"t\"]\n", "a: kind winget-group doesn't read stop_tasks"),
+            ("[[provider]]\nname = \"-a\"\nkind = \"fake\"\n", "can't start with - or _"),
+            ("[[provider]]\nname = \"__install\"\nkind = \"fake\"\n", "can't start with - or _"),
         ] {
             std::fs::write(&f, text).unwrap();
             let e = format!("{:#}", load(&f).err().unwrap());

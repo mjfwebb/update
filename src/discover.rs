@@ -115,7 +115,8 @@ fn name_from_id(id: &str) -> String {
 /// Lowercase, with anything but letters, digits, - _ . as -.
 fn clean(s: &str) -> String {
     let s: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c.to_ascii_lowercase() } else { '-' }).collect();
-    let s = s.trim_matches('-').to_string();
+    // A name can't start with _ either (see providers::build).
+    let s = s.trim_start_matches(['-', '_']).trim_end_matches('-').to_string();
     if s.is_empty() { "program".into() } else { s }
 }
 
@@ -233,6 +234,8 @@ mod tests {
             .map(|i| name_from_id(i))
             .collect();
         assert_eq!(names, ["jq", "unity-2021", "studio-2019", "github-cli", "browser", "acme", "solo"]);
+        // A name the list would refuse: one starting with - or _.
+        assert_eq!([clean("_tool"), clean("-_x_"), clean("__")], ["tool", "x_", "program"]);
     }
 
     #[test]

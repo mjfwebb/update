@@ -34,13 +34,15 @@ pub fn candidates(names: &[String], typed: &[String], current: &str) -> Vec<Stri
         out.extend(names.iter().map(String::as_str));
     }
     let lower = current.to_lowercase();
-    out.into_iter().filter(|w| w.to_lowercase().starts_with(&lower) && !typed.iter().any(|t| t == w)).map(String::from).collect()
+    // A flag typed in any spelling (-f for --force) isn't offered again.
+    let given = |w: &str| typed.iter().any(|t| t == w) || cli::flag(w).is_some_and(|f| flags.contains(&f));
+    out.into_iter().filter(|w| w.to_lowercase().starts_with(&lower) && !given(w)).map(String::from).collect()
 }
 
 const POWERSHELL: &str = r#"Register-ArgumentCompleter -Native -CommandName update, update.exe -ScriptBlock {
     param($word, $ast, $cursor)
     $typed = @($ast.CommandElements | Select-Object -Skip 1 | Where-Object { $_.Extent.EndOffset -lt $cursor } | ForEach-Object { "$_" })
-    update.exe __complete "$word" @typed | ForEach-Object {
+    update.exe __complete "=$word" @typed | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
     }
 }
@@ -48,7 +50,7 @@ const POWERSHELL: &str = r#"Register-ArgumentCompleter -Native -CommandName upda
 
 const BASH: &str = r#"_update_complete() {
     local IFS=$'\n'
-    COMPREPLY=($(update.exe __complete "${COMP_WORDS[COMP_CWORD]}" "${COMP_WORDS[@]:1:COMP_CWORD-1}"))
+    COMPREPLY=($(update.exe __complete "=${COMP_WORDS[COMP_CWORD]}" "${COMP_WORDS[@]:1:COMP_CWORD-1}"))
 }
 complete -F _update_complete update update.exe
 "#;
@@ -87,6 +89,7 @@ mod tests {
         assert_eq!(candidates(&names, &v(&["acme"]), "-"), v(&["--force", "--versions"]));
         assert_eq!(candidates(&names, &v(&["acme", "acorn"]), "-"), v(&["--force"]));
         assert_eq!(candidates(&names, &v(&["--force"]), "-"), Vec::<String>::new());
+        assert_eq!(candidates(&names, &v(&["acme", "-f"]), "-"), Vec::<String>::new(), "-f is --force");
         assert_eq!(candidates(&names, &v(&["-l"]), ""), Vec::<String>::new(), "--list takes no names");
         assert_eq!(candidates(&names, &v(&["--all"]), "-"), Vec::<String>::new());
         assert_eq!(candidates(&names, &v(&["--discover"]), "-"), v(&["--print"]));
@@ -98,7 +101,8 @@ mod tests {
     #[test]
     fn each_shell_has_glue_that_calls_back() {
         for shell in SHELLS {
-            assert!(script(shell).unwrap().contains("update.exe __complete"));
+            // "=": Windows PowerShell 5.1 drops an empty argument; cli_complete takes it off.
+            assert!(script(shell).unwrap().contains("update.exe __complete \"="));
         }
         assert!(script("fish").is_err());
     }

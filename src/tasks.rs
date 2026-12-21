@@ -29,84 +29,111 @@ fn split(name: &str) -> (String, &str) {
     }
 }
 
-/// A PowerShell string that holds `s` as it is.
-fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+/// The variable that carries the tasks to the scripts, as JSON: the scripts hold no name, so no
+/// name can end a string in them or run as code.
+const VAR: &str = "UPDATE_TASKS";
+
+/// The scripts' shared start: `$a`, the tasks, each with its folder `p` and name `n`, and `$get`,
+/// which finds one through Task Scheduler's COM interface. That interface takes a name as it is
+/// (the ScheduledTasks cmdlets read `[` and `]` in one as a pattern) and gives the state as a
+/// number, whatever the language of Windows. Windows PowerShell's ConvertFrom-Json passes a list
+/// on as one object, so ForEach-Object takes it apart.
+const READ: &str = "$a = @($env:UPDATE_TASKS | ConvertFrom-Json | ForEach-Object { $_ }); \
+    $svc = New-Object -ComObject Schedule.Service; $svc.Connect(); \
+    $get = { param($t) $f = $t.p.TrimEnd([char]92); if (-not $f) { $f = [string][char]92 }; $svc.GetFolder($f).GetTask($t.n) }; ";
+
+/// Stops each running task (state 4) in turn and waits up to 10 s for it to end, printing
+/// "done <index>" for each; on the first failure prints "error: <why>" and exits 1.
+const STOP: &str = "try { for ($i = 0; $i -lt $a.Count; $i++) { $t = & $get $a[$i]; \
+    if ($t.State -eq 4) { $t.Stop(0); \
+      for ($w = 0; $w -lt 50 -and (& $get $a[$i]).State -eq 4; $w++) { Start-Sleep -Milliseconds 200 }; \
+      if ((& $get $a[$i]).State -eq 4) { throw ($a[$i].n + ' is still running 10 s after it was stopped') }; \
+      'done ' + $i } } } \
+  catch { 'error: ' + $_.Exception.Message; exit 1 }";
+
+/// Starts every task, going on past a failure: "done <index>" for each started, "error: <why>"
+/// for each that wasn't, and exit 1 if any failed.
+const START: &str = "$bad = 0; for ($i = 0; $i -lt $a.Count; $i++) { \
+    try { $null = (& $get $a[$i]).Run($null); 'done ' + $i } \
+    catch { 'error: ' + $a[$i].n + ': ' + $_.Exception.Message; $bad = 1 } }; exit $bad";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Op {
+    Stop,
+    Start,
 }
 
-/// Each task's folder and name in turn, as one flat PowerShell list that the scripts read two at
-/// a time: a list of pairs with only one pair would flatten into that pair.
-fn flat(names: &[String]) -> String {
-    let items: Vec<String> = names
+/// What a script did: the indexes of the tasks it stopped or started, and its error.
+type Done = (Vec<usize>, Option<String>);
+
+/// Reads a script's output.
+fn parse(code: i32, out: &[String]) -> Done {
+    let done = out.iter().filter_map(|l| l.trim().strip_prefix("done ")?.parse().ok()).collect();
+    let errors: Vec<&str> = out.iter().filter_map(|l| l.trim().strip_prefix("error: ")).collect();
+    let error = match (code, errors.is_empty()) {
+        (0, true) => None,
+        (_, true) => Some(format!("PowerShell failed (exit code {code})")),
+        _ => Some(errors.join("; ")),
+    };
+    (done, error)
+}
+
+fn powershell(op: Op, names: &[String]) -> Done {
+    let tasks: Vec<serde_json::Value> = names
         .iter()
-        .flat_map(|n| {
-            let (dir, leaf) = split(n);
-            [quote(&dir), quote(leaf)]
+        .map(|n| {
+            let (p, leaf) = split(n);
+            serde_json::json!({ "p": p, "n": leaf })
         })
         .collect();
-    format!("$a = @({}); for ($k = 0; $k -lt $a.Count; $k += 2) {{ $p = $a[$k]; $n = $a[$k + 1]; ", items.join(", "))
-}
-
-/// Stops each running task and waits up to 10 s for it to end. Prints "stopped <task>" for each,
-/// or "error: <why>" and exits 1. The script holds no double quote, so it passes as one argument.
-fn stop_script(names: &[String]) -> String {
-    format!(
-        "try {{ {}\
-           $t = Get-ScheduledTask -TaskPath $p -TaskName $n -ErrorAction Stop; \
-           if ($t.State -eq 'Running') {{ \
-             Stop-ScheduledTask -InputObject $t -ErrorAction Stop; \
-             for ($i = 0; $i -lt 50 -and (Get-ScheduledTask -TaskPath $p -TaskName $n).State -eq 'Running'; $i++) {{ Start-Sleep -Milliseconds 200 }}; \
-             'stopped ' + $p + $n }} }} }} \
-         catch {{ 'error: ' + $_.Exception.Message; exit 1 }}",
-        flat(names)
-    )
-}
-
-fn start_script(names: &[String]) -> String {
-    format!(
-        "try {{ {}Start-ScheduledTask -TaskPath $p -TaskName $n -ErrorAction Stop }} }} \
-         catch {{ 'error: ' + $_.Exception.Message; exit 1 }}",
-        flat(names)
-    )
-}
-
-/// Runs `script`; its "stopped" lines, or its error.
-fn powershell(script: &str) -> Result<Vec<String>> {
     let mut c = std::process::Command::new(sys::windows_powershell());
-    c.args(["-NoProfile", "-NonInteractive", "-Command", script]);
-    let (code, out) = tool::capture(c)?;
-    if code != 0 {
-        let why = out.iter().find_map(|l| l.strip_prefix("error: ")).unwrap_or("PowerShell failed");
-        bail!("{}", why.trim());
+    c.args(["-NoProfile", "-NonInteractive", "-Command", &format!("{READ}{}", if op == Op::Stop { STOP } else { START })]);
+    c.env(VAR, serde_json::Value::Array(tasks).to_string());
+    match tool::capture(c) {
+        Ok((code, out)) => parse(code, &out),
+        Err(e) => (Vec::new(), Some(step::reason(&e))),
     }
-    Ok(out.iter().filter_map(|l| l.strip_prefix("stopped ").map(str::to_string)).collect())
 }
 
 /// Stops the running tasks of `names`, runs `f`, and starts those tasks again, whether `f`
-/// worked or not. A task that wasn't running stays stopped. A task that can't be stopped keeps
-/// `f` from running.
+/// worked or not. A task that wasn't running stays stopped. When a task can't be stopped, `f`
+/// doesn't run, and the tasks stopped before it start again.
 pub fn stopped_around(names: &[String], f: impl FnOnce() -> Result<()>) -> Result<()> {
+    stopped_around_with(names, &powershell, f)
+}
+
+fn stopped_around_with(names: &[String], run: &dyn Fn(Op, &[String]) -> Done, f: impl FnOnce() -> Result<()>) -> Result<()> {
     if names.is_empty() {
         return f();
     }
-    let stopped = step::step(&format!("stop the scheduled task{} {}", if names.len() == 1 { "" } else { "s" }, names.join(", ")), || {
-        let s = powershell(&stop_script(names))?;
-        step::note(if s.is_empty() { "was not running".to_string() } else { format!("stopped {}", s.join(", ")) });
-        Ok(s)
-    })?;
-    let done = f();
-    if !stopped.is_empty() {
-        let started = step::step(&format!("start {} again", stopped.join(", ")), || powershell(&start_script(&stopped)).map(|_| ()));
-        // The install's own error says more; a start that failed is in the log either way.
-        done?;
-        return started;
-    }
-    done
+    let mut stopped = Vec::new();
+    let stop = step::step(&format!("stop the scheduled task{} {}", if names.len() == 1 { "" } else { "s" }, names.join(", ")), || {
+        let (done, error) = run(Op::Stop, names);
+        stopped = done.iter().filter_map(|&i| names.get(i).cloned()).collect();
+        step::note(if stopped.is_empty() { "was not running".to_string() } else { format!("stopped {}", stopped.join(", ")) });
+        match error {
+            Some(e) => bail!("{e}"),
+            None => Ok(()),
+        }
+    });
+    let done = stop.and_then(|()| f());
+    let started = if stopped.is_empty() {
+        Ok(())
+    } else {
+        step::step(&format!("start {} again", stopped.join(", ")), || match run(Op::Start, &stopped).1 {
+            Some(e) => bail!("{e}"),
+            None => Ok(()),
+        })
+    };
+    // The install's own error says more; a start that failed is in the log either way.
+    done?;
+    started
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
 
     #[test]
     fn a_name_is_a_folder_and_a_task() {
@@ -114,46 +141,133 @@ mod tests {
         assert_eq!(split(r"My apps\Board"), (r"\My apps\".to_string(), "Board"));
         assert_eq!(split("Board"), (r"\".to_string(), "Board"));
         let names = |n: &[&str]| check_names(&n.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert!(names(&[r"\My apps\SensorWatch Board", "Board", "it's"]).is_ok());
+        assert!(names(&[r"\My apps\SensorWatch Board", "Board", "it's", "Tom’s", "Backup [daily]"]).is_ok());
         for bad in [r"\My apps\", "", "a\"b", r"a\\b", "a:b", "a\nb"] {
             assert!(names(&[bad]).is_err(), "{bad:?}");
         }
     }
 
     #[test]
-    fn the_scripts_quote_every_name_and_hold_no_double_quote() {
-        let n = vec![r"\My apps\Tom's helper".to_string()];
-        let s = stop_script(&n);
-        assert!(s.contains(r"$a = @('\My apps\', 'Tom''s helper');"), "{s}");
-        assert!(!s.contains('"') && !start_script(&n).contains('"'));
+    fn the_scripts_hold_no_name_and_no_double_quote() {
+        for s in [STOP, START, READ] {
+            assert!(!s.contains('"'), "{s}");
+        }
+        assert!(READ.contains(VAR));
     }
 
-    /// Makes a task of its own, starts it, and checks that it is stopped and started again.
-    /// Ignored: it changes Task Scheduler. `cargo test -- --ignored a_real_task`.
+    #[test]
+    fn a_scripts_output_gives_what_it_did_and_why_it_stopped() {
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse(0, &lines(&["done 0", "done 2"])), (vec![0, 2], None));
+        assert_eq!(parse(1, &lines(&["done 0", "error: not found"])), (vec![0], Some("not found".into())));
+        assert_eq!(parse(1, &lines(&["error: a: x", "done 1", "error: c: y"])), (vec![1], Some("a: x; c: y".into())));
+        assert_eq!(parse(1, &[]), (vec![], Some("PowerShell failed (exit code 1)".into())));
+    }
+
+    /// A pretend Task Scheduler: what each call was given, and what it answers.
+    struct Fake {
+        calls: RefCell<Vec<(Op, Vec<String>)>>,
+        stop: Done,
+        start: Option<String>,
+    }
+
+    impl Fake {
+        fn new(stop: Done, start: Option<&str>) -> Fake {
+            Fake { calls: RefCell::new(Vec::new()), stop, start: start.map(String::from) }
+        }
+        fn run(&self, op: Op, names: &[String]) -> Done {
+            self.calls.borrow_mut().push((op, names.to_vec()));
+            match op {
+                Op::Stop => self.stop.clone(),
+                Op::Start => ((0..names.len()).collect(), self.start.clone()),
+            }
+        }
+    }
+
+    fn names() -> Vec<String> {
+        vec![r"\a\one".into(), r"\a\two".into()]
+    }
+
+    #[test]
+    fn a_stop_that_fails_skips_the_install_and_starts_what_it_stopped() {
+        let _steps = step::test_lock();
+        let fake = Fake::new((vec![0], Some("two: not found".into())), None);
+        let mut ran = false;
+        let e = stopped_around_with(&names(), &|op, n| fake.run(op, n), || {
+            ran = true;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(!ran);
+        assert!(e.to_string().contains("two: not found"), "{e}");
+        assert_eq!(fake.calls.borrow().last().unwrap(), &(Op::Start, vec![r"\a\one".to_string()]));
+    }
+
+    #[test]
+    fn the_installs_error_wins_over_a_start_that_failed() {
+        let _steps = step::test_lock();
+        let fake = Fake::new((vec![0, 1], None), Some("one: denied"));
+        let e = stopped_around_with(&names(), &|op, n| fake.run(op, n), || bail!("installer failed")).unwrap_err();
+        assert_eq!(e.to_string(), "installer failed");
+        assert_eq!(fake.calls.borrow().len(), 2, "started again after the failed install");
+        // An install that worked reports the start that didn't.
+        let fake = Fake::new((vec![1], None), Some("two: denied"));
+        let e = stopped_around_with(&names(), &|op, n| fake.run(op, n), || Ok(())).unwrap_err();
+        assert!(e.to_string().contains("two: denied"), "{e}");
+    }
+
+    #[test]
+    fn a_task_that_was_not_running_is_not_started() {
+        let _steps = step::test_lock();
+        let fake = Fake::new((vec![], None), None);
+        stopped_around_with(&names(), &|op, n| fake.run(op, n), || Ok(())).unwrap();
+        assert_eq!(fake.calls.borrow().iter().map(|c| c.0).collect::<Vec<_>>(), [Op::Stop]);
+    }
+
+    /// Makes two tasks of its own, one with brackets in its name, starts them, and checks that
+    /// they are stopped around the install and started again, and that a missing third task
+    /// leaves them running. Ignored: it changes Task Scheduler. `cargo test -- --ignored a_real_task`.
     #[test]
     #[ignore]
     fn a_real_task_stops_and_starts_again() {
-        let name = r"\update-test\sleeper".to_string();
+        let _steps = step::test_lock();
         let ps = |s: &str| {
             let mut c = std::process::Command::new(sys::windows_powershell());
             c.args(["-NoProfile", "-NonInteractive", "-Command", s]);
             tool::capture(c).unwrap().1.join(" ")
         };
-        let state = || ps(r"(Get-ScheduledTask -TaskPath '\update-test\' -TaskName sleeper).State");
-        ps(
-            r"Register-ScheduledTask -TaskPath '\update-test\' -TaskName sleeper -Force -Action (New-ScheduledTaskAction -Execute ping.exe -Argument '-n 60 127.0.0.1') | Out-Null; Start-ScheduledTask -TaskPath '\update-test\' -TaskName sleeper",
-        );
-        assert_eq!(state(), "Running");
-        let mut seen = String::new();
-        stopped_around(std::slice::from_ref(&name), || {
-            seen = state();
+        // Through COM, as the scripts do: the cmdlets read [1] in a name as a pattern.
+        let com = |t: &str, then: &str| {
+            ps(&format!("$s = New-Object -ComObject Schedule.Service; $s.Connect(); $t = $s.GetFolder('\\update-test').GetTask('{t}'); {then}"))
+        };
+        let tasks = ["sleeper", "sleep[1]", "sleep1"];
+        for t in tasks {
+            ps(&format!(
+                "Register-ScheduledTask -TaskPath '\\update-test\\' -TaskName '{t}' -Force -Action (New-ScheduledTaskAction -Execute ping.exe -Argument '-n 60 127.0.0.1') | Out-Null"
+            ));
+            com(t, "$null = $t.Run($null)");
+        }
+        // 3 is ready, 4 running.
+        let state = |t: &str| com(t, "$t.State");
+        let names = vec![r"\update-test\sleeper".to_string(), r"\update-test\sleep[1]".to_string()];
+        let mut seen = Vec::new();
+        let ok = stopped_around(&names, || {
+            seen = tasks.iter().map(|t| state(t)).collect();
             Ok(())
-        })
-        .unwrap();
-        let after = state();
-        ps(
-            r"Stop-ScheduledTask -TaskPath '\update-test\' -TaskName sleeper; Unregister-ScheduledTask -TaskPath '\update-test\' -TaskName sleeper -Confirm:$false",
-        );
-        assert_eq!((seen.as_str(), after.as_str()), ("Ready", "Running"));
+        });
+        let after: Vec<String> = tasks.iter().map(|t| state(t)).collect();
+        let mut missing = names.clone();
+        missing.push(r"\update-test\missing".into());
+        let refused = stopped_around(&missing, || Ok(()));
+        let after_refused: Vec<String> = tasks.iter().map(|t| state(t)).collect();
+        for t in tasks {
+            com(t, "$t.Stop(0); $s.GetFolder('\\update-test').DeleteTask('{t}', 0)".replace("{t}", t).as_str());
+        }
+        ok.unwrap();
+        // sleep1 would match sleep[1] as a pattern; it must keep running.
+        assert_eq!(seen, ["3", "3", "4"]);
+        assert_eq!(after, ["4", "4", "4"]);
+        assert!(refused.is_err());
+        assert_eq!(after_refused, ["4", "4", "4"]);
     }
 }

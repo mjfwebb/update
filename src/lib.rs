@@ -119,7 +119,10 @@ fn cli_refresh_versions(name: &str) -> Result<i32> {
 /// names only and never fails loudly.
 fn cli_complete(args: &[String]) -> i32 {
     let names = providers::load(&providers::config_path()).map(|ps| ps.iter().map(|p| p.meta().name.clone()).collect::<Vec<_>>()).unwrap_or_default();
-    let current = args.first().cloned().unwrap_or_default();
+    // The glue sends the word as "=<word>": Windows PowerShell 5.1 drops an empty argument, which
+    // would make the first word typed look like the one being completed.
+    let first = args.first().map(String::as_str).unwrap_or_default();
+    let current = first.strip_prefix('=').unwrap_or(first).to_string();
     for w in complete::candidates(&names, args.get(1..).unwrap_or_default(), &current) {
         println!("{w}");
     }

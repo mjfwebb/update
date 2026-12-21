@@ -75,6 +75,14 @@ pub fn active() -> bool {
     current().lock().unwrap().is_some()
 }
 
+/// Held by a test that runs steps: the step being shown is one for the whole process, as a run
+/// has one at a time, so tests running in parallel would take each other's.
+#[cfg(test)]
+pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Runs one named step. Call `note` inside it to print a detail after its ✓.
 /// The step's name and notes can hold tool output or a version from the web, so they are
 /// sanitized like any outside text.

@@ -66,7 +66,7 @@ pub fn is_command(f: Flag) -> bool {
 /// The command `args` asks for, or the reason it can't be read.
 pub fn parse(args: &[String]) -> Result<Cmd, String> {
     let (mut names, mut flags, mut shell, mut unknown) = (Vec::new(), Vec::new(), None, None);
-    let mut it = args.iter();
+    let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
         if !a.starts_with('-') && a != "/?" {
             names.push(a.clone());
@@ -77,7 +77,10 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
             continue;
         };
         if f == Flag::Completions {
-            shell = Some(it.next().ok_or("--completions needs a shell: powershell or bash")?.clone());
+            // A flag in the shell's place is that flag, so `--completions --help` still helps.
+            if it.peek().is_some_and(|w| !w.starts_with('-')) {
+                shell = it.next().cloned();
+            }
         }
         if !flags.contains(&f) {
             flags.push(f);
@@ -113,6 +116,9 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
         };
     }
     alone(cmd)?;
+    if cmd == Flag::Completions && shell.is_none() {
+        return Err("--completions needs a shell: powershell or bash".into());
+    }
     Ok(match cmd {
         Flag::All => Cmd::All,
         Flag::List => Cmd::List,
@@ -163,6 +169,8 @@ mod tests {
         assert_eq!(err("--versions a b"), "usage: update --versions <name>");
         assert_eq!(err("--print"), "--print goes with --discover");
         assert!(err("--completions").contains("needs a shell"));
+        assert_eq!(err("--completions -l"), "--completions and --list don't go together");
+        assert_eq!(p("--completions --help"), Ok(Cmd::Help));
     }
 
     #[test]
