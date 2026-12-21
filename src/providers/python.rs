@@ -4,40 +4,10 @@
 //! upgrade will leave alone (a version spec, a lock, a cooldown): the upgrade decides, and a tool
 //! it left where it was says so.
 
-use super::{Behind, Entry, Meta, Provider, behind_set, first_json, outdated_where, plain_name};
+use super::{Behind, Entry, Meta, Provider, behind_set, first_json, plain_name, upgrade_each};
 use crate::check::{Check, Found};
-use crate::{step, tool};
+use crate::tool;
 use anyhow::{Result, anyhow, bail};
-
-/// Upgrades each outdated tool in a step of its own; a tool that fails stops the rest, as for
-/// cargo-tools. `ok` checks each name again; `version` reads a tool's version, before and after
-/// its upgrade, from the one source so the two compare.
-fn upgrade_each(c: &Check, exe: &str, verb: &[&str], ok: fn(&str) -> bool, version: fn(&str) -> Option<String>) -> Result<()> {
-    for (name, install) in outdated_where(c, ok) {
-        let mut args = verb.to_vec();
-        args.push(&install);
-        step::step(&format!("{exe} {}", args.join(" ")), || {
-            // Captured under a limit, not shown live: inside a step a tool's output would scroll
-            // under it, and a hung list would hold the run.
-            let read = || tool::with_limit(tool::VERSION_LIMIT, || version(&install));
-            let before = read();
-            tool::run(exe, &args)?;
-            step::note(moved(&name, exe, before.as_deref(), read().as_deref()));
-            Ok(())
-        })?;
-    }
-    Ok(())
-}
-
-/// What an upgrade did to a tool, from its version before and after. The tool doesn't say why
-/// it kept one (a version spec, a lock, a cooldown, no wheel for Windows), so neither does this.
-fn moved(name: &str, exe: &str, before: Option<&str>, after: Option<&str>) -> String {
-    match (before, after) {
-        (Some(b), Some(a)) if a == b => format!("{name} stays at {a}: {exe} kept it there"),
-        (Some(b), Some(a)) => format!("{name} {b} → {a}"),
-        _ => format!("{name} upgraded"),
-    }
-}
 
 pub struct Pipx {
     meta: Meta,
@@ -233,12 +203,5 @@ mod tests {
         let behind = parse_uv(&lines("pipx v1.6.0 [latest: 1.22.0]\n- pipx\nruff v0.6.0 [latest: 0.17.8]\n- ruff\n-x v1 [latest: 2]\n"));
         assert_eq!(behind, [("pipx".to_string(), "1.6.0".to_string(), Some("1.22.0".to_string())), ("ruff".into(), "0.6.0".into(), Some("0.17.8".into()))]);
         assert!(parse_uv(&lines("No tools installed\n")).is_empty());
-    }
-
-    #[test]
-    fn an_upgrade_that_left_a_tool_says_so() {
-        assert_eq!(moved("ruff", "uv", Some("0.6.0"), Some("0.17.8")), "ruff 0.6.0 → 0.17.8");
-        assert_eq!(moved("ruff", "uv", Some("0.6.0"), Some("0.6.0")), "ruff stays at 0.6.0: uv kept it there");
-        assert_eq!(moved("ruff", "uv", None, Some("0.6.0")), "ruff upgraded");
     }
 }
