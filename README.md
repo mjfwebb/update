@@ -2,7 +2,7 @@
 
 One menu to update everything on a Windows PC: winget, scoop, npm, cargo and Go tools, and programs with their own installer.
 
-![The menu: browsing the list, then a to pick every update and Enter to install them. The new major version of MongoDB is left for you to pick.](docs/demo.gif)
+<picture><source srcset="docs/demo.avif" type="image/avif"><img src="docs/demo.gif" alt="The menu: browsing the list, then a to pick every update and Enter to install them. The new major version of MongoDB is left for you to pick."></picture>
 
 ## Install
 

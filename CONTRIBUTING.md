@@ -11,7 +11,7 @@ pwsh -File install.ps1
 
 Unit tests drive the menu with scripted keys and fake providers (a kind that exists only in debug builds); parsers are checked against real tool output. `tests/run.rs` runs the built program end to end. No test changes a real program. `cargo test -- --ignored` also downloads nvm-windows' setup and checks its signature, stops and starts scheduled tasks of its own (under `\update-test\`, removed after), and adds and removes an entry in your start-at-sign-in list.
 
-The README's `docs/demo.gif` is recorded by `pwsh -File docs/demo/record.ps1`, from the made-up list in `docs/demo/providers.toml`. It builds a debug `update.exe`, needs ffmpeg and Windows Terminal, and opens a window of its own for about 30 s: don't type until it closes.
+The README's `docs/demo.avif` (and `docs/demo.gif`, for a browser without AVIF) is recorded by `pwsh -File docs/demo/record.ps1`, from the made-up list in `docs/demo/providers.toml`. It builds a debug `update.exe`, needs ffmpeg and Windows Terminal, and opens a window of its own for about 30 s: don't type until it closes.
 
 ## Code
 

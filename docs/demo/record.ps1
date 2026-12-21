@@ -1,6 +1,7 @@
-# Records docs/demo.gif: the menu on the made-up list in providers.toml, browsing, then a run of
-# every update. Needs ffmpeg and Windows Terminal. It opens a window of its own and sends keys to
-# it only while that window is in front, so don't type until it closes (about 30 s).
+# Records docs/demo.avif, and docs/demo.gif for a browser without AVIF: the menu on the made-up
+# list in providers.toml, browsing, then a run of every update. Needs ffmpeg and Windows Terminal.
+# It opens a window of its own and sends keys to it only while that window is in front, so don't
+# type until it closes (about 30 s).
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot)
 # The fake kind, which the demo list uses, exists only in debug builds.
@@ -66,7 +67,9 @@ $rec.WaitForExit()
 Send-Key 'q' 300
 
 # The title bar goes, and 2 px each side where the desktop shows through.
-$f = 'crop=iw-4:ih-64:2:62,fps=10,scale=900:-1:flags=lanczos'
+$f = 'crop=iw-4:ih-64:2:62,fps=10,scale=900:-2:flags=lanczos'
 ffmpeg -loglevel error -y -i $raw -vf "$f,palettegen=max_colors=64:stats_mode=diff" "$work\pal.png"
 ffmpeg -loglevel error -y -i $raw -i "$work\pal.png" -lavfi "$f [x]; [x][1:v] paletteuse=dither=none:diff_mode=rectangle" "$repo\docs\demo.gif"
-"wrote docs\demo.gif"
+# AVIF is about a quarter of the GIF. 4:4:4 keeps coloured text sharp; 4:2:0 smears it.
+ffmpeg -loglevel error -y -i $raw -vf "$f,format=yuv444p" -c:v libaom-av1 -crf 30 -cpu-used 6 -row-mt 1 "$repo\docs\demo.avif"
+"wrote docs\demo.avif and docs\demo.gif"

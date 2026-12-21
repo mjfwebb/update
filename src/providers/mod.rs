@@ -158,6 +158,8 @@ pub struct Entry {
     #[serde(default)]
     pub list: Vec<String>,
     pub sleep_ms: Option<u64>,
+    /// A fake install shows a download of this many MB first, for the demo.
+    pub download_mb: Option<u64>,
     pub fail_check: Option<String>,
     pub fail_install: Option<String>,
     #[serde(default)]
@@ -300,7 +302,9 @@ fn kind_reads(kind: &str) -> Option<&'static [&'static str]> {
             &["repo", "asset", "page", "link_regex", "registry_name", "signer", "extra", "stop_processes", "keep_node_version", "notes_url", "any_major"]
         }
         "zip" => &["url", "dir", "exe", "signer", "unsigned_files", "task", "version_regex", "expires_days"],
-        "fake" => &["installed", "latest", "list", "sleep_ms", "fail_check", "fail_install", "panic_install", "orphan", "marker", "gate", "notes_url"],
+        "fake" => {
+            &["installed", "latest", "list", "sleep_ms", "fail_check", "fail_install", "panic_install", "orphan", "marker", "gate", "download_mb", "notes_url"]
+        }
         _ => return None,
     })
 }

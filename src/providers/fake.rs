@@ -80,10 +80,22 @@ impl Provider for Fake {
                     self.mark(&format!("{}:orphan:{}", self.meta.name, out.join("").trim()))?;
                 }
                 self.mark(&format!("{}:pid:{}", self.meta.name, std::process::id()))?;
-                let end = std::time::Instant::now() + Duration::from_millis(ms);
-                while std::time::Instant::now() < end {
+                let start = std::time::Instant::now();
+                let total = Duration::from_millis(ms);
+                while start.elapsed() < total {
                     std::thread::sleep(Duration::from_millis(50));
-                    step::show("");
+                    // The download takes the first 60% of the time, then the installer runs.
+                    match self.e.download_mb {
+                        Some(mb) if start.elapsed() < total * 6 / 10 => {
+                            let done = mb * start.elapsed().as_millis() as u64 / (total.as_millis() as u64 * 6 / 10).max(1);
+                            step::counts(done.min(mb), mb, Some("MB"));
+                        }
+                        Some(_) => {
+                            step::clear_counts();
+                            step::show("installing");
+                        }
+                        None => step::show(""),
+                    }
                 }
             }
             if let Some(msg) = &self.e.fail_install {
