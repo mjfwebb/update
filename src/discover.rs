@@ -29,6 +29,8 @@ pub struct Tools {
     pub pipx: bool,
     pub uv_tools: bool,
     pub rustup: bool,
+    pub pnpm: bool,
+    pub gh_extensions: bool,
     /// Global npm packages.
     pub npm: Vec<(String, String)>,
 }
@@ -96,6 +98,8 @@ pub fn candidates(entries: &[Entry], table: &[Package], tools: &Tools) -> Vec<Ca
         (tools.pipx, "pipx", "pipx tools"),
         (tools.uv_tools, "uv-tools", "uv tools"),
         (tools.rustup, "rustup", "Rust toolchains"),
+        (tools.pnpm, "pnpm", "pnpm global packages"),
+        (tools.gh_extensions, "gh-extensions", "GitHub CLI extensions"),
     ] {
         if found && !has_kind(kind) {
             add(&mut out, &mut names, kind.into(), title.into(), format!("every {title}, as one row"), format!("kind = \"{kind}\"\n"));
@@ -161,6 +165,9 @@ pub fn scan() -> Result<(Vec<Package>, Tools)> {
         pipx: crate::tool::which("pipx").is_some(),
         uv_tools: crate::tool::which("uv").is_some() && std::fs::read_dir(uv_tool_dir()).is_ok_and(|mut d| d.any(|f| f.is_ok_and(|f| f.path().is_dir()))),
         rustup: crate::tool::which("rustup").is_some(),
+        pnpm: crate::tool::which("pnpm").is_some(),
+        gh_extensions: crate::tool::which("gh").is_some()
+            && std::fs::read_dir(gh_extension_dir()).is_ok_and(|mut d| d.any(|f| f.is_ok_and(|f| f.path().is_dir()))),
         npm,
     };
     Ok((table?, tools))
@@ -171,6 +178,15 @@ fn uv_tool_dir() -> std::path::PathBuf {
     match std::env::var_os("UV_TOOL_DIR").filter(|d| !d.is_empty()) {
         Some(d) => d.into(),
         None => std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("uv").join("tools"),
+    }
+}
+
+/// Where gh keeps its extensions: under XDG_DATA_HOME when that is set, else in the local app
+/// data folder.
+fn gh_extension_dir() -> std::path::PathBuf {
+    match std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
+        Some(d) => std::path::PathBuf::from(d).join("gh").join("extensions"),
+        None => std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("GitHub CLI").join("extensions"),
     }
 }
 
@@ -275,13 +291,24 @@ mod tests {
         let mine = "# mine\n[[provider]]\nname = \"acme\"\nkind = \"fake\"";
         std::fs::write(&f, mine).unwrap();
         // Every kind of tool row, so each one discover writes must load.
-        let tools = Tools { scoop: true, cargo_tools: true, go_tools: true, choco: true, pipx: true, uv_tools: true, rustup: true, npm: vec![] };
+        let tools = Tools {
+            scoop: true,
+            cargo_tools: true,
+            go_tools: true,
+            choco: true,
+            pipx: true,
+            uv_tools: true,
+            rustup: true,
+            pnpm: true,
+            gh_extensions: true,
+            npm: vec![],
+        };
         let rows = candidates(&crate::providers::entries(&f).unwrap(), &[pkg("Runtime", "Microsoft.DotNet.Runtime.8", "winget")], &tools);
         append(&f, &rows.iter().collect::<Vec<_>>()).unwrap();
         let text = std::fs::read_to_string(&f).unwrap();
         assert!(text.starts_with(mine), "{text}");
         let names: Vec<String> = crate::providers::load(&f).unwrap().iter().map(|p| p.meta().name.clone()).collect();
-        assert_eq!(names, ["acme", "cargo-tools", "choco", "go-tools", "pipx", "runtimes", "rustup", "scoop", "update", "uv-tools"]);
+        assert_eq!(names, ["acme", "cargo-tools", "choco", "gh-extensions", "go-tools", "pipx", "pnpm", "runtimes", "rustup", "scoop", "update", "uv-tools"]);
 
         // A row that doesn't load leaves the list as it was.
         let bad = Candidate { name: "x".into(), title: "x".into(), detail: String::new(), toml: "[[provider]]\nname = \"x\"\nkind = \"nope\"\n".into() };

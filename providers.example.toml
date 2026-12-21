@@ -54,6 +54,8 @@
 #   pipx              every pipx tool, as one row
 #   uv-tools          every `uv tool install` tool, as one row
 #   rustup            every Rust toolchain, and rustup itself, as one row
+#   pnpm              every global pnpm package, as one row
+#   gh-extensions     every GitHub CLI extension, as one row; a pinned one is left alone
 #   installer         a program updated by running its own installer (elevated), found in the
 #                     latest GitHub release or as the newest link on a download page.
 #                       repo, asset   a GitHub repo, and a regex for the installer's file name

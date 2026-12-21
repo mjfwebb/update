@@ -7,9 +7,11 @@ mod choco;
 pub(crate) mod fake;
 #[doc(hidden)]
 pub mod fuzz;
+mod gh_extensions;
 mod installers;
 mod keep_line;
 pub(crate) mod npm;
+mod pnpm;
 mod python;
 mod rustup;
 mod scoop;
@@ -19,6 +21,7 @@ mod wingets;
 mod zip;
 
 use crate::check::{Check, Found};
+use crate::{step, tool};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -301,7 +304,7 @@ fn kind_reads(kind: &str) -> Option<&'static [&'static str]> {
             "stop_tasks",
         ],
         "winget-group" => &["ids", "id_patterns"],
-        "scoop" | "cargo-tools" | "go-tools" | "choco" | "pipx" | "uv-tools" | "rustup" => &[],
+        "scoop" | "cargo-tools" | "go-tools" | "choco" | "pipx" | "uv-tools" | "rustup" | "pnpm" | "gh-extensions" => &[],
         "npm" => &["package", "uninstall", "uninstall_note", "notes_url"],
         "installer" => {
             &["repo", "asset", "page", "link_regex", "registry_name", "signer", "extra", "stop_processes", "keep_node_version", "notes_url", "any_major"]
@@ -360,6 +363,8 @@ fn build(e: &Entry) -> Result<P> {
         "pipx" => Arc::new(python::Pipx::new(e)),
         "uv-tools" => Arc::new(python::Uv::new(e)),
         "rustup" => Arc::new(rustup::Rustup::new(e)),
+        "pnpm" => Arc::new(pnpm::Pnpm::new(e)),
+        "gh-extensions" => Arc::new(gh_extensions::GhExtensions::new(e)),
         "installer" => Arc::new(installers::Installer::new(e)?),
         "zip" => Arc::new(zip::Zip::new(e)?),
         #[cfg(debug_assertions)]
@@ -422,6 +427,36 @@ pub fn outdated_where(c: &Check, ok: fn(&str) -> bool) -> Vec<(String, String)> 
     outdated(c).into_iter().filter(|t| ok(&t.1)).collect()
 }
 
+/// Upgrades each outdated tool in a step of its own; a tool that fails stops the rest, as for
+/// cargo-tools. `ok` checks each name again; `version` reads a tool's version, before and after
+/// its upgrade, from the one source so the two compare.
+pub(super) fn upgrade_each(c: &Check, exe: &str, verb: &[&str], ok: fn(&str) -> bool, version: fn(&str) -> Option<String>) -> Result<()> {
+    for (name, install) in outdated_where(c, ok) {
+        let mut args = verb.to_vec();
+        args.push(&install);
+        step::step(&format!("{exe} {}", args.join(" ")), || {
+            // Captured under a limit, not shown live: inside a step a tool's output would scroll
+            // under it, and a hung list would hold the run.
+            let read = || tool::with_limit(tool::VERSION_LIMIT, || version(&install));
+            let before = read();
+            tool::run(exe, &args)?;
+            step::note(moved(&name, exe, before.as_deref(), read().as_deref()));
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// What an upgrade did to a tool, from its version before and after. The tool doesn't say why
+/// it kept one (a version spec, a lock, a cooldown, no wheel for Windows), so neither does this.
+pub(super) fn moved(name: &str, exe: &str, before: Option<&str>, after: Option<&str>) -> String {
+    match (before, after) {
+        (Some(b), Some(a)) if a == b => format!("{name} stays at {a}: {exe} kept it there"),
+        (Some(b), Some(a)) => format!("{name} {b} → {a}"),
+        _ => format!("{name} upgraded"),
+    }
+}
+
 /// The (name, install) pairs a tool set's check marked outdated.
 pub fn outdated(c: &Check) -> Vec<(String, String)> {
     c.data["outdated"]
@@ -433,6 +468,13 @@ pub fn outdated(c: &Check) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upgrade_that_left_a_tool_says_so() {
+        assert_eq!(moved("ruff", "uv", Some("0.6.0"), Some("0.17.8")), "ruff 0.6.0 → 0.17.8");
+        assert_eq!(moved("ruff", "uv", Some("0.6.0"), Some("0.6.0")), "ruff stays at 0.6.0: uv kept it there");
+        assert_eq!(moved("ruff", "uv", None, Some("0.6.0")), "ruff upgraded");
+    }
 
     /// A kind that says update for a program it found no version of.
     struct Careless(Meta);
@@ -502,7 +544,22 @@ mod tests {
             seen.push(kind);
             i = end;
         }
-        for kind in ["winget", "winget-group", "npm", "scoop", "cargo-tools", "go-tools", "choco", "pipx", "uv-tools", "rustup", "installer", "zip"] {
+        for kind in [
+            "winget",
+            "winget-group",
+            "npm",
+            "scoop",
+            "cargo-tools",
+            "go-tools",
+            "choco",
+            "pipx",
+            "uv-tools",
+            "rustup",
+            "pnpm",
+            "gh-extensions",
+            "installer",
+            "zip",
+        ] {
             assert!(seen.iter().any(|s| s == kind), "kind {kind} has no section in the header");
         }
     }

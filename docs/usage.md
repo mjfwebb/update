@@ -20,7 +20,7 @@ pwsh -File install.ps1 [-Bin <folder>] [-Completion]
 
 This puts `update.exe` in `~\bin` (or `-Bin`) and adds that folder to your PATH. `-Completion` adds Tab completion of program names to your PowerShell profile and `~/.bashrc`.
 
-Other package managers are used when they are installed: scoop (with git), npm, cargo, go, Chocolatey, pipx, uv and rustup.
+Other package managers are used when they are installed: scoop (with git), npm, cargo, go, Chocolatey, pipx, uv, rustup, pnpm and gh.
 
 ## Commands
 
@@ -91,6 +91,8 @@ id = "jqlang.jq"
 | `pipx` | every pipx tool |
 | `uv-tools` | every `uv tool install` tool |
 | `rustup` | every Rust toolchain, and rustup |
+| `pnpm` | every global pnpm package |
+| `gh-extensions` | every GitHub CLI extension |
 | `installer` | a program from a GitHub release or a download page |
 | `zip` | a program shipped as a zip |
 
