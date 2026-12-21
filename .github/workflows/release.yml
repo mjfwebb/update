@@ -179,6 +179,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
+          # Any error in here warns and leaves the notes to GitHub: the release is signed by now.
+          try {
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
           $previous = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
           if ($LASTEXITCODE -or -not $previous) { Write-Host "::warning::no earlier release, so GitHub writes the notes"; exit 0 }
@@ -227,6 +229,10 @@ jobs:
             }
           }
           "$notes`n`n**Full changelog**: https://github.com/$env:GITHUB_REPOSITORY/compare/$previous...$env:TAG" | Set-Content notes.md
+          } catch {
+            Write-Host "::warning::the notes failed ($($_.Exception.Message)), so GitHub writes them"
+            Remove-Item notes.md -ErrorAction Ignore
+          }
           exit 0
 
       - name: Publish the release
@@ -234,5 +240,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $notes = if (Test-Path notes.md) { '--notes-file', 'notes.md' } else { '--generate-notes' }
+          # An array either way: a lone string splatted into a program goes in one character at a time.
+          $notes = @(if (Test-Path notes.md) { '--notes-file', 'notes.md' } else { '--generate-notes' })
           gh release create $env:TAG --verify-tag update.exe update.exe.minisig update.exe.sha256 update.exe.intoto.jsonl --repo $env:GITHUB_REPOSITORY --title $env:TAG @notes
