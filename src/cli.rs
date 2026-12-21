@@ -174,10 +174,10 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_shows_the_help_as_the_program_prints_it() {
-        let readme = include_str!("../README.md").replace("\r\n", "\n");
-        assert!(readme.contains(&format!("```\n{}\n```", crate::HELP)), "README's Commands block differs from HELP");
-        // Every long flag is in the help, so the README names them all too.
+    fn the_usage_doc_shows_the_help_as_the_program_prints_it() {
+        let doc = include_str!("../docs/usage.md").replace("\r\n", "\n");
+        assert!(doc.contains(&format!("```\n{}\n```", crate::HELP)), "docs/usage.md's Commands block differs from HELP");
+        // Every long flag is in the help, so the doc names them all too.
         for (_, names) in FLAGS {
             assert!(crate::HELP.contains(names[0]), "{} is missing from HELP", names[0]);
         }

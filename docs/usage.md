@@ -1,0 +1,99 @@
+# Usage
+
+## Install
+
+Download `update.exe` from the [latest release](https://github.com/mjfwebb/update/releases/latest) into a folder on your PATH. Needs Windows 10 or 11 with winget.
+
+To check the download first, get `update.exe.minisig` too, and run this with the repo's `release.pub` (minisign 2 or later):
+
+```
+minisign -Vm update.exe -p release.pub
+```
+
+To build it instead, with PowerShell 7 and a Rust toolchain:
+
+```
+pwsh -File install.ps1 [-Bin <folder>] [-Completion]
+```
+
+This puts `update.exe` in `~\bin` (or `-Bin`) and adds that folder to your PATH. `-Completion` adds Tab completion of program names to your PowerShell profile and `~/.bashrc`.
+
+Other package managers are used when they are installed: scoop (with git), npm, cargo and go.
+
+## Commands
+
+```
+update                        menu: pick what to update
+update <name>... [-f]         check and install those (-f, --force: even when current)
+update <name>@<version>       install that version (also with other names)
+update -a, --all              install every update the menu's a key would pick
+update -l, --list             check every provider and print a table
+update --versions <name>      list the versions <name>@<version> can pick
+update --discover [--print]   find installed programs your list lacks, and add the ones you pick
+update --completions <shell>  print Tab completion for powershell or bash, for a profile to load
+update --version              print this program's version
+update -h, --help             print this
+```
+
+A bare word is always a program's name from your list. Everything else is a flag.
+
+Exit codes: 1 when an install failed, 2 for a mistake in the command line.
+
+## Keys
+
+| Key | Does |
+| --- | --- |
+| ↑↓ or j/k | move; PgUp, PgDn, Home and End jump |
+| `/` | filter by name or title |
+| space | select a row |
+| `a` / `n` | select every update except new major versions / none |
+| Enter | install the selected rows, or the row under the cursor |
+| `v` | pick a version, older ones too (winget and npm rows) |
+| `o` | open the release notes |
+| `u` | uninstall, after `y` (winget and npm rows) |
+| `d` / `e` | disable a row / enable one again |
+| `r` | check again |
+| `l` | show the last run's log |
+| `+` | add programs found on this PC |
+| `q` or Esc | quit; Ctrl+C quits from any screen |
+
+During a run, Esc twice cancels it.
+
+An amber `!` on a row is a warning. The details panel says what it is.
+
+## Your list
+
+Your list is `%APPDATA%\update\providers.toml`. The first run makes it from [`providers.example.toml`](../providers.example.toml). Edits are live at the next start. `UPDATE_CONFIG` names another file.
+
+A program winget knows needs only:
+
+```toml
+[[provider]]
+name = "jq"
+title = "jq"
+kind = "winget"
+id = "jqlang.jq"
+```
+
+| Kind | For |
+| --- | --- |
+| `winget` | one winget package |
+| `winget-group` | several winget packages as one row, such as runtimes |
+| `scoop` | every scoop app |
+| `npm` | one global npm package |
+| `cargo-tools` | every `cargo install` tool |
+| `go-tools` | every `go install` tool |
+| `installer` | a program from a GitHub release or a download page |
+| `zip` | a program shipped as a zip |
+
+The header of [`providers.example.toml`](../providers.example.toml) lists every setting. Some useful ones:
+
+- `any_major = true`: the program numbers by year, so a new major version is an ordinary update.
+- `close_processes`: programs that must be closed before a winget install.
+- `stop_tasks`: scheduled tasks stopped during a winget install, and started again after.
+
+A setting the kind doesn't read is an error, so a typo never goes unnoticed.
+
+## Reporting a bug
+
+Open an issue with the output of `update --version`, what you ran, and the log of the run (the newest `.log` in `%LOCALAPPDATA%\update\logs`). Leave out anything from your list you don't want public.
