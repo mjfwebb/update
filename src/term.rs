@@ -508,6 +508,11 @@ mod tests {
     }
 
     #[test]
+    fn no_room_wraps_a_character_a_line_and_ends() {
+        assert_eq!(wrap("ab cd", 0), ["a", "b", "c", "d"]);
+    }
+
+    #[test]
     fn a_long_line_wraps_at_spaces_and_keeps_its_colour_and_indent() {
         let reason = "winget lists 1.54.1.0 but won't install it over 1.49.9 on this PC: A newer package version is available in a configured source, but it does not apply to your system or requirements.";
         let line = format!("    {RED}{reason}{RESET}");
