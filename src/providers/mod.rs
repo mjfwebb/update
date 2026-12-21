@@ -395,7 +395,7 @@ pub struct Behind {
 pub fn behind_set(have: String, old: &[Behind]) -> Found {
     Found {
         detail: Some(old.iter().map(|b| format!("{} {} → {}", b.name, b.have, b.latest)).collect::<Vec<_>>().join(", ")),
-        data: serde_json::json!({ "outdated": old.iter().map(|b| serde_json::json!({ "name": b.name, "install": b.install })).collect::<Vec<_>>() }),
+        data: serde_json::json!({ "outdated": old.iter().map(|b| serde_json::json!({ "name": b.name, "have": b.have, "install": b.install })).collect::<Vec<_>>() }),
         ..Found::counted(have, old.len())
     }
 }

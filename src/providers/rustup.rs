@@ -74,11 +74,14 @@ fn found(out: &[String]) -> Found {
             Some(Behind { name: short_name(&l.name).into(), have: short_version(&l.have), latest: short_version(newer), install: l.name.clone() })
         })
         .collect();
-    Found {
-        // A wording this doesn't know must not read as "all current".
-        warning: (lines.is_empty() && out.iter().any(|l| !l.trim().is_empty())).then(|| "couldn't read what rustup check printed".to_string()),
-        ..behind_set(format!("{toolchains} toolchains"), &old)
-    }
+    // A wording this doesn't know must not read as "all current": a toolchain's line that didn't
+    // parse ("nightly-... - Cannot identify installed or update versions"), or no line at all.
+    let unread: Vec<&str> = out.iter().map(|l| l.trim()).filter(|l| l.contains(" - ") && parse_check(&[l.to_string()]).is_empty()).collect();
+    let warning = match unread.first() {
+        Some(l) => Some(format!("couldn't read: {l}")),
+        None => (lines.is_empty() && out.iter().any(|l| !l.trim().is_empty())).then(|| "couldn't read what rustup check printed".to_string()),
+    };
+    Found { warning, ..behind_set(format!("{toolchains} toolchains"), &old) }
 }
 
 impl Provider for Rustup {
@@ -155,6 +158,10 @@ mod tests {
         assert!(f.warning.is_none());
         // A wording this doesn't know: warned, not "all current" in silence.
         assert!(found(&lines("stable: all fine")).warning.is_some());
+        let one = found(&lines(
+            "stable-x86_64-pc-windows-msvc - up to date: 1.100.1 (20ddd0171 2026-11-25)\nnightly-x86_64-pc-windows-msvc - Cannot identify installed or update versions",
+        ));
+        assert_eq!(one.warning.as_deref(), Some("couldn't read: nightly-x86_64-pc-windows-msvc - Cannot identify installed or update versions"));
         assert!(found(&[]).warning.is_none());
     }
 }
