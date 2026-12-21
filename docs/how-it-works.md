@@ -21,7 +21,7 @@ What each kind checks and runs:
 | `uv-tools` | `uv tool list --outdated` | `uv tool upgrade <tool>`; a tool it keeps where it is (a version spec) says so |
 | `rustup` | `rustup check`, which ignores components: a nightly that lacks one you have stays offered | `rustup update <toolchain>` for each, then `rustup self update`; a nightly rustup keeps where it is, or moves short of the newest, says which components were missing |
 | `pnpm` | `pnpm outdated -g` | `pnpm add -g <package>@latest` for each; a package it keeps where it is says so |
-| `gh-extensions` | `gh extension upgrade --all --dry-run`; a pinned or local extension is left alone | `gh extension upgrade <extension>` for each |
+| `gh-extensions` | `gh extension upgrade --all --dry-run`; a pinned or local extension is left alone. gh calls an extension current when it can't look it up, so the row warns when GitHub's API can't be reached or has too few requests left | `gh extension upgrade <extension>` for each |
 | `installer` | the latest GitHub release, or the newest https installer link on a page | checks the signer, stops `stop_processes`, runs the installer (an `.exe` or `.msi` only) |
 | `zip` | a zip at a fixed https URL, by its ETag | unpacks and checks the signer, stops what runs from the folder, swaps the folder, restarts its task |
 

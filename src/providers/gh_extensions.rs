@@ -36,8 +36,8 @@ fn listed(lines: &[String]) -> Vec<(String, String)> {
 
 /// What `gh extension upgrade --all --dry-run` says about each extension, one "[name]: ..." line
 /// each: "would have upgraded from v4.0.0 to v4.28.0", "already up to date", "pinned extensions
-/// can not be upgraded" (local ones say the same). Returns the outdated and the lines it couldn't
-/// read, such as an extension's error.
+/// can not be upgraded" or "local extensions can not be upgraded". Returns the outdated and the
+/// lines it couldn't read, such as an extension's error.
 fn parse_dry_run(lines: &[String]) -> (Vec<Behind>, Vec<String>) {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\[([^\]]+)\]: (.*)$").unwrap());
     static MOVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^would have upgraded from (\S+) to (\S+)$").unwrap());
@@ -55,6 +55,17 @@ fn parse_dry_run(lines: &[String]) -> (Vec<Behind>, Vec<String>) {
         }
     }
     (old, unread)
+}
+
+/// Why the dry run's "already up to date" may not be true: gh says it for an extension whose
+/// latest release it couldn't look up (no network, GitHub's API limit used up), and exits 0.
+/// `api` is `gh api rate_limit`, None when that failed; each extension costs one request.
+fn api_gap(api: Option<&serde_json::Value>, count: usize) -> Option<String> {
+    let Some(api) = api else {
+        return Some("gh couldn't reach GitHub's API, so an extension it calls current may not be".into());
+    };
+    let left = api["resources"]["core"]["remaining"].as_u64()?;
+    (left < count as u64).then(|| format!("GitHub's API has {left} requests left for {count} extensions, so one gh calls current may not be"))
 }
 
 impl Provider for GhExtensions {
@@ -76,7 +87,10 @@ impl Provider for GhExtensions {
         if code != 0 && old.is_empty() && unread.is_empty() {
             bail!("gh extension upgrade --dry-run exited with code {code}");
         }
-        let warning = unread.first().map(|l| format!("couldn't read: {l}"));
+        let api = tool::run_stdout("gh", &["api", "rate_limit"], &[0]).ok().and_then(|l| serde_json::from_str(&l.join("\n")).ok());
+        let mut warnings: Vec<String> = unread.iter().map(|l| format!("couldn't read: {l}")).collect();
+        warnings.extend(api_gap(api.as_ref(), count));
+        let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
         Ok(Found { warning, ..behind_set(format!("{count} extensions"), &old) })
     }
 
@@ -115,6 +129,12 @@ mod tests {
         let got: Vec<_> = old.iter().map(|b| (b.name.as_str(), b.have.as_str(), b.latest.as_str(), b.install.as_str())).collect();
         assert_eq!(got, [("dash", "v4.0.0", "v4.28.0", "dash")]);
         assert_eq!(unread, ["[broken]: could not check for binary extension upgrade: HTTP 404", "[--evil]: would have upgraded from 1 to 2"]);
+        // `gh api rate_limit`, as gh 2.108.0 prints it.
+        let api = |left: u64| serde_json::json!({"resources": {"core": {"limit": 5000, "remaining": left, "reset": 1797892181, "used": 5}}});
+        assert_eq!(api_gap(Some(&api(4995)), 2), None);
+        assert_eq!(api_gap(Some(&api(2)), 2), None);
+        assert!(api_gap(Some(&api(1)), 2).unwrap().contains("1 requests left for 2 extensions"));
+        assert!(api_gap(None, 2).unwrap().contains("couldn't reach"));
         // Coloured output reads the same.
         let (old, _) = parse_dry_run(&lines("\u{1b}[0;32m[dash]: would have upgraded from v4.0.0 to v4.28.0\u{1b}[0m"));
         assert_eq!(old.len(), 1);

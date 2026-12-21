@@ -3,7 +3,7 @@
 use super::{Behind, Entry, Meta, Provider, behind_set, upgrade_each};
 use crate::check::{Check, Found};
 use crate::tool;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 pub struct Pnpm {
     meta: Meta,
@@ -29,9 +29,20 @@ fn install_arg(install: &str) -> bool {
 }
 
 /// pnpm's JSON from stdout. Exit code 1: `pnpm outdated` found something, or pnpm failed, which
-/// then prints no JSON.
+/// it says as `{"error": {"code": ..., "message": ...}}` (a registry it can't reach, say).
 fn pnpm_json(args: &[&str]) -> Result<serde_json::Value> {
-    serde_json::from_str(&tool::run_stdout("pnpm", args, &[0, 1])?.join("\n")).context("pnpm printed no JSON")
+    let v = serde_json::from_str(&tool::run_stdout("pnpm", args, &[0, 1])?.join("\n")).context("pnpm printed no JSON")?;
+    match pnpm_error(&v) {
+        Some(e) => bail!("pnpm: {e}"),
+        None => Ok(v),
+    }
+}
+
+/// The error pnpm reports in place of a result, if any.
+fn pnpm_error(v: &serde_json::Value) -> Option<String> {
+    let e = v.get("error")?;
+    let text = e["message"].as_str().or(e["code"].as_str()).unwrap_or("failed");
+    Some(crate::term::sanitize(text))
 }
 
 /// The packages in `pnpm ls -g --json`: a list of global folders, each with its dependencies.
@@ -134,5 +145,14 @@ mod tests {
             assert!(!install_arg(bad), "{bad}");
         }
         assert!(parse_outdated(&serde_json::json!({})).0.is_empty());
+        // pnpm 12.30.1 with a registry it can't reach: exit code 1, and this on stdout.
+        let failed: serde_json::Value = serde_json::from_str(
+            r#"{"error": {"code": "ERR_PNPM_OUTDATED_REGISTRY_ERROR", "message": "Failed to fetch metadata for \"cowsay\": connect ECONNREFUSED"}}"#,
+        )
+        .unwrap();
+        assert_eq!(pnpm_error(&failed).as_deref(), Some("Failed to fetch metadata for \"cowsay\": connect ECONNREFUSED"));
+        assert_eq!(pnpm_error(&serde_json::json!({"error": {"code": "ERR_X"}})).as_deref(), Some("ERR_X"));
+        assert_eq!(pnpm_error(&out), None);
+        assert_eq!(pnpm_error(&ls), None);
     }
 }
