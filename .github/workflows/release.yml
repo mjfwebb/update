@@ -5,7 +5,8 @@
 # Needs one secret, MINISIGN_KEY: the text of the minisign secret key whose public half is
 # release.pub (or, in a key rotation, release-next.pub). Keep it in the Environment `release`,
 # with a required reviewer, so a tag alone never reaches it. The build job has no secret and no
-# write access; only the publish job does, and it runs no code from the repo.
+# write access; only the publish job does, and it runs no code from the repo. An optional secret
+# in the same Environment, ANTHROPIC_API_KEY, lets Claude write the release notes.
 name: release
 # The run, and the deployment it makes, are named by the tag, not by the tagged commit's message.
 run-name: Release ${{ github.ref_name }}
@@ -167,8 +168,81 @@ jobs:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: Copy-Item $env:BUNDLE update.exe.intoto.jsonl
 
+      # Notes from the squash commits since the last release: Claude Sonnet writes them when the
+      # optional secret ANTHROPIC_API_KEY is set and the call works, and a plain list of each
+      # commit's title and sentence stands in otherwise. With no earlier release or no commit
+      # list, the step writes no notes.md and the release gets GitHub's generated notes, so the
+      # notes never hold the release.
+      - name: Write the release notes
+        # A hang or anything the script's own catch misses still lets the release go out.
+        timeout-minutes: 3
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          # Any error in here warns and leaves the notes to GitHub: the release is signed by now.
+          try {
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
+          $previous = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
+          if ($LASTEXITCODE -or -not $previous) { Write-Host "::warning::no earlier release, so GitHub writes the notes"; exit 0 }
+          $messages = gh api "repos/$env:GITHUB_REPOSITORY/compare/$previous...$env:TAG" --jq '[.commits[].commit.message]' | ConvertFrom-Json
+          if ($LASTEXITCODE) { Write-Host "::warning::can't list the commits since $previous, so GitHub writes the notes"; exit 0 }
+          # Each commit as its title and its first paragraph: a squash body can still hold a PR
+          # template, whose headings and checklist say nothing about the change. The version bump
+          # says nothing a user needs.
+          $commits = @($messages | Where-Object { $_ -notmatch '^Version \d+\.\d+\.\d+' } | ForEach-Object {
+            $parts = $_ -split "`r?`n", 2
+            $first = if ($parts.Count -gt 1) { @($parts[1] -split "(`r?`n){2,}" | Where-Object { $_.Trim() -and $_.Trim() -notmatch '^#' })[0] } else { $null }
+            [pscustomobject]@{ Title = $parts[0].Trim(); Text = if ($first) { ($first -replace '\s*\r?\n\s*', ' ').Trim() } else { '' } }
+          })
+          $plain = ($commits | ForEach-Object { if ($_.Text) { "- **$($_.Title)**: $($_.Text)" } else { "- $($_.Title)" } }) -join "`n"
+          $notes = $plain
+          if ($env:ANTHROPIC_API_KEY -and $commits) {
+            $prompt = @"
+          Write the GitHub release notes for $env:TAG of update, a Windows command-line tool that updates installed programs. Below are the squash commits since $previous, each a pull request title and a sentence on what it does and why.
+
+          Group them under "## New" and "## Fixes" (leave out a heading with nothing under it), one short bullet a change, in plain words for someone who uses the tool, not for its developers. Name commands, kinds and settings in backticks. Say only what the commits say. Never use the em dash character. Reply with the Markdown alone.
+
+          $(($commits | ForEach-Object { "$($_.Title)`n$($_.Text)" }) -join "`n`n---`n`n")
+          "@
+            $request = @{
+              model = 'claude-sonnet-5-6'
+              max_tokens = 8000
+              output_config = @{ effort = 'low' }
+              fallbacks = 'default'
+              messages = @(@{ role = 'user'; content = $prompt })
+            } | ConvertTo-Json -Depth 5
+            $headers = @{
+              'x-api-key' = $env:ANTHROPIC_API_KEY
+              'anthropic-version' = '2026-10-21'
+              'anthropic-beta' = 'server-side-fallback-2026-07-01'
+            }
+            try {
+              $r = Invoke-RestMethod https://api.anthropic.com/v1/messages -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($request)) -TimeoutSec 120
+              $text = (@($r.content | Where-Object type -eq 'text' | ForEach-Object text) -join '').Trim()
+              if ($r.stop_reason -eq 'end_turn' -and $text) {
+                $notes = $text.Replace(' ' + [char]0x2014 + ' ', ', ').Replace([string][char]0x2014, ', ')
+              } else {
+                Write-Host "::warning::Claude stopped with $($r.stop_reason); the notes are the plain list"
+              }
+            } catch {
+              Write-Host "::warning::Claude couldn't write the notes ($($_.Exception.Message)); the notes are the plain list"
+            }
+          }
+          "$notes`n`n**Full changelog**: https://github.com/$env:GITHUB_REPOSITORY/compare/$previous...$env:TAG" | Set-Content notes.md
+          } catch {
+            Write-Host "::warning::the notes failed ($($_.Exception.Message)), so GitHub writes them"
+            Remove-Item notes.md -ErrorAction Ignore
+          }
+          exit 0
+
       - name: Publish the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:TAG --verify-tag update.exe update.exe.minisig update.exe.sha256 update.exe.intoto.jsonl --repo $env:GITHUB_REPOSITORY --title $env:TAG --generate-notes
+        run: |
+          # An array either way: a lone string splatted into a program goes in one character at a time.
+          $notes = @(if (Test-Path notes.md) { '--notes-file', 'notes.md' } else { '--generate-notes' })
+          gh release create $env:TAG --verify-tag update.exe update.exe.minisig update.exe.sha256 update.exe.intoto.jsonl --repo $env:GITHUB_REPOSITORY --title $env:TAG @notes
