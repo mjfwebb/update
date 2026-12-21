@@ -195,10 +195,11 @@ pub fn format_progress(name: &str, p: &Progress, width: usize, elapsed: Duration
     if let (Some(done), Some(total)) = (p.done, p.total)
         && total > 0
     {
-        // A count past its total (a program's own numbers) shows a full bar, not an overflow.
+        // A program's own numbers: a count past its total shows a full bar, and the products
+        // are taken in 128 bits so no u64 overflows.
         let n = 20u64;
-        let fill = (n * done.min(total) / total) as usize;
-        let pct = (100 * u128::from(done.min(total)) / u128::from(total)) as u64;
+        let part = |of: u64| (u128::from(of) * u128::from(done.min(total)) / u128::from(total)) as u64;
+        let (fill, pct) = (part(n) as usize, part(100));
         let unit = p.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default();
         tail += &format!("{GREEN}{}{DIM}{}{RESET} {pct}% {done}/{total}{unit}  ", "█".repeat(fill), "░".repeat(n as usize - fill));
     }
@@ -275,6 +276,9 @@ mod tests {
         let p = Progress { done: Some(u64::MAX), total: Some(1), ..Progress::new() };
         let lines = format_progress("x", &p, 100, Duration::ZERO);
         assert!(term::strip_ansi(&lines[0]).contains(&format!("100% {}/1", u64::MAX)), "{}", lines[0]);
+        let p = Progress { done: Some(u64::MAX / 2), total: Some(u64::MAX), ..Progress::new() };
+        let lines = format_progress("x", &p, 100, Duration::ZERO);
+        assert!(term::strip_ansi(&lines[0]).contains(&format!("{}{} 49% ", "█".repeat(9), "░".repeat(11))), "{}", lines[0]);
     }
 
     #[test]

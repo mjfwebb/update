@@ -67,7 +67,7 @@ pub fn tool_output(data: &[u8]) {
 mod tests {
     #[test]
     fn odd_output_reaches_every_parser_without_a_panic() {
-        let cases: [&[u8]; 8] = [
+        let cases: [&[u8]; 9] = [
             b"",
             b"git|1|2|false\n|||\n{\"venvs\":{\"x\":{}}}",
             b"[\"1.0\",2,null]",
@@ -76,6 +76,7 @@ mod tests {
             b"1.0.0-\n1.0.0-rc.1+\xe4\xb8\xad",
             b"v1.2 build 20261215093000\n<a href=\"//x/1.2.zip\">&amp;</a>\nBuilding [=> ] 3/2",
             b"Building [] 18446744073709551615/1\n.\na 1 18446744073709551615\nb 1 18446744073709551615\n.",
+            b"Building [] 18446744073709551615/18446744073709551615",
         ];
         for c in cases {
             super::tool_output(c);

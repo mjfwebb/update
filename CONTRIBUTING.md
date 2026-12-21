@@ -1,6 +1,6 @@
 # Contributing
 
-Report a bug or ask for a feature as a [GitHub issue](https://github.com/mjfwebb/update/issues); a security problem goes through [SECURITY.md](SECURITY.md) instead. Changes come as pull requests, and `main` takes them only when CI passes.
+Report a bug or ask for a feature as a [GitHub issue](https://github.com/mjfwebb/update/issues); a security problem goes through [SECURITY.md](SECURITY.md) instead. Changes come as pull requests, and CI must pass before one merges.
 
 New behaviour and every bug fix come with a test: a fix's test fails without the fix.
 
@@ -15,7 +15,7 @@ pwsh -File install.ps1
 
 Unit tests drive the menu with scripted keys and fake providers (a kind that exists only in debug builds); parsers are checked against real tool output. `tests/run.rs` runs the built program end to end. No test changes a real program. `cargo test -- --ignored` also downloads nvm-windows' setup and checks its signature, stops and starts scheduled tasks of its own (under `\update-test\`, removed after), and adds and removes an entry in your start-at-sign-in list.
 
-`fuzz/` feeds random bytes to every parser of another program's output (`src/providers/fuzz.rs`), which must never panic. It needs nightly, [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), and, on Windows, the folder that holds Visual Studio's `clang_rt.asan_dynamic-x86_64.dll` on PATH: `cargo +nightly fuzz run tool_output -- -max_total_time=300`.
+`fuzz/` feeds random bytes to the parsers of other programs' output and the progress bars drawn from it (`src/providers/fuzz.rs`), which must never panic. It needs nightly, [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), and, on Windows, the folder that holds Visual Studio's `clang_rt.asan_dynamic-x86_64.dll` on PATH: `cargo +nightly fuzz run tool_output -- -max_total_time=300`.
 
 The README's `docs/demo.avif` (and `docs/demo.gif`, for a browser without AVIF) is recorded by `pwsh -File docs/demo/record.ps1`, from the made-up list in `docs/demo/providers.toml`. It builds a debug `update.exe`, needs ffmpeg and Windows Terminal, and opens a window of its own for about 30 s: don't type until it closes.
 

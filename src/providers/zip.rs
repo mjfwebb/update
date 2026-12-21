@@ -87,6 +87,16 @@ pub fn parse_version(re: &regex::Regex, text: &str) -> Option<(String, Option<Sy
     Some((c.name("version")?.as_str().to_string(), built))
 }
 
+/// The warning for a build that stops working `days` after `built`: expired, or how many days
+/// are left once half of them have gone. An end past what a date holds is no end to warn of.
+fn expiry_warning(built: SystemTime, days: u64, now: SystemTime) -> Option<String> {
+    match built.checked_add(Duration::from_secs(days.saturating_mul(86400)))?.duration_since(now) {
+        Err(_) => Some("expired".to_string()),
+        Ok(left) if left.as_secs() / 86400 <= days / 2 => Some(format!("expires in {} days", left.as_secs() / 86400)),
+        _ => None,
+    }
+}
+
 /// Whether the zip is newer than what is installed. `installed` is None when nothing is, else
 /// the installed build's date when known. The ETags decide when both are known; a server that
 /// sends none falls back to the dates (the zip more than a day after the build).
@@ -262,12 +272,7 @@ impl Provider for Zip {
         let update = needs_update(installed.as_ref().map(|(_, b)| *b), saved.as_deref(), &etag, modified);
         let mut warning = None;
         if let (Some((_, Some(built))), Some(days)) = (&installed, self.expires_days) {
-            // An end past what a date holds is no end to warn of.
-            match built.checked_add(Duration::from_secs(days.saturating_mul(86400))).map(|end| end.duration_since(SystemTime::now())) {
-                Some(Err(_)) => warning = Some("expired".to_string()),
-                Some(Ok(left)) if left.as_secs() / 86400 <= days / 2 => warning = Some(format!("expires in {} days", left.as_secs() / 86400)),
-                _ => {}
-            }
+            warning = expiry_warning(*built, days, SystemTime::now());
         }
         Ok(Found {
             installed: installed.map(|(v, b)| match b {
@@ -439,6 +444,17 @@ mod tests {
         // A date stamp where seconds were expected: no crash, the version without a date.
         let (v, b) = parse_version(&re, "app 1.3.10 build 20261215093000").unwrap();
         assert_eq!((v.as_str(), b), ("1.3.10", None));
+    }
+
+    #[test]
+    fn a_build_warns_once_half_its_days_are_gone() {
+        let day = Duration::from_secs(86400);
+        let built = SystemTime::UNIX_EPOCH + 1000 * day;
+        assert_eq!(expiry_warning(built, 30, built + 10 * day), None);
+        assert_eq!(expiry_warning(built, 30, built + 20 * day).as_deref(), Some("expires in 10 days"));
+        assert_eq!(expiry_warning(built, 30, built + 31 * day).as_deref(), Some("expired"));
+        // Days past what a date holds: no end, no crash.
+        assert_eq!(expiry_warning(built, u64::MAX, built), None);
     }
 
     /// A test's own folder, removed when it ends.
