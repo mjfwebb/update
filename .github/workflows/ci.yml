@@ -70,6 +70,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Installs the toolchain rust-toolchain.toml pins, in a step of its own so the log shows
+      # its time apart from the cache's.
+      - run: rustup toolchain install
       # The dependencies' builds, kept between runs. Not in release.yml: a signed exe is built
       # from nothing, so no cache another run wrote can reach it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
