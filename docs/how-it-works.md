@@ -35,7 +35,7 @@ An update keeps your start-at-sign-in choices: whatever was off in Task Manager'
 
 A `zip` row needs a server that sends `Last-Modified`. Before its first install, a zip counts as new when its date is more than a day after the installed build's.
 
-Every program file in the zip (any file that starts with `MZ`: .exe, .dll, .node) must be signed by the signer, and every other file must be a `.txt` or `.md` or listed in `unsigned_files`, or the install fails. The old folder is kept as `<folder>.prev`, and put back if the swap fails. A zip may unpack to at most 4 GB and 100,000 entries, and its task's program must start within 20 s.
+Every program file in the exe's folder (any file that starts with `MZ`: .exe, .dll, .node) must be signed by the signer, and every other file there must be a `.txt` or `.md` or listed in `unsigned_files`, or the install fails. The old folder is kept as `<folder>.prev`, and put back if the swap fails. A zip may unpack to at most 4 GB and 100,000 entries, and its task's program must start within 20 s.
 
 ## Self-update
 

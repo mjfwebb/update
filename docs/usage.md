@@ -37,7 +37,9 @@ update -h, --help             print this
 
 A bare word is always a program's name from your list. Everything else is a flag.
 
-Exit codes: 1 when an install failed, 2 for a mistake in the command line.
+`-f` alone opens the menu, and the rows you select there install even when current. With no console, `--discover` prints the rows it would add, as `--print` does.
+
+Exit codes: 1 when an install failed, a check failed under `--all`, a name is not in your list, or your list doesn't load; 2 for a mistake in the command line, or when the menu has no console and no Windows Terminal to open in.
 
 ## Keys
 
@@ -46,7 +48,7 @@ Exit codes: 1 when an install failed, 2 for a mistake in the command line.
 | ↑↓ or j/k | move; PgUp, PgDn, Home and End jump |
 | `/` | filter by name or title |
 | space | select a row |
-| `a` / `n` | select every update except new major versions / none |
+| `a` / `n` | select every update except new major versions / none; with a filter, `a` picks from the rows shown, and `n` clears every row |
 | Enter | install the selected rows, or the row under the cursor |
 | `v` | pick a version, older ones too (winget and npm rows) |
 | `o` | open the release notes |
@@ -55,7 +57,7 @@ Exit codes: 1 when an install failed, 2 for a mistake in the command line.
 | `r` | check again |
 | `l` | show the last run's log |
 | `+` | find installed programs your list lacks, and add them |
-| `q` or Esc | quit; Ctrl+C quits from any screen |
+| `q` or Esc | quit; Ctrl+C also quits the menu |
 
 During a run, Esc twice cancels it.
 
@@ -90,7 +92,7 @@ The header of [`providers.example.toml`](../providers.example.toml) lists every 
 
 - `any_major = true`: the program numbers by year, so a new major version is an ordinary update.
 - `close_processes`: programs that must be closed before a winget install.
-- `stop_tasks`: scheduled tasks stopped during a winget install, and started again after.
+- `stop_tasks`: scheduled tasks stopped during a winget install or uninstall, and started again after.
 
 A setting the kind doesn't read is an error, so a typo never goes unnoticed.
 
