@@ -176,7 +176,7 @@ fn run_installer(file: &std::path::Path, args: &str) -> Result<i32> {
 }
 
 fn node_version() -> Option<String> {
-    tool::run("node", &["--version"]).ok()?.first().map(|v| v.trim().trim_start_matches('v').to_string())
+    tool::run_stdout("node", &["--version"], &[0]).ok()?.first().map(|v| v.trim().trim_start_matches('v').to_string())
 }
 
 impl Provider for Installer {

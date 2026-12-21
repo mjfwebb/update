@@ -173,7 +173,8 @@ fn capture_streams(mut c: Command, limit: Option<Duration>) -> Result<(i32, Vec<
 }
 
 /// Runs a program for what it prints on stdout alone, such as JSON, which a warning on stderr
-/// would break. Never shown live. An exit code outside `ok` is an error carrying both streams.
+/// would break. Never shown live, and inside a step it has no limit of its own: run it under
+/// with_limit there. An exit code outside `ok` is an error carrying both streams.
 pub fn run_stdout(exe: &str, args: &[&str], ok: &[i32]) -> Result<Vec<String>> {
     let mut c = command(exe)?;
     c.args(args);
@@ -183,9 +184,10 @@ pub fn run_stdout(exe: &str, args: &[&str], ok: &[i32]) -> Result<Vec<String>> {
     }
     Ok(out)
 }
-/// Runs a program and returns its exit code and output lines (stdout, then stderr). Inside a
-/// step with no time limit set, each line shows under the step's name as it arrives, and the
-/// clock keeps moving while the program prints nothing.
+/// Runs a program and returns its exit code and output lines: stdout, then stderr, or in the
+/// order they arrive when shown live. Inside a step with no time limit set, each line shows
+/// under the step's name as it arrives, and the clock keeps moving while the program prints
+/// nothing.
 pub fn run_code(exe: &str, args: &[&str]) -> Result<(i32, Vec<String>)> {
     let mut c = command(exe)?;
     c.args(args);

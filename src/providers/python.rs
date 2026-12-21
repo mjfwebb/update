@@ -181,7 +181,7 @@ mod tests {
     fn pipx_offers_its_outdated_list() {
         // `pipx list --outdated --json` from pipx 1.22.0 (black installed with --suffix=-old,
         // ruff from ruff==0.6.0, which pipx's upgrade still moves), plus a pinned, a failed, an
-        // `@` suffix and an odd tool, with text after it as stderr would add.
+        // `@` suffix and an odd tool, with stray text after the JSON.
         let mut out = lines(
             r#"{"command": ["list"], "data": {"packages": [
                 {"environment": "black-old", "injected": false, "latest_version": "26.12.0", "package": "black-old", "pinned": false, "version": "24.1.0"},
@@ -193,7 +193,7 @@ mod tests {
             "errors": [{"code": "environment_outdated_check_failed", "message": "bad python", "environment": "broken"}],
             "exit_code": 1, "pipx_result_version": "1", "status": "error"}"#,
         );
-        out.push("a note on stderr".into());
+        out.push("a stray line".into());
         let (old, failed) = parse_pipx(&first_json(&out).unwrap()).unwrap();
         let names: Vec<_> = old.iter().map(|b| (b.name.as_str(), b.have.as_str(), b.install.as_str())).collect();
         assert_eq!(names, [("black-old", "24.1.0", "black-old"), ("ruff", "0.6.0", "ruff"), ("black@22", "22.1.0", "black@22")]);

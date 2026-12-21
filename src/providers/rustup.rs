@@ -93,13 +93,15 @@ pub(super) fn found(out: &[String]) -> Found {
 /// this says why. Reads rustup's "info: skipping nightly with missing component(s): a, b" and
 /// its summary "<toolchain> unchanged - rustc <version>" or "updated - rustc <version> (from ...)".
 fn held_note(name: &str, toolchain: &str, out: &[String]) -> Option<String> {
-    let mut missing: Vec<String> = Vec::new();
-    for l in out {
+    // Plain text first: with RUSTUP_TERM_COLOR=always rustup colours the summary even in a pipe.
+    let out: Vec<String> = out.iter().map(|l| crate::term::sanitize(l)).collect();
+    let mut missing: Vec<&str> = Vec::new();
+    for l in &out {
         if let Some((_, list)) = l.split_once("skipping nightly with missing component") {
             let list = list.trim_start_matches('s').trim_start_matches(':');
             for c in list.split(',').map(|c| c.trim()).filter(|c| !c.is_empty()) {
-                if !missing.iter().any(|m| m == c) {
-                    missing.push(crate::term::sanitize(c));
+                if !missing.contains(&c) {
+                    missing.push(c);
                 }
             }
         }
@@ -108,7 +110,7 @@ fn held_note(name: &str, toolchain: &str, out: &[String]) -> Option<String> {
     let version = |rest: &str| short_version(rest.split(" (from ").next().unwrap_or(rest).trim_start_matches("rustc "));
     let lacks = || format!("newer nightlies lack {}", missing.join(", "));
     if let Some(rest) = summary.strip_prefix("unchanged - ") {
-        let v = crate::term::sanitize(&version(rest));
+        let v = version(rest);
         return Some(if missing.is_empty() {
             format!("{name} stays at {v}: rustup found nothing newer to install")
         } else {
@@ -116,7 +118,7 @@ fn held_note(name: &str, toolchain: &str, out: &[String]) -> Option<String> {
         });
     }
     let rest = summary.strip_prefix("updated - ")?;
-    (!missing.is_empty()).then(|| format!("{name} moved to {}, not the newest: {}", crate::term::sanitize(&version(rest)), lacks()))
+    (!missing.is_empty()).then(|| format!("{name} moved to {}, not the newest: {}", version(rest), lacks()))
 }
 
 impl Provider for Rustup {
@@ -163,8 +165,8 @@ mod tests {
 
     #[test]
     fn a_nightly_rustup_kept_says_why() {
-        // rustup's wording from its source (src/cli/common.rs, src/dist/mod.rs); stderr's info
-        // lines come after stdout's summary in a captured run.
+        // rustup's wording from its source (src/cli/common.rs, src/dist/mod.rs). Live, the info
+        // lines on stderr and the summary on stdout arrive in either order.
         let tc = "nightly-x86_64-pc-windows-msvc";
         let held = lines(
             "\n  nightly-x86_64-pc-windows-msvc unchanged - rustc 1.101.0-nightly (c36f14571 2026-10-01)\n\n\
@@ -187,6 +189,13 @@ mod tests {
         let other = lines("  stable-x86_64-pc-windows-msvc unchanged - rustc 1.100.1 (a 2026-11-25)\ninfo: skipping nightly with missing component: miri");
         assert_eq!(held_note("nightly", tc, &other), None);
         assert_eq!(held_note("nightly", tc, &[]), None);
+        // Coloured (RUSTUP_TERM_COLOR=always), and a component name written twice that way.
+        let coloured = lines(
+            "  \u{1b}[1mnightly-x86_64-pc-windows-msvc unchanged\u{1b}[0m - rustc 1.101.0-nightly (c 2026-10-01)\n\
+             \u{1b}[1minfo:\u{1b}[0m skipping nightly with missing component: \u{1b}[1mmiri\u{1b}[0m\n\
+             info: skipping nightly with missing component: miri",
+        );
+        assert_eq!(held_note("nightly", tc, &coloured).as_deref(), Some("nightly stays at 1.101.0-nightly 2026-10-01: newer nightlies lack miri"));
     }
 
     #[test]
