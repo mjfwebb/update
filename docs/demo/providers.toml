@@ -1,0 +1,88 @@
+self_update = false
+
+[[provider]]
+name = "7zip"
+title = "7-Zip"
+kind = "fake"
+marker = "MARKS"
+installed = "24.08"
+latest = "24.09"
+sleep_ms = 1200
+source = "winget: 7zip.7zip"
+steps = "winget upgrade, silent"
+
+[[provider]]
+name = "docker"
+title = "Docker Desktop"
+kind = "fake"
+marker = "MARKS"
+installed = "4.37.1"
+latest = "4.37.1"
+sleep_ms = 300
+source = "winget: Docker.DockerDesktop"
+steps = "winget upgrade, silent (UAC)"
+
+[[provider]]
+name = "git"
+title = "Git for Windows"
+kind = "fake"
+marker = "MARKS"
+installed = "2.47.1"
+latest = "2.48.0"
+sleep_ms = 1500
+source = "winget: Git.Git"
+steps = "winget upgrade, silent"
+
+[[provider]]
+name = "jq"
+title = "jq"
+kind = "fake"
+marker = "MARKS"
+installed = "1.7.1"
+latest = "1.7.1"
+source = "winget: jqlang.jq"
+steps = "winget upgrade, silent"
+
+[[provider]]
+name = "mongodb"
+title = "MongoDB Server"
+kind = "fake"
+marker = "MARKS"
+installed = "8.0.4"
+latest = "9.0.0"
+sleep_ms = 400
+source = "winget: MongoDB.Server"
+steps = "winget upgrade, silent (UAC)"
+
+[[provider]]
+name = "node"
+title = "Node.js (via nvm)"
+kind = "fake"
+marker = "MARKS"
+installed = "22.11.0"
+latest = "22.12.0"
+sleep_ms = 1800
+source = "nvm-windows"
+steps = "nvm install, then nvm use"
+
+[[provider]]
+name = "powershell"
+title = "PowerShell 7"
+kind = "fake"
+marker = "MARKS"
+installed = "7.4.6"
+latest = "7.5.0"
+sleep_ms = 1400
+source = "winget: Microsoft.PowerShell"
+steps = "winget upgrade, silent (UAC)"
+
+[[provider]]
+name = "rust-tools"
+title = "cargo install tools (ripgrep, fd, bat)"
+kind = "fake"
+marker = "MARKS"
+installed = "3 tools"
+latest = "3 tools"
+sleep_ms = 200
+source = "crates.io"
+steps = "cargo binstall, for each tool behind"

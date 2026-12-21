@@ -54,7 +54,7 @@ Exit codes: 1 when an install failed, 2 for a mistake in the command line.
 | `d` / `e` | disable a row / enable one again |
 | `r` | check again |
 | `l` | show the last run's log |
-| `+` | add programs found on this PC |
+| `+` | find installed programs your list lacks, and add them |
 | `q` or Esc | quit; Ctrl+C quits from any screen |
 
 During a run, Esc twice cancels it.

@@ -157,7 +157,7 @@ fn installs_what_is_behind_and_skips_what_is_current() {
     assert!(out.ok && !out.cancelled);
     assert_eq!(e.marks(), ["fake-old@1.1"]);
     let log = e.log();
-    assert!(log.contains("✓ fake install fake-old"), "{log}");
+    assert!(log.contains("✓ install fake-old"), "{log}");
     assert!(log.contains("up to date, skipped"), "{log}");
     assert!(log.contains("fake-current · 1 of 2 · 2.0\n"), "a current program shows one version: {log}");
     assert!(log.contains("fake-old · 2 of 2 · 1.0 → 1.1"), "{log}");
@@ -219,7 +219,7 @@ fn a_failing_install_fails_the_run_and_says_why() {
     // The next one still runs.
     assert_eq!(e.marks(), ["fake-old@1.1"]);
     let log = e.log();
-    assert!(log.contains("✗ fake install install-throws") && log.contains("exit code 1603"), "{log}");
+    assert!(log.contains("✗ install install-throws") && log.contains("exit code 1603"), "{log}");
     assert!(log.lines().any(|l| l.starts_with("install-throws") && l.contains("failed: exit code 1603")), "{log}");
 }
 

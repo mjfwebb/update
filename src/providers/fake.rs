@@ -42,7 +42,15 @@ impl Provider for Fake {
         if let Some(msg) = &self.e.fail_check {
             bail!("{msg}");
         }
-        let mut f = Found { installed: self.e.installed.clone(), latest: self.e.latest.clone(), ..Default::default() };
+        // The last version the marker says was installed, so a check after a run sees it.
+        let prefix = format!("{}@", self.meta.name);
+        let marked = self
+            .e
+            .marker
+            .as_ref()
+            .and_then(|m| std::fs::read_to_string(m).ok())
+            .and_then(|t| t.lines().rev().find_map(|l| l.strip_prefix(&prefix).map(str::to_string)));
+        let mut f = Found { installed: marked.or_else(|| self.e.installed.clone()), latest: self.e.latest.clone(), ..Default::default() };
         if let (Some(i), Some(l)) = (&f.installed, &f.latest) {
             f.update = check::newer(l, i);
         }
@@ -51,7 +59,7 @@ impl Provider for Fake {
     }
 
     fn install(&self, c: &Check) -> Result<()> {
-        step::step(&format!("fake install {}", self.meta.name), || {
+        step::step(&format!("install {}", self.meta.name), || {
             if let Some(ms) = self.e.sleep_ms {
                 // A slow install says which process it is, so a test can check it was stopped.
                 if self.e.orphan {

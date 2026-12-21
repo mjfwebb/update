@@ -2,19 +2,7 @@
 
 One menu to update everything on a Windows PC: winget, scoop, npm, cargo and Go tools, and programs with their own installer.
 
-```
-  update · pick what to update                              4 providers · checked 02:14
-
-        NAME        VERSION            STATUS
-   [ ]  git         2.47.1 → 2.48.0    update
-   [ ]  jq          1.7.1              current
- ❯ [ ]  node        22.11.0 → 22.12.0  update
-   [ ]  powershell  7.4.6 → 7.5.0      update
-
-  enter update node   space select        a all updates       n none
-  ↑↓ move             / filter            d disable           e enable (0 off)
-  r recheck           l last run          + add programs      q quit
-```
+![The menu: browsing the list, then a to pick every update and Enter to install them. The new major version of MongoDB is left for you to pick.](docs/demo.gif)
 
 ## Install
 
@@ -28,7 +16,7 @@ update git node     update those
 update -a           update everything but new major versions
 ```
 
-The first run makes your list of programs. Press `+` in the menu to add the ones installed on this PC.
+The first run makes your list of programs. Press `+` in the menu to find the programs you have installed and add them to it.
 
 ## More
 

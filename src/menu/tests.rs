@@ -552,11 +552,11 @@ fn l_shows_the_last_run_until_a_key() {
     let r = drive(&ps, vec![key('l'), key('q')], &paths(&d), 0);
     assert!(r.screens.iter().any(|s| s.contains("no run yet in this session")));
     let log = d.0.join("run.log");
-    std::fs::write(&log, "fake-old · 1 of 1 · 1.0 → 1.1\n  ✓ fake install fake-old\n").unwrap();
+    std::fs::write(&log, "fake-old · 1 of 1 · 1.0 → 1.1\n  ✓ install fake-old\n").unwrap();
     let mut session = Session { last_log: Some(log), ..Default::default() };
     let r = drive_with(&ps, vec![key('l'), key('x'), key('q')], &paths(&d), 0, &mut session);
     assert!(r.out.is_none());
-    let shown = r.raw.find("✓ fake install fake-old").expect("showed the log");
+    let shown = r.raw.find("✓ install fake-old").expect("showed the log");
     assert!(r.raw[shown..].contains("NAME"), "drew the menu again after the key");
     assert!(!r.raw.contains("\x1b[?1049"), "stays on the menu's screen");
     // With its coloured copy beside it, l shows the colours, and nothing but colours.
