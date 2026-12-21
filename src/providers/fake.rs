@@ -35,7 +35,8 @@ impl Provider for Fake {
     }
 
     fn check(&self) -> Result<Found> {
-        *CHECKS.lock().unwrap().entry(self.meta.name.clone()).or_default() += 1;
+        // A test that panicked holding the lock must not fail every later check.
+        *CHECKS.lock().unwrap_or_else(|e| e.into_inner()).entry(self.meta.name.clone()).or_default() += 1;
         if let Some(ms) = self.e.sleep_ms {
             std::thread::sleep(Duration::from_millis(ms.min(500)));
         }

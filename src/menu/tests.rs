@@ -133,6 +133,14 @@ impl Run {
     }
 }
 
+/// Fails a menu test that waits for a screen that never comes (a key it needed was used up, or a
+/// check never came back) instead of leaving it to hang the whole run.
+fn fail_if_stuck(start: std::time::Instant, screens: &[String]) {
+    if start.elapsed() > std::time::Duration::from_secs(10) {
+        panic!("the menu was still open after 10 s; its last screen:\n{}", screens.last().map(String::as_str).unwrap_or(""));
+    }
+}
+
 /// Drives the menu with `keys`, each sent once every check has come back. `height` 0 draws the
 /// whole list.
 fn drive(ps: &[P], keys: Vec<KeyEvent>, paths: &Paths, height: usize) -> Run {
@@ -150,8 +158,10 @@ fn drive_sized(ps: &[P], keys: Vec<KeyEvent>, paths: &Paths, width: usize, heigh
     let opened = Rc::new(RefCell::new(Vec::<String>::new()));
     let keys = RefCell::new(VecDeque::from(keys));
     let (s1, s2, o1) = (screens.clone(), screens.clone(), opened.clone());
+    let start = std::time::Instant::now();
     let io = Io {
         next_key: Box::new(move |wait| {
+            fail_if_stuck(start, &s1.borrow());
             let ready = s1.borrow().last().is_some_and(|s| !s.contains("checking"));
             let k = if ready { keys.borrow_mut().pop_front() } else { None };
             if k.is_none() {
@@ -652,10 +662,12 @@ fn drive_now(ps: &[P], keys: Vec<KeyEvent>, paths: &Paths, gap: std::time::Durat
 /// `drive_now` within a session, as the menu comes back after a run.
 fn drive_in(ps: &[P], keys: Vec<KeyEvent>, paths: &Paths, gap: std::time::Duration, session: &mut Session) -> Run {
     let screens = Rc::new(RefCell::new(Vec::<String>::new()));
-    let s2 = screens.clone();
+    let (s1, s2) = (screens.clone(), screens.clone());
     let keys = RefCell::new(VecDeque::from(keys));
+    let start = std::time::Instant::now();
     let io = Io {
         next_key: Box::new(move |wait| {
+            fail_if_stuck(start, &s1.borrow());
             std::thread::sleep(gap.min(wait));
             keys.borrow_mut().pop_front()
         }),
@@ -734,7 +746,9 @@ fn a_row_disabled_and_enabled_while_checking_keeps_its_one_check() {
     keys.extend(std::iter::repeat_n(key('r'), 5));
     keys.push(code(KeyCode::Enter));
     let r = drive_now(&ps, keys, &paths(&d), ms);
-    assert_eq!(providers::fake::CHECKS.lock().unwrap().get("fake-counted"), Some(&1));
+    // Read before the assert: one that failed holding the lock would fail every later fake check.
+    let counted = providers::fake::CHECKS.lock().unwrap_or_else(|e| e.into_inner()).get("fake-counted").copied();
+    assert_eq!(counted, Some(1));
     assert!(r.out.as_ref().is_some_and(|o| o[0].1.latest.as_deref() == Some("1.1")));
 
     // d on the only row still checking: the title gets its time, not "checked " and nothing.
