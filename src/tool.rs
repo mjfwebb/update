@@ -219,7 +219,7 @@ pub fn capture_stdout(c: Command) -> Result<(i32, Vec<String>)> {
 /// The longest a program may take to print its version.
 pub const VERSION_LIMIT: Duration = Duration::from_secs(30);
 
-/// The longest Task Scheduler may take to stop or start a task. An install runs with no limit,
+/// The longest `schtasks` may take to end or run one task. An install runs with no limit,
 /// and a captured run inside a step shows nothing while it waits.
 pub const TASK_LIMIT: Duration = Duration::from_secs(60);
 
