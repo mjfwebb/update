@@ -86,7 +86,8 @@ pub fn parse_list(lines: &[String]) -> Vec<Package> {
     };
     let lines: Vec<Vec<Option<char>>> = lines.iter().map(as_columns).collect();
     let text = |l: &[Option<char>]| l.iter().flatten().collect::<String>();
-    let header = regex::Regex::new(r"^Name\s+Id\s+Version").unwrap();
+    static HEADER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^Name\s+Id\s+Version").unwrap());
+    let header = &*HEADER;
     let Some(h) = lines.iter().position(|l| header.is_match(&text(l))) else { return vec![] };
     let head = text(&lines[h]);
     let col = |name: &str| head.find(name).map(|b| crate::term::cols(&head[..b]));

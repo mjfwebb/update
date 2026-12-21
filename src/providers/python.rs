@@ -62,7 +62,7 @@ fn pipx_json(args: &[&str]) -> Result<serde_json::Value> {
 }
 
 /// The installed version of each environment in `pipx list --json`.
-fn pipx_versions(v: &serde_json::Value) -> Vec<(String, String)> {
+pub(super) fn pipx_versions(v: &serde_json::Value) -> Vec<(String, String)> {
     let venvs = v["venvs"].as_object().into_iter().flatten();
     venvs.filter_map(|(k, x)| Some((k.clone(), x["metadata"]["main_package"]["package_version"].as_str()?.to_string()))).collect()
 }
@@ -72,7 +72,7 @@ fn pipx_versions(v: &serde_json::Value) -> Vec<(String, String)> {
 /// differs from the package for a tool installed with `--suffix`. A tool the list marks pinned
 /// is left out: `pipx upgrade` refuses it. Returns the outdated tools and what couldn't be
 /// checked.
-fn parse_pipx(v: &serde_json::Value) -> Result<(Vec<Behind>, Vec<String>)> {
+pub(super) fn parse_pipx(v: &serde_json::Value) -> Result<(Vec<Behind>, Vec<String>)> {
     let errors: Vec<&serde_json::Value> = v["errors"].as_array().into_iter().flatten().collect();
     let data = &v["data"];
     if data["packages_checked"].as_u64().is_none() {
@@ -132,9 +132,11 @@ impl Uv {
 /// The tool lines of `uv tool list`, with `--outdated` or without: (name, version, latest).
 /// "ruff v0.6.0 [latest: 0.17.8]" is one; the lines under it, "- ruff",
 /// are the tool's programs.
-fn parse_uv(lines: &[String]) -> Vec<(String, String, Option<String>)> {
-    let re = regex::Regex::new(r"^(\S+) v(\S+)((?: \[[a-z]+: [^\]]*\])*)$").unwrap();
-    let latest = regex::Regex::new(r"\[latest: ([^\]]*)\]").unwrap();
+pub(super) fn parse_uv(lines: &[String]) -> Vec<(String, String, Option<String>)> {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(\S+) v(\S+)((?: \[[a-z]+: [^\]]*\])*)$").unwrap());
+    let re = &*RE;
+    static LATEST: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\[latest: ([^\]]*)\]").unwrap());
+    let latest = &*LATEST;
     lines
         .iter()
         .filter_map(|l| {

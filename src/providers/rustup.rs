@@ -34,7 +34,9 @@ struct Line {
 /// weeks while its date moves.
 fn parse_check(lines: &[String]) -> Vec<Line> {
     // Any case: rustup 1.27 printed "Up to date" and "Update available".
-    let re = regex::Regex::new(r"(?i)^(\S+) - (up to date|update available)\s*: (.+?)(?: -> (.+))?$").unwrap();
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^(\S+) - (up to date|update available)\s*: (.+?)(?: -> (.+))?$").unwrap());
+    let re = &*RE;
     lines
         .iter()
         .filter_map(|l| {
@@ -50,7 +52,8 @@ fn parse_check(lines: &[String]) -> Vec<Line> {
 /// "1.101.0-nightly (c36f14571 2026-10-01)" as "1.101.0-nightly 2026-10-01": the date tells two
 /// nightlies apart, the hash tells a reader nothing.
 fn short_version(v: &str) -> String {
-    let re = regex::Regex::new(r"^(\S+) \(\S+ (\d{4}-\d{2}-\d{2})\)$").unwrap();
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(\S+) \(\S+ (\d{4}-\d{2}-\d{2})\)$").unwrap());
+    let re = &*RE;
     match re.captures(v.trim()) {
         Some(c) if c[1].contains('-') => format!("{} {}", &c[1], &c[2]),
         Some(c) => c[1].to_string(),
@@ -64,7 +67,7 @@ fn short_name(name: &str) -> &str {
 }
 
 /// The row for what `rustup check` printed.
-fn found(out: &[String]) -> Found {
+pub(super) fn found(out: &[String]) -> Found {
     let lines = parse_check(out);
     let toolchains = lines.iter().filter(|l| l.name != SELF).count();
     let old: Vec<Behind> = lines

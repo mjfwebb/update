@@ -5,6 +5,8 @@
 mod choco;
 #[cfg(debug_assertions)]
 pub(crate) mod fake;
+#[doc(hidden)]
+pub mod fuzz;
 mod installers;
 mod keep_line;
 mod npm;

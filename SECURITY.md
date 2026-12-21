@@ -2,7 +2,7 @@
 
 ## Reporting a problem
 
-Report a security problem privately: on the repo's **Security** tab, choose **Report a vulnerability**. Never open a public issue for one. You get an answer within 7 days.
+Report a security problem privately: on the repo's **Security** tab, choose **Report a vulnerability** (https://github.com/mjfwebb/update/security/advisories/new). Never open a public issue for one. You get an answer within 7 days.
 
 Say what you found, how to reproduce it, and which version (`update --version`). Leave out anything from your list of programs you don't want shared.
 
