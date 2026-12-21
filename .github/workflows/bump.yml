@@ -1,0 +1,147 @@
+# Starting this workflow with a version opens a pull request that moves Cargo.toml and both lock
+# files to it. Merging that pull request tags v<version> on main, and the tag starts the release
+# workflow, whose signing still waits for its reviewer.
+#
+# The bump and the tag are made with a GitHub App's token, because a pull request or a tag made with the
+# workflow's own token starts no other workflow: the bump would get no CI and the tag no release.
+# The App needs Contents and Pull requests (read and write) on this repo only. Its client ID is the
+# variable BUMP_APP_CLIENT_ID and its private key the secret BUMP_APP_KEY, both in the Environment
+# `bump`, which only main may use.
+name: bump
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The new version, x.y.z"
+        required: true
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: bump
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.BUMP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BUMP_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Move the version
+        env:
+          VERSION: ${{ inputs.version }}
+        shell: python
+        run: |
+          import os, re, sys
+          new = os.environ["VERSION"]
+          # Only plain x.y.z, the form the release workflow accepts.
+          if not re.fullmatch(r"\d+\.\d+\.\d+", new):
+              sys.exit(f"{new!r} isn't <major>.<minor>.<patch>")
+          toml = open("Cargo.toml", encoding="utf-8").read()
+          old = re.search(r'^version = "(.+)"$', toml, re.M).group(1)
+          if tuple(map(int, new.split("."))) <= tuple(map(int, old.split("."))):
+              sys.exit(f"{new} isn't newer than {old}")
+          toml = re.sub(r'^version = ".+"$', f'version = "{new}"', toml, count=1, flags=re.M)
+          open("Cargo.toml", "w", encoding="utf-8", newline="").write(toml)
+          # The lock files' entry for this crate; cargo would rewrite the same line.
+          entry = re.compile(r'(\[\[package\]\]\nname = "update"\nversion = )"[^"]+"')
+          for lock in ("Cargo.lock", "fuzz/Cargo.lock"):
+              text = open(lock, encoding="utf-8").read()
+              text, n = entry.subn(rf'\g<1>"{new}"', text)
+              if n != 1:
+                  sys.exit(f"{lock}: found {n} entries for update, not 1")
+              open(lock, "w", encoding="utf-8", newline="").write(text)
+
+      - name: Open the pull request
+        env:
+          VERSION: ${{ inputs.version }}
+          BOT: ${{ steps.app.outputs.app-slug }}[bot]
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          branch="release-$VERSION"
+          # The noreply address with the bot's user id is what links the commit to the App.
+          id=$(gh api "users/$BOT" --jq .id)
+          git config user.name "$BOT"
+          git config user.email "$id+$BOT@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "Version $VERSION"
+          gh auth setup-git
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --title "Version $VERSION" \
+            --body "Moves update to $VERSION. Merging this tags v$VERSION on main, which starts the release."
+
+  # Without the Environment, so a push that makes no tag makes no deployment either.
+  decide:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Should this push be tagged
+        id: version
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          read_version() { sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1; }
+          version=$(read_version < Cargo.toml)
+          before=$(git show "$BEFORE:Cargo.toml" 2>/dev/null | read_version || true)
+          # Only plain release tags rank; a stray tag such as v1.0.0-rc1 or vnext would outrank them.
+          newest=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1 || true)
+          # Only the push that moves the version tags it, so a later push never tags its own commit
+          # with a version an earlier one set.
+          if [ "$version" = "$before" ]; then
+            echo "this push leaves the version at $version"
+          elif ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "$version isn't <major>.<minor>.<patch>, which the release workflow refuses"
+          elif git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "v$version is already tagged"
+          elif [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+            echo "$version is older than v$newest"
+          else
+            echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          fi
+
+  tag:
+    needs: decide
+    if: needs.decide.outputs.tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: bump
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.BUMP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BUMP_APP_KEY }}
+          permission-contents: write
+
+      - name: Tag main
+        env:
+          TAG: ${{ needs.decide.outputs.tag }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          object=$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$TAG" -f message="$TAG" \
+            -f object="$GITHUB_SHA" -f type=commit --jq .sha)
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$object" >/dev/null
+          echo "tagged $GITHUB_SHA as $TAG"
+

@@ -7,6 +7,8 @@
 # with a required reviewer, so a tag alone never reaches it. The build job has no secret and no
 # write access; only the publish job does, and it runs no code from the repo.
 name: release
+# The run, and the deployment it makes, are named by the tag, not by the tagged commit's message.
+run-name: Release ${{ github.ref_name }}
 
 on:
   push:
