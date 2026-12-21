@@ -170,20 +170,23 @@ jobs:
 
       # Notes from the squash commits since the last release: Claude Sonnet writes them when the
       # optional secret ANTHROPIC_API_KEY is set and the call works, and a plain list of each
-      # commit's title and sentence stands in otherwise, so the notes never hold the release.
+      # commit's title and sentence stands in otherwise. With no earlier release or no commit
+      # list, the step writes no notes.md and the release gets GitHub's generated notes, so the
+      # notes never hold the release.
       - name: Write the release notes
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
           $previous = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
-          if ($LASTEXITCODE -or -not $previous) { throw "can't find the last release" }
+          if ($LASTEXITCODE -or -not $previous) { Write-Host "::warning::no earlier release, so GitHub writes the notes"; exit 0 }
           $messages = gh api "repos/$env:GITHUB_REPOSITORY/compare/$previous...$env:TAG" --jq '[.commits[].commit.message]' | ConvertFrom-Json
-          if ($LASTEXITCODE) { throw "can't list the commits since $previous" }
-          # The version bump says nothing a user needs.
+          if ($LASTEXITCODE) { Write-Host "::warning::can't list the commits since $previous, so GitHub writes the notes"; exit 0 }
           # Each commit as its title and its first paragraph: a squash body can still hold a PR
-          # template, whose headings and checklist say nothing about the change.
+          # template, whose headings and checklist say nothing about the change. The version bump
+          # says nothing a user needs.
           $commits = @($messages | Where-Object { $_ -notmatch '^Version \d+\.\d+\.\d+' } | ForEach-Object {
             $parts = $_ -split "`r?`n", 2
             $first = if ($parts.Count -gt 1) { @($parts[1] -split "(`r?`n){2,}" | Where-Object { $_.Trim() -and $_.Trim() -notmatch '^#' })[0] } else { $null }
@@ -230,4 +233,6 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:TAG --verify-tag update.exe update.exe.minisig update.exe.sha256 update.exe.intoto.jsonl --repo $env:GITHUB_REPOSITORY --title $env:TAG --notes-file notes.md
+        run: |
+          $notes = if (Test-Path notes.md) { '--notes-file', 'notes.md' } else { '--generate-notes' }
+          gh release create $env:TAG --verify-tag update.exe update.exe.minisig update.exe.sha256 update.exe.intoto.jsonl --repo $env:GITHUB_REPOSITORY --title $env:TAG @notes
