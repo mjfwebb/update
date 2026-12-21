@@ -212,7 +212,11 @@ impl Menu<'_> {
         let filtering = self.typing || !self.filter.is_empty();
         let more = match (above, below) {
             (0, 0) if filtering => format!("{m} of {n} shown"),
-            (0, 0) => format!("+ adds programs found here · list: {}", self.paths.config.display()),
+            // As `~\...`: the profile folder holds the user's name, and the menu ends up in screenshots.
+            (0, 0) => format!(
+                "+ adds programs found here · list: {}",
+                crate::term::tilde(&self.paths.config.display().to_string(), &crate::sys::home().to_string_lossy())
+            ),
             (0, b) => format!("↓ {b} more"),
             (a, 0) => format!("↑ {a} more"),
             (a, b) => format!("↑ {a} more · ↓ {b} more"),
