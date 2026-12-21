@@ -1,9 +1,12 @@
-# Every push and pull request: format, lints (debug and release), tests, and the dependency
-# check, which also runs weekly so a new advisory shows without a push.
+# Pushes to main and pull requests: format, lints (debug and release), tests, and the
+# dependency check, which also runs weekly so a new advisory shows without a push. A pull
+# request that changes only docs skips both jobs; main requires them, and a skipped job counts
+# as passed. A branch runs only through its pull request, so a push isn't tested twice.
 name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
   schedule:
     - cron: "17 6 * * 1"
@@ -18,7 +21,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Whether a pull request changes anything but Markdown and docs/. Every other event, and a
+  # failure here, runs the checks.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+    steps:
+      - id: files
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')
+          if printf '%s\n' "$files" | grep -qvE '(\.md$|^docs/)'; then echo code=true; else echo code=false; fi >> "$GITHUB_OUTPUT"
+
   test:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -34,6 +58,8 @@ jobs:
       - run: cargo test --locked
 
   deny:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
