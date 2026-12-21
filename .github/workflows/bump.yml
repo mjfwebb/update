@@ -2,7 +2,7 @@
 # files to it. Merging that pull request tags v<version> on main, and the tag starts the release
 # workflow, whose signing still waits for its reviewer.
 #
-# Both jobs act through a GitHub App's token, because a pull request or a tag made with the
+# The bump and the tag are made with a GitHub App's token, because a pull request or a tag made with the
 # workflow's own token starts no other workflow: the bump would get no CI and the tag no release.
 # The App needs Contents and Pull requests (read and write) on this repo only. Its client ID is the
 # variable BUMP_APP_CLIENT_ID and its private key the secret BUMP_APP_KEY, both in the Environment
