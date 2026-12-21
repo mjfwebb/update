@@ -7,7 +7,7 @@ Download `update.exe` from the [latest release](https://github.com/mjfwebb/updat
 To check the download first, get `update.exe.minisig` too, and run this with the repo's `release.pub` (minisign 2 or later):
 
 ```
-minisign -Vm update.exe -p release.pub
+minisign -Vm update.exe -x update.exe.minisig -p release.pub
 ```
 
 To build it instead, with PowerShell 7 and a Rust toolchain:
