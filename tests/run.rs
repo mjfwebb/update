@@ -346,6 +346,34 @@ fn an_unknown_flag_or_a_clash_exits_2_with_the_help() {
     assert!(e.marks().is_empty(), "nothing ran");
     let (code, out) = e.cli(&["fake-old", "--version"]);
     assert!(code == 2 && out.contains("--versions <name>"), "{out}");
+    let (code, out) = e.cli(&["--completions", "fish"]);
+    assert!(code == 2 && out.contains("no completion for \"fish\"") && out.contains("update -l, --list"), "{out}");
+}
+
+#[test]
+fn version_completions_and_tab_answers_come_from_the_exe() {
+    let e = Env::new("small");
+    let (code, out) = e.cli(&["--version"]);
+    assert!(code == 0 && out.trim() == format!("update {}", env!("CARGO_PKG_VERSION")), "{out}");
+    let (code, out) = e.cli(&["--completions", "bash"]);
+    assert!(code == 0 && out.contains("complete -F"), "{out}");
+    // Tab: the word comes as "=word", the glue's way past Windows PowerShell dropping "".
+    let (code, out) = e.cli(&["__complete", "=fake-o"]);
+    assert_eq!((code, out.lines().collect::<Vec<_>>()), (0, vec!["fake-old", "fake-orphan"]), "{out}");
+    let (_, out) = e.cli(&["__complete", "=", "fake-old"]);
+    assert!(!out.lines().any(|l| l == "fake-old"), "a name typed isn't offered again: {out}");
+}
+
+#[test]
+fn all_exits_1_when_a_check_fails() {
+    let e = Env::new("all-check");
+    let config = std::fs::read_to_string(e.config()).unwrap();
+    let rows: Vec<&str> = config.split("[[provider]]").filter(|r| r.contains("self_update") || r.contains("name = \"fake-current\"")).collect();
+    let throws = "[[provider]]\nname = \"check-throws\"\nkind = \"fake\"\nfail_check = \"page layout changed\"\n";
+    std::fs::write(e.config(), format!("{}{throws}", rows.join("[[provider]]"))).unwrap();
+    let (code, out) = e.cli(&["-a"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("page layout changed"), "{out}");
 }
 
 #[test]

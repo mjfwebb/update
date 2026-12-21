@@ -165,6 +165,7 @@ pub struct Entry {
     #[serde(default)]
     pub orphan: bool,
     pub marker: Option<String>,
+    pub gate: Option<String>,
 }
 
 impl Entry {
@@ -299,7 +300,7 @@ fn kind_reads(kind: &str) -> Option<&'static [&'static str]> {
             &["repo", "asset", "page", "link_regex", "registry_name", "signer", "extra", "stop_processes", "keep_node_version", "notes_url", "any_major"]
         }
         "zip" => &["url", "dir", "exe", "signer", "unsigned_files", "task", "version_regex", "expires_days"],
-        "fake" => &["installed", "latest", "list", "sleep_ms", "fail_check", "fail_install", "panic_install", "orphan", "marker", "notes_url"],
+        "fake" => &["installed", "latest", "list", "sleep_ms", "fail_check", "fail_install", "panic_install", "orphan", "marker", "gate", "notes_url"],
         _ => return None,
     })
 }

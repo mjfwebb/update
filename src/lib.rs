@@ -69,8 +69,17 @@ pub fn main(args: Vec<String>) -> Result<i32> {
             return Ok(0);
         }
         Cmd::Completions(shell) => {
-            print!("{}", complete::script(shell)?);
-            return Ok(0);
+            // An unknown shell is a command-line mistake, as one with no shell is.
+            return Ok(match complete::script(shell) {
+                Ok(s) => {
+                    print!("{s}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("update: {}\n\n{HELP}", term::sanitize(&e.to_string()));
+                    2
+                }
+            });
         }
         _ => {}
     }
@@ -257,17 +266,7 @@ fn menu_session(mut ps: Vec<providers::P>, opts: &run::Opts) -> Result<i32> {
         let (picked, checks): (Vec<_>, Vec<_>) = choice.into_iter().unzip();
         let out = run::run_updates(&picked, Some(checks), &run::Opts { from_menu: true, ..opts.clone() }, &mut console_key);
         session.forget(&picked.iter().map(|p| p.meta().name.clone()).collect::<Vec<_>>());
-        for (name, r) in &out.results {
-            match r {
-                run::Ended::Failed(why) => {
-                    session.failed.insert(name.clone(), why.clone());
-                }
-                run::Ended::Updated | run::Ended::Uninstalled | run::Ended::UpToDate => {
-                    session.failed.remove(name);
-                }
-                _ => {}
-            }
-        }
+        session.record(&out.results);
         session.last_log = Some(out.log.clone());
         if out.cancelled {
             session.flash = Some("cancelled · l shows the run".into());

@@ -53,11 +53,7 @@ impl Menu<'_> {
         while let Ok((t, mut c)) = self.rx.try_recv() {
             if let Some(r) = self.rows.iter_mut().chain(&mut self.hidden).find(|r| r.ticket == Some(t)) {
                 if let Some(why) = self.failed.get(&r.name).filter(|_| c.error.is_none()) {
-                    let w = format!("the last run failed: {why}");
-                    c.warning = Some(match c.warning.take() {
-                        Some(old) => format!("{old}; {w}"),
-                        None => w,
-                    });
+                    c.warning = with_failure(c.warning.take(), why);
                 }
                 r.check = Some(c);
                 r.checked = Some(Instant::now());
@@ -108,10 +104,50 @@ impl Menu<'_> {
             .filter_map(|r| {
                 let mut c = r.check.clone()?;
                 c.data = serde_json::Value::Null;
+                // The failure is this session's, not the check's: a later start shows the check alone.
+                if let Some(why) = self.failed.get(&r.name) {
+                    c.warning = without_failure(c.warning.take(), why);
+                }
                 Some((r.name.clone(), serde_json::to_value(c).unwrap()))
             })
             .collect();
         self.saved.extend(mine.clone());
         let _ = crate::state::change_cache::<std::collections::BTreeMap<String, serde_json::Value>>(path, |all| all.extend(mine));
+    }
+}
+
+/// A check's warning with the row's failure from the last run after it.
+fn with_failure(warning: Option<String>, why: &str) -> Option<String> {
+    let w = format!("the last run failed: {why}");
+    Some(match warning {
+        Some(old) => format!("{old}; {w}"),
+        None => w,
+    })
+}
+
+/// The warning as the check gave it, without what `with_failure` added.
+fn without_failure(warning: Option<String>, why: &str) -> Option<String> {
+    let w = warning?;
+    let added = format!("the last run failed: {why}");
+    match w.strip_suffix(&added) {
+        Some("") => None,
+        Some(rest) => Some(rest.strip_suffix("; ").unwrap_or(rest).to_string()),
+        None => Some(w),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_goes_after_the_checks_warning_and_comes_off_again() {
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(with_failure(None, "boom"), some("the last run failed: boom"));
+        assert_eq!(with_failure(some("pinned"), "boom"), some("pinned; the last run failed: boom"));
+        for w in [None, some("pinned")] {
+            assert_eq!(without_failure(with_failure(w.clone(), "boom"), "boom"), w);
+        }
+        assert_eq!(without_failure(some("pinned"), "boom"), some("pinned"), "a check without it is kept");
     }
 }

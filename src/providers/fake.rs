@@ -37,7 +37,13 @@ impl Provider for Fake {
     fn check(&self) -> Result<Found> {
         // A test that panicked holding the lock must not fail every later check.
         *CHECKS.lock().unwrap_or_else(|e| e.into_inner()).entry(self.meta.name.clone()).or_default() += 1;
-        if let Some(ms) = self.e.sleep_ms {
+        if let Some(gate) = &self.e.gate {
+            // Until the test says, however slow the machine: up to 5 s.
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            while !std::path::Path::new(gate).exists() && std::time::Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        } else if let Some(ms) = self.e.sleep_ms {
             std::thread::sleep(Duration::from_millis(ms.min(500)));
         }
         if let Some(msg) = &self.e.fail_check {

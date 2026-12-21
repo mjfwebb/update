@@ -48,6 +48,23 @@ pub struct Session {
 }
 
 impl Session {
+    /// Keeps each row's failure from a run, until a later run of the row ends well. A row that
+    /// didn't run to an end (skipped, cancelled, not installed) keeps what it had.
+    pub fn record(&mut self, results: &[(String, crate::run::Ended)]) {
+        use crate::run::Ended;
+        for (name, r) in results {
+            match r {
+                Ended::Failed(why) => {
+                    self.failed.insert(name.clone(), why.clone());
+                }
+                Ended::Updated | Ended::Uninstalled | Ended::UpToDate => {
+                    self.failed.remove(name);
+                }
+                Ended::NotInstalled | Ended::CheckFailed | Ended::Cancelled | Ended::Skipped => {}
+            }
+        }
+    }
+
     /// Drops the checks of rows whose state just changed (they ran).
     pub fn forget(&mut self, names: &[String]) {
         for n in names {

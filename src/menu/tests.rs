@@ -57,7 +57,7 @@ name = "fake-counted"
 kind = "fake"
 installed = "1.0"
 latest = "1.1"
-sleep_ms = 500
+gate = "GATE"
 
 [[provider]]
 name = "fake-carried"
@@ -104,7 +104,8 @@ impl Drop for Dir {
 
 fn fakes(dir: &Dir, names: &[&str]) -> Vec<P> {
     let f = dir.0.join("providers.toml");
-    std::fs::write(&f, FAKES.replace("MARKER", &dir.0.join("marker.txt").to_string_lossy().replace('\\', "\\\\"))).unwrap();
+    let toml_path = |name: &str| dir.0.join(name).to_string_lossy().replace('\\', "\\\\");
+    std::fs::write(&f, FAKES.replace("MARKER", &toml_path("marker.txt")).replace("GATE", &toml_path("gate"))).unwrap();
     providers::load(&f).unwrap().into_iter().filter(|p| names.contains(&p.meta().name.as_str())).collect()
 }
 
@@ -241,13 +242,33 @@ fn enter_on_an_up_to_date_row_says_so_and_runs_nothing() {
 #[test]
 fn a_row_that_failed_in_the_last_run_keeps_the_failure_after_its_check() {
     let d = Dir::new("menu-failed-kept");
-    let ps = fakes(&d, &["fake-current", "fake-old"]);
+    let ps = fakes(&d, &["fake-current", "fake-old", "check-throws"]);
     let mut session = Session::default();
     session.failed.insert("fake-current".into(), "boom".into());
-    let r = drive_with(&ps, vec![key('q')], &paths(&d), 0, &mut session);
+    // A row whose check failed shows that error, not the run's.
+    session.failed.insert("check-throws".into(), "bang".into());
+    let cache = d.0.join("checks.json");
+    let keys = vec![code(KeyCode::Down), key('q')];
+    let r = drive_with(&ps, keys, &Paths { cache: Some(cache.clone()), ..paths(&d) }, 0, &mut session);
     let s = r.last();
     assert!(s.contains("the last run failed: boom"), "{s}");
     assert_eq!(s.matches("failed: boom").count(), 1, "only the row that failed: {s}");
+    assert!(!r.screens.iter().any(|s| s.contains("bang")), "{s}");
+    // The failure is the session's: the saved check is the check alone.
+    let saved = std::fs::read_to_string(&cache).unwrap();
+    assert!(saved.contains("fake-current") && !saved.contains("boom"), "{saved}");
+}
+
+#[test]
+fn a_run_keeps_each_rows_failure_until_the_row_ends_well() {
+    use crate::run::Ended;
+    let mut session = Session::default();
+    for n in ["a", "b", "c"] {
+        session.failed.insert(n.into(), "y".into());
+    }
+    session.record(&[("a".into(), Ended::Updated), ("b".into(), Ended::Skipped), ("c".into(), Ended::Failed("w".into())), ("d".into(), Ended::UpToDate)]);
+    let want: BTreeMap<String, String> = [("b", "y"), ("c", "w")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+    assert_eq!(session.failed, want);
 }
 
 #[test]
@@ -622,9 +643,13 @@ fn cand(name: &str) -> crate::discover::Candidate {
 fn drive_pick(cands: &[crate::discover::Candidate], keys: &[KeyCode]) -> (Option<Vec<usize>>, String) {
     let keys = RefCell::new(keys.iter().map(|&c| KeyEvent::new(c, KeyModifiers::NONE)).collect::<VecDeque<_>>());
     let last = Rc::new(RefCell::new(String::new()));
-    let l1 = last.clone();
+    let (l1, l2) = (last.clone(), last.clone());
+    let start = std::time::Instant::now();
     let io = Io {
-        next_key: Box::new(move |_| keys.borrow_mut().pop_front()),
+        next_key: Box::new(move |_| {
+            fail_if_stuck(start, std::slice::from_ref(&*l2.borrow()));
+            keys.borrow_mut().pop_front()
+        }),
         write: Box::new(move |t| {
             if t.contains("\x1b[H") {
                 *l1.borrow_mut() = crate::term::strip_ansi(t);
@@ -665,11 +690,17 @@ fn drive_in(ps: &[P], keys: Vec<KeyEvent>, paths: &Paths, gap: std::time::Durati
     let (s1, s2) = (screens.clone(), screens.clone());
     let keys = RefCell::new(VecDeque::from(keys));
     let start = std::time::Instant::now();
+    // A gated fake check (fake-counted) ends once the last key is sent, however slow the machine.
+    let gate = paths.config.with_file_name("gate");
     let io = Io {
         next_key: Box::new(move |wait| {
             fail_if_stuck(start, &s1.borrow());
             std::thread::sleep(gap.min(wait));
-            keys.borrow_mut().pop_front()
+            let k = keys.borrow_mut().pop_front();
+            if keys.borrow().is_empty() {
+                let _ = std::fs::write(&gate, "");
+            }
+            k
         }),
         write: Box::new(move |t| {
             if t.contains("\x1b[H") {
@@ -738,9 +769,9 @@ fn a_check_still_running_when_the_menu_leaves_is_the_one_it_comes_back_to() {
 fn a_row_disabled_and_enabled_while_checking_keeps_its_one_check() {
     let d = Dir::new("menu-recheck");
     let ps = fakes(&d, &["fake-counted", "fake-current"]);
-    // The keys must all come within the 500 ms check: one that came after it would rightly
-    // check again.
-    let ms = std::time::Duration::from_millis(5);
+    // fake-counted's check ends only once every key is sent (its gate), so a slow machine can't
+    // let a key arrive after it, which would rightly check again. 50 ms between keys shows that.
+    let ms = std::time::Duration::from_millis(50);
     // A repeated r while the check runs must not start a second one.
     let mut keys = vec![key('d'), key('e'), code(KeyCode::Enter)];
     keys.extend(std::iter::repeat_n(key('r'), 5));
