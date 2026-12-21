@@ -129,7 +129,7 @@ impl Provider for SelfUpdate {
         }
         // An older release is signed too, so a check file that names one must not go back to it.
         if !check::strictly_newer(&want, VERSION) {
-            bail!("{want} is older than this update ({VERSION}), or not newer");
+            bail!("{want} isn't newer than this update ({VERSION}), and update installs only a newer release of itself");
         }
         let dir = sys::TempDir::new("self")?;
         let (got, got_sig) = (dir.join("update.exe"), dir.join("update.exe.minisig"));
@@ -264,11 +264,11 @@ mod tests {
         };
         // Port 9 is never answered: a download would fail with another message.
         let e = SelfUpdate::new().install(&check("0.0.1", "https://127.0.0.1:9/u.exe")).unwrap_err();
-        assert!(e.to_string().contains("is older than this update"), "{e:#}");
+        assert!(e.to_string().contains("isn't newer than this update"), "{e:#}");
         // The running version's own release candidate, and the running version itself.
         for same in [format!("{VERSION}-rc.1"), VERSION.to_string(), format!("{VERSION}+build")] {
             let e = SelfUpdate::new().install(&check(&same, "https://127.0.0.1:9/u.exe")).unwrap_err();
-            assert!(e.to_string().contains("is older than this update"), "{same}: {e:#}");
+            assert!(e.to_string().contains("isn't newer than this update"), "{same}: {e:#}");
         }
         let e = SelfUpdate::new().install(&check("999.0.0", "http://127.0.0.1:9/u.exe")).unwrap_err();
         assert!(e.to_string().contains("isn't an https link"), "{e:#}");
