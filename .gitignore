@@ -2,6 +2,8 @@
 # Working notes, kept local
 /docs/workflow-exceptions.md
 /docs/releasing.md
+# Codebase and security reviews: they name holes before the fix, so they stay off a public repo
+/docs/reviews/
 # Your own list lives in %APPDATA%\update\providers.toml; never commit one here
 /providers.toml
 # A minisign secret key never belongs in the repo
