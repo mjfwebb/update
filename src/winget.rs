@@ -311,12 +311,12 @@ pub(crate) fn error_from(code: i32, out: &[String], started: Option<Instant>, re
     if lines.is_empty() {
         return ToolError { exe: "winget".into(), code, output: out.to_vec() }.into();
     }
-    static FAILED: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"(Installer|Uninstall) failed with exit code: (-?\d+)").unwrap());
-    static LOG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"Installer log is available at: (\S.*?\.log)").unwrap());
+    // Built per call, not kept: this runs only when an install fails, and kept patterns would
+    // hold their memory for the whole run.
     let text = lines.join(" ");
-    let failed = FAILED.captures(&text).map(|c| (c[1].to_string(), c[2].to_string()));
-    let log = LOG.captures(&text).map(|c| c[1].to_string());
+    let failed =
+        regex::Regex::new(r"(Installer|Uninstall) failed with exit code: (-?\d+)").unwrap().captures(&text).map(|c| (c[1].to_string(), c[2].to_string()));
+    let log = regex::Regex::new(r"Installer log is available at: (\S.*?\.log)").unwrap().captures(&text).map(|c| c[1].to_string());
     let detail: Vec<String> = log.iter().map(|l| format!("installer log: {l}")).collect();
     let msg = match &failed {
         Some((what, ic)) => {
@@ -386,9 +386,9 @@ pub(crate) fn decode(b: &[u8]) -> Vec<String> {
 /// by PID are counted per program ("12 helper.exe"), and the "cancel to abandon" line is dropped.
 pub fn installer_hint(log: &[String]) -> Option<String> {
     let i = log.iter().rposition(|l| l.contains("suppressed message box"))?;
-    static DATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\d{4}-\d\d-\d\d ").unwrap());
-    static PID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(\S+) \(PID \d+\)$").unwrap());
-    let (date, pid) = (&*DATE, &*PID);
+    // Built per call, not kept, like winget_error's: only a failed install gets here.
+    let date = regex::Regex::new(r"^\d{4}-\d\d-\d\d ").unwrap();
+    let pid = regex::Regex::new(r"^(\S+) \(PID \d+\)$").unwrap();
     let mut parts: Vec<String> = Vec::new();
     let mut procs: Vec<(String, usize)> = Vec::new();
     let flush = |procs: &mut Vec<(String, usize)>, parts: &mut Vec<String>| {
