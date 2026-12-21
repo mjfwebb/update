@@ -1,5 +1,9 @@
 # Contributing
 
+Report a bug or ask for a feature as a [GitHub issue](https://github.com/mjfwebb/update/issues); a security problem goes through [SECURITY.md](SECURITY.md) instead. Changes come as pull requests, and `main` takes them only when CI passes.
+
+New behaviour and every bug fix come with a test: a fix's test fails without the fix.
+
 ## Build and test
 
 ```

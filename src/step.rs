@@ -195,9 +195,10 @@ pub fn format_progress(name: &str, p: &Progress, width: usize, elapsed: Duration
     if let (Some(done), Some(total)) = (p.done, p.total)
         && total > 0
     {
+        // A count past its total (a program's own numbers) shows a full bar, not an overflow.
         let n = 20u64;
-        let fill = (n * done / total).min(n) as usize;
-        let pct = 100 * done / total;
+        let fill = (n * done.min(total) / total) as usize;
+        let pct = (100 * u128::from(done.min(total)) / u128::from(total)) as u64;
         let unit = p.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default();
         tail += &format!("{GREEN}{}{DIM}{}{RESET} {pct}% {done}/{total}{unit}  ", "█".repeat(fill), "░".repeat(n as usize - fill));
     }
@@ -267,6 +268,13 @@ mod tests {
         let lines = format_progress("cargo install acme-cli", &p, 100, Duration::from_secs(75));
         assert_eq!(lines.len(), 2);
         assert!(term::strip_ansi(&lines[0]).contains("97% 46/47  1m15s"), "{}", lines[0]);
+    }
+
+    #[test]
+    fn a_count_past_its_total_shows_a_full_bar() {
+        let p = Progress { done: Some(u64::MAX), total: Some(1), ..Progress::new() };
+        let lines = format_progress("x", &p, 100, Duration::ZERO);
+        assert!(term::strip_ansi(&lines[0]).contains(&format!("100% {}/1", u64::MAX)), "{}", lines[0]);
     }
 
     #[test]

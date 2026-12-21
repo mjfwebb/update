@@ -418,6 +418,8 @@ pub fn fit(line: &str, room: usize, hang: Option<usize>) -> Vec<String> {
 
 /// Word wrap to `room` characters; a word longer than that is split.
 pub fn wrap(text: &str, room: usize) -> Vec<String> {
+    // No room would split a word into nothing forever.
+    let room = room.max(1);
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {

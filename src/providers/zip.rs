@@ -94,7 +94,8 @@ pub fn needs_update(installed: Option<Option<SystemTime>>, saved: Option<&str>, 
     let Some(built) = installed else { return true };
     match saved.map(str::trim) {
         Some(saved) if !saved.is_empty() && !etag.is_empty() => saved != etag,
-        _ => built.is_none_or(|b| modified > b + Duration::from_secs(86400)),
+        // A build date too near the end of time for a day more is never older than the zip.
+        _ => built.is_none_or(|b| b.checked_add(Duration::from_secs(86400)).is_some_and(|day_after| modified > day_after)),
     }
 }
 
@@ -261,9 +262,10 @@ impl Provider for Zip {
         let update = needs_update(installed.as_ref().map(|(_, b)| *b), saved.as_deref(), &etag, modified);
         let mut warning = None;
         if let (Some((_, Some(built))), Some(days)) = (&installed, self.expires_days) {
-            match (*built + Duration::from_secs(days * 86400)).duration_since(SystemTime::now()) {
-                Err(_) => warning = Some("expired".to_string()),
-                Ok(left) if left.as_secs() / 86400 <= days / 2 => warning = Some(format!("expires in {} days", left.as_secs() / 86400)),
+            // An end past what a date holds is no end to warn of.
+            match built.checked_add(Duration::from_secs(days.saturating_mul(86400))).map(|end| end.duration_since(SystemTime::now())) {
+                Some(Err(_)) => warning = Some("expired".to_string()),
+                Some(Ok(left)) if left.as_secs() / 86400 <= days / 2 => warning = Some(format!("expires in {} days", left.as_secs() / 86400)),
                 _ => {}
             }
         }
@@ -614,6 +616,9 @@ mod tests {
         assert!(needs_update(Some(Some(built)), Some(""), "", built + 2 * day));
         assert!(!needs_update(Some(Some(built)), Some(""), "", built));
         assert!(needs_update(Some(Some(built)), None, "a", built + 2 * day));
+        // A build date a day from the end of what a date holds: not older, and no crash.
+        let last = (1..64).rev().map(|b| Duration::from_secs(1 << b)).fold(SystemTime::UNIX_EPOCH, |t, d| t.checked_add(d).unwrap_or(t));
+        assert!(!needs_update(Some(Some(last)), None, "", last));
     }
 
     #[test]

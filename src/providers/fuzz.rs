@@ -1,6 +1,7 @@
-//! One entry for the fuzz targets in `fuzz/`: every parser of what another program, a web page
-//! or GitHub printed, on the same bytes. That text comes from outside update, so none may panic.
-//! The parsers that read files (scoop's manifests) and the Windows event log are left out.
+//! One entry for the fuzz targets in `fuzz/`: the parsers of what another program, a web page
+//! or GitHub printed, on the same bytes, and the progress bars drawn from their numbers. That
+//! text comes from outside update, so none may panic. Left out: scoop's manifests and the
+//! installer log, which are read from files, and the Windows event log.
 
 use regex::Regex;
 use std::sync::LazyLock;
@@ -37,13 +38,19 @@ pub fn tool_output(data: &[u8]) {
     crate::winget::field(&lines, "Version");
     crate::winget::pick_notes_url(a, Some(b), Some(PAGE));
     crate::winget::url_names_version(b, a);
-    crate::winget::winget_error(1, &lines, None);
+    crate::winget::error_from(1, &lines, None, |_| None);
     crate::tasks::parse(0, &lines);
     crate::tasks::parse(1, &lines);
-    let mut p = crate::step::Progress { start: std::time::Instant::now(), done: None, total: None, unit: None, text: String::new(), lines: 0 };
+    let mut p = crate::step::Progress::new();
+    let mut poll = crate::delivery::Poll::default();
     for l in &lines {
         crate::step::update_progress(&mut p, l);
+        if let Some(Some((done, total))) = poll.line(l) {
+            let bar = crate::step::Progress { done: Some(done), total: Some(total), ..crate::step::Progress::new() };
+            crate::step::format_progress("x", &bar, 40, std::time::Duration::ZERO);
+        }
     }
+    crate::step::format_progress("x", &p, 40, std::time::Duration::ZERO);
 
     if let Some(v) = super::first_json(&lines) {
         let _ = super::python::parse_pipx(&v);
@@ -60,7 +67,7 @@ pub fn tool_output(data: &[u8]) {
 mod tests {
     #[test]
     fn odd_output_reaches_every_parser_without_a_panic() {
-        let cases: [&[u8]; 7] = [
+        let cases: [&[u8]; 8] = [
             b"",
             b"git|1|2|false\n|||\n{\"venvs\":{\"x\":{}}}",
             b"[\"1.0\",2,null]",
@@ -68,6 +75,7 @@ mod tests {
             b"stable-x - update available : 1 -> \nName Id Version\n----\n\xff\xfe",
             b"1.0.0-\n1.0.0-rc.1+\xe4\xb8\xad",
             b"v1.2 build 20261215093000\n<a href=\"//x/1.2.zip\">&amp;</a>\nBuilding [=> ] 3/2",
+            b"Building [] 18446744073709551615/1\n.\na 1 18446744073709551615\nb 1 18446744073709551615\n.",
         ];
         for c in cases {
             super::tool_output(c);

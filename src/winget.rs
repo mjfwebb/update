@@ -302,6 +302,11 @@ pub fn remove_downloads(id: &str, root: &Path) {
 /// path shows dimmed under the reason. An MSI that fails (1603 and its kin) says why only in the
 /// Application event log, so the reason comes from there, for runs since `started`.
 pub fn winget_error(code: i32, out: &[String], started: Option<Instant>) -> anyhow::Error {
+    error_from(code, out, started, |l| read_tail(Path::new(l), LOG_TAIL).ok())
+}
+
+/// winget_error with the log read by `read_log`, so the fuzz entry reads no file.
+pub(crate) fn error_from(code: i32, out: &[String], started: Option<Instant>, read_log: impl Fn(&str) -> Option<Vec<u8>>) -> anyhow::Error {
     let lines: Vec<String> = out.iter().map(|l| l.rsplit('\r').next().unwrap_or("").trim().to_string()).filter(|l| !l.is_empty()).collect();
     if lines.is_empty() {
         return ToolError { exe: "winget".into(), code, output: out.to_vec() }.into();
@@ -315,7 +320,7 @@ pub fn winget_error(code: i32, out: &[String], started: Option<Instant>) -> anyh
     let detail: Vec<String> = log.iter().map(|l| format!("installer log: {l}")).collect();
     let msg = match &failed {
         Some((what, ic)) => {
-            let mut hint = log.as_ref().and_then(|l| read_tail(Path::new(l), LOG_TAIL).ok()).and_then(|b| installer_hint(&decode(&b)));
+            let mut hint = log.as_deref().and_then(&read_log).and_then(|b| installer_hint(&decode(&b)));
             if hint.is_none() && ic.starts_with("16") {
                 hint = started.and_then(|s| msi_error(s.elapsed()));
             }
