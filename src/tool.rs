@@ -167,8 +167,8 @@ fn capture_in_job(mut c: Command, limit: Option<Duration>) -> Result<(i32, Vec<S
     Ok((status.code().unwrap_or(-1), lines))
 }
 /// Runs a program and returns its exit code and output lines (stdout, then stderr). Inside a
-/// step with no time limit set, each line shows under the step's name as it arrives, and the clock keeps moving while
-/// the program prints nothing.
+/// step with no time limit set, each line shows under the step's name as it arrives, and the
+/// clock keeps moving while the program prints nothing.
 pub fn run_code(exe: &str, args: &[&str]) -> Result<(i32, Vec<String>)> {
     let mut c = command(exe)?;
     c.args(args);
@@ -451,7 +451,8 @@ mod tests {
         let mut ping = Command::new("ping.exe");
         // ping waits a second between its 5 tries.
         ping.args(["-n", "5", "127.0.0.1"]);
-        // capture, not run: another test's step can be active, and a step shows output live.
+        // capture takes the Command as it is, with no PATH lookup; under with_limit, run would
+        // capture too.
         let e = with_limit(Duration::from_millis(300), || capture(ping)).unwrap_err();
         assert!(format!("{e:#}").contains("ping took longer than 0 s"), "{e:#}");
         assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());

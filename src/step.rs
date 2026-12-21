@@ -70,7 +70,7 @@ fn current() -> &'static Mutex<Option<Current>> {
     C.get_or_init(|| Mutex::new(None))
 }
 
-/// Whether a step is running (so tools show their output live).
+/// Whether a step is running (so a tool run with no time limit shows its output live).
 pub fn active() -> bool {
     current().lock().unwrap().is_some()
 }

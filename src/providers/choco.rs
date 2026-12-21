@@ -3,7 +3,7 @@
 use super::{Behind, Entry, Meta, Provider, behind_set, outdated_where, plain_name};
 use crate::check::{Check, Found};
 use crate::{step, sys, tool};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 
 pub struct Choco {
     meta: Meta,
@@ -31,6 +31,23 @@ fn parse_outdated(lines: &[String]) -> Vec<Behind> {
             })
         })
         .collect()
+}
+
+/// The choco.exe to run as administrator: the one in the machine's Chocolatey folder, from the
+/// machine-wide ChocolateyInstall that only an administrator can set. Never the first choco on
+/// PATH: a choco.cmd in a folder the user can write must not get the admin prompt.
+fn admin_choco() -> Result<std::path::PathBuf> {
+    choco_in(sys::reg_value(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\ChocolateyInstall"))
+}
+
+/// choco.exe in the machine's Chocolatey folder `machine_root`, or in Chocolatey's default one.
+fn choco_in(machine_root: Option<String>) -> Result<std::path::PathBuf> {
+    let root = machine_root.map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\ProgramData\chocolatey".into());
+    let exe = root.join("choco.exe");
+    if !exe.is_absolute() || !exe.is_file() {
+        bail!("no choco.exe in {}, so it isn't run as administrator", root.display());
+    }
+    Ok(exe)
 }
 
 /// Chocolatey's exit codes for a finished upgrade: 1641 and 3010 ask for a restart, and 2 (with
@@ -71,8 +88,7 @@ impl Provider for Choco {
                 let a: Vec<&str> = args.iter().map(String::as_str).collect();
                 tool::run_code("choco", &a)?.0
             } else {
-                let choco = tool::which("choco").ok_or_else(|| anyhow!("choco isn't installed (not found on PATH)"))?;
-                sys::run_elevated(&choco, &args.join(" "))?
+                sys::run_elevated(&admin_choco()?, &args.join(" "))?
             };
             if !UPGRADE_OK.contains(&code) {
                 bail!("choco upgrade ended with code {code}");
@@ -98,5 +114,19 @@ mod tests {
         // The documented `choco outdated -r` shape; choco isn't installed on the PC that wrote this.
         let l = lines("git|2.44.0|2.47.1|false\n7zip|23.1.0|24.9.0|true\nnodejs|22.1.0|22.1.0|false\n-x|1|2|false\nChocolatey v2.4.1\nbad line\n");
         assert_eq!(parse_outdated(&l), [Behind { name: "git".into(), have: "2.44.0".into(), latest: "2.47.1".into(), install: "git".into() }]);
+    }
+
+    #[test]
+    fn only_the_machines_choco_exe_is_run_as_administrator() {
+        let dir = std::env::temp_dir().join(format!("update-choco-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        // No choco.exe there (a choco.cmd doesn't count), a relative root: refused.
+        std::fs::write(dir.join("choco.cmd"), "").unwrap();
+        assert!(choco_in(Some(root.clone())).is_err());
+        assert!(choco_in(Some("chocolatey".into())).is_err());
+        std::fs::write(dir.join("choco.exe"), "").unwrap();
+        assert_eq!(choco_in(Some(root)).unwrap(), dir.join("choco.exe"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
