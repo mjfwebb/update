@@ -79,11 +79,22 @@ impl Zip {
     }
 }
 
-/// The `version` and `built` (Unix seconds) groups of `re` in `text`.
+/// The `version` and `built` (Unix seconds) groups of `re` in `text`. A `built` past what a
+/// SystemTime holds (a 14-digit build stamp, not seconds) is left unknown.
 pub fn parse_version(re: &regex::Regex, text: &str) -> Option<(String, Option<SystemTime>)> {
     let c = re.captures(text)?;
-    let built = c.name("built").and_then(|b| b.as_str().parse().ok()).map(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s));
+    let built = c.name("built").and_then(|b| b.as_str().parse().ok()).and_then(|s| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(s)));
     Some((c.name("version")?.as_str().to_string(), built))
+}
+
+/// The warning for a build that stops working `days` after `built`: expired, or how many days
+/// are left once half of them have gone. An end past what a date holds is no end to warn of.
+fn expiry_warning(built: SystemTime, days: u64, now: SystemTime) -> Option<String> {
+    match built.checked_add(Duration::from_secs(days.saturating_mul(86400)))?.duration_since(now) {
+        Err(_) => Some("expired".to_string()),
+        Ok(left) if left.as_secs() / 86400 <= days / 2 => Some(format!("expires in {} days", left.as_secs() / 86400)),
+        _ => None,
+    }
 }
 
 /// Whether the zip is newer than what is installed. `installed` is None when nothing is, else
@@ -93,7 +104,8 @@ pub fn needs_update(installed: Option<Option<SystemTime>>, saved: Option<&str>, 
     let Some(built) = installed else { return true };
     match saved.map(str::trim) {
         Some(saved) if !saved.is_empty() && !etag.is_empty() => saved != etag,
-        _ => built.is_none_or(|b| modified > b + Duration::from_secs(86400)),
+        // A build date too near the end of time for a day more is never older than the zip.
+        _ => built.is_none_or(|b| b.checked_add(Duration::from_secs(86400)).is_some_and(|day_after| modified > day_after)),
     }
 }
 
@@ -260,11 +272,7 @@ impl Provider for Zip {
         let update = needs_update(installed.as_ref().map(|(_, b)| *b), saved.as_deref(), &etag, modified);
         let mut warning = None;
         if let (Some((_, Some(built))), Some(days)) = (&installed, self.expires_days) {
-            match (*built + Duration::from_secs(days * 86400)).duration_since(SystemTime::now()) {
-                Err(_) => warning = Some("expired".to_string()),
-                Ok(left) if left.as_secs() / 86400 <= days / 2 => warning = Some(format!("expires in {} days", left.as_secs() / 86400)),
-                _ => {}
-            }
+            warning = expiry_warning(*built, days, SystemTime::now());
         }
         Ok(Found {
             installed: installed.map(|(v, b)| match b {
@@ -433,6 +441,20 @@ mod tests {
         assert_eq!(day(SystemTime::UNIX_EPOCH), "1970-01-01");
         let plain = regex::Regex::new(r"v(?<version>\S+)").unwrap();
         assert_eq!(parse_version(&plain, "tool v2.1").unwrap(), ("2.1".to_string(), None));
+        // A date stamp where seconds were expected: no crash, the version without a date.
+        let (v, b) = parse_version(&re, "app 1.3.10 build 20261215093000").unwrap();
+        assert_eq!((v.as_str(), b), ("1.3.10", None));
+    }
+
+    #[test]
+    fn a_build_warns_once_half_its_days_are_gone() {
+        let day = Duration::from_secs(86400);
+        let built = SystemTime::UNIX_EPOCH + 1000 * day;
+        assert_eq!(expiry_warning(built, 30, built + 10 * day), None);
+        assert_eq!(expiry_warning(built, 30, built + 20 * day).as_deref(), Some("expires in 10 days"));
+        assert_eq!(expiry_warning(built, 30, built + 31 * day).as_deref(), Some("expired"));
+        // Days past what a date holds: no end, no crash.
+        assert_eq!(expiry_warning(built, u64::MAX, built), None);
     }
 
     /// A test's own folder, removed when it ends.
@@ -610,6 +632,9 @@ mod tests {
         assert!(needs_update(Some(Some(built)), Some(""), "", built + 2 * day));
         assert!(!needs_update(Some(Some(built)), Some(""), "", built));
         assert!(needs_update(Some(Some(built)), None, "a", built + 2 * day));
+        // A build date a day from the end of what a date holds: not older, and no crash.
+        let last = (1..64).rev().map(|b| Duration::from_secs(1 << b)).fold(SystemTime::UNIX_EPOCH, |t, d| t.checked_add(d).unwrap_or(t));
+        assert!(!needs_update(Some(Some(last)), None, "", last));
     }
 
     #[test]

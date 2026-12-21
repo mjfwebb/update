@@ -92,7 +92,7 @@ impl Poll {
             return None;
         }
         self.first = true;
-        let (done, total) = self.jobs.drain(..).fold((0u64, 0u64), |(d, t), (jd, jt)| (d + jd, t + jt));
+        let (done, total) = self.jobs.drain(..).fold((0u64, 0u64), |(d, t), (jd, jt)| (d.saturating_add(jd), t.saturating_add(jt)));
         if total > 0 {
             self.showing = true;
             let mb = |b: u64| b / 1_000_000;
@@ -120,5 +120,15 @@ mod tests {
         assert_eq!(feed(&["new 52159584 137094240", "."]), Some(Some((52, 137))));
         assert_eq!(feed(&["."]), Some(None), "the download ended");
         assert_eq!(feed(&["."]), None);
+    }
+
+    #[test]
+    fn sizes_too_big_to_add_stop_at_the_largest() {
+        let mut p = Poll::default();
+        let max = u64::MAX.to_string();
+        assert_eq!(p.line("."), None);
+        p.line(&format!("a 1 {max}"));
+        p.line(&format!("b 1 {max}"));
+        assert_eq!(p.line("."), Some(Some((0, u64::MAX / 1_000_000))));
     }
 }

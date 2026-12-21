@@ -1,5 +1,9 @@
 # Contributing
 
+Report a bug or ask for a feature as a [GitHub issue](https://github.com/mjfwebb/update/issues); a security problem goes through [SECURITY.md](SECURITY.md) instead. Changes come as pull requests, and CI must pass before one merges.
+
+New behaviour and every bug fix come with a test: a fix's test fails without the fix.
+
 ## Build and test
 
 ```
@@ -10,6 +14,8 @@ pwsh -File install.ps1
 `install.ps1` builds `update.exe` into `~\bin`; Rust changes need it again. CI runs `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` (debug and release), `cargo test --locked` and `cargo deny check`.
 
 Unit tests drive the menu with scripted keys and fake providers (a kind that exists only in debug builds); parsers are checked against real tool output. `tests/run.rs` runs the built program end to end. No test changes a real program. `cargo test -- --ignored` also downloads nvm-windows' setup and checks its signature, stops and starts scheduled tasks of its own (under `\update-test\`, removed after), and adds and removes an entry in your start-at-sign-in list.
+
+`fuzz/` feeds random bytes to the parsers of other programs' output and the progress bars drawn from it (`src/providers/fuzz.rs`), which must never panic. It needs nightly, [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), and, on Windows, the folder that holds Visual Studio's `clang_rt.asan_dynamic-x86_64.dll` on PATH: `cargo +nightly fuzz run tool_output -- -max_total_time=300`.
 
 The README's `docs/demo.avif` (and `docs/demo.gif`, for a browser without AVIF) is recorded by `pwsh -File docs/demo/record.ps1`, from the made-up list in `docs/demo/providers.toml`. It builds a debug `update.exe`, needs ffmpeg and Windows Terminal, and opens a window of its own for about 30 s: don't type until it closes.
 
@@ -22,14 +28,14 @@ The README's `docs/demo.avif` (and `docs/demo.gif`, for a browser without AVIF) 
 - `src/tool.rs`: programs, PATH, HTTP; `src/sys.rs`: registry, processes, signatures, UAC; `src/tasks.rs`: scheduled tasks stopped around an install
 - `src/discover.rs`: `--discover`; `src/menu/pick.rs`: its picker
 - `src/winget.rs`, `src/delivery.rs` (download progress), `src/tab.rs` (finding the menu's tab), `src/versions.rs` (saved version lists), `src/state.rs` (the files kept between runs), `src/startup.rs` (start-at-sign-in choices kept across updates)
-- `src/providers/`: the kinds; `self_update.rs` is the built-in `update` row, and `keep_line.rs` carries a config line into a new major version's config
+- `src/providers/`: the kinds; `self_update.rs` is the built-in `update` row, `keep_line.rs` carries a config line into a new major version's config, and `fuzz.rs` is the fuzz targets' entry
 - `src/guards.rs`: tests that read the source for the rules in [`docs/audits.md`](docs/audits.md)
 
 [How it works](docs/how-it-works.md) describes runs, checks and the files kept.
 
 ## Adding a kind
 
-A new kind is a type in `src/providers` implementing `Provider` (`check`, `install`, and optionally `notes_url`, `versions`, `uninstall`), added to `build` in `src/providers/mod.rs`. List the settings it reads in `kind_reads`, and in the header of `providers.example.toml`; a test checks the two agree.
+A new kind is a type in `src/providers` implementing `Provider` (`check`, `install`, and optionally `notes_url`, `versions`, `uninstall`), added to `build` in `src/providers/mod.rs`. List the settings it reads in `kind_reads`, and in the header of `providers.example.toml`; a test checks the two agree. A parser of a tool's output also goes in `src/providers/fuzz.rs`.
 
 Installs work in `step::step("name", || ...)` blocks; `tool::run`, `tool::download` and `sys::run_elevated` report progress inside them.
 

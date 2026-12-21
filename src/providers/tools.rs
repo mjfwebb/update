@@ -25,7 +25,8 @@ impl Cargo {
 /// The crates.io tools in `cargo install --list`: "hyperfine v2.0.0:" is one; "tare v0.3.0
 /// (E:\...):" is a path install, so it is skipped.
 pub fn parse_cargo_list(lines: &[String]) -> Vec<(String, String)> {
-    let re = regex::Regex::new(r"^(\S+) v(\S+):$").unwrap();
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(\S+) v(\S+):$").unwrap());
+    let re = &*RE;
     lines.iter().filter_map(|l| re.captures(l.trim_end()).map(|c| (c[1].to_string(), c[2].to_string()))).collect()
 }
 

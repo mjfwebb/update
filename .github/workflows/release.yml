@@ -154,11 +154,19 @@ jobs:
           (Get-FileHash update.exe -Algorithm SHA256).Hash.ToLower() + '  update.exe' | Set-Content update.exe.sha256 -NoNewline
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest
         with:
           subject-path: update.exe
+
+      # The attestation as a release file too, for a check that reads the release and not GitHub.
+      - name: Copy the attestation beside the exe
+        shell: pwsh
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: Copy-Item $env:BUNDLE update.exe.intoto.jsonl
 
       - name: Publish the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:TAG --verify-tag update.exe update.exe.minisig update.exe.sha256 --repo $env:GITHUB_REPOSITORY --title $env:TAG --generate-notes
+        run: gh release create $env:TAG --verify-tag update.exe update.exe.minisig update.exe.sha256 update.exe.intoto.jsonl --repo $env:GITHUB_REPOSITORY --title $env:TAG --generate-notes

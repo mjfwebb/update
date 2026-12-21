@@ -299,8 +299,8 @@ pub fn registry_path() -> Vec<String> {
 }
 
 pub fn expand_env(s: &str) -> String {
-    let re = regex::Regex::new(r"%([^%]+)%").unwrap();
-    re.replace_all(s, |c: &regex::Captures| std::env::var(&c[1]).unwrap_or_else(|_| c[0].to_string())).into_owned()
+    static VAR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"%([^%]+)%").unwrap());
+    VAR.replace_all(s, |c: &regex::Captures| std::env::var(&c[1]).unwrap_or_else(|_| c[0].to_string())).into_owned()
 }
 
 // --- processes ----------------------------------------------------------------------------------

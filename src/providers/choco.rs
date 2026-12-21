@@ -17,7 +17,7 @@ impl Choco {
 
 /// The packages `choco outdated -r` says are behind, from its "name|installed|available|pinned"
 /// lines. A pinned one is left out: `choco upgrade` skips it too.
-fn parse_outdated(lines: &[String]) -> Vec<Behind> {
+pub(super) fn parse_outdated(lines: &[String]) -> Vec<Behind> {
     lines
         .iter()
         .filter_map(|l| {

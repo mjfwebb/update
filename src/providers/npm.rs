@@ -27,7 +27,7 @@ impl Npm {
     }
 }
 
-fn json(lines: &[String]) -> Result<serde_json::Value> {
+pub(super) fn json(lines: &[String]) -> Result<serde_json::Value> {
     serde_json::from_str(&lines.join("\n")).context("npm printed no JSON")
 }
 

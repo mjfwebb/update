@@ -83,7 +83,7 @@ impl Installer {
 }
 
 /// A GitHub release's version and the url of its asset that `asset` matches.
-fn release_asset(rel: &serde_json::Value, repo: &str, asset: &regex::Regex) -> Result<(String, String)> {
+pub(super) fn release_asset(rel: &serde_json::Value, repo: &str, asset: &regex::Regex) -> Result<(String, String)> {
     let tag = rel["tag_name"].as_str().ok_or_else(|| anyhow!("GitHub returned no release of {repo}"))?;
     let url = rel["assets"]
         .as_array()
@@ -112,12 +112,12 @@ pub fn newest_link(html: &str, link: &regex::Regex, page: &str) -> Option<(Strin
 }
 
 /// The five basic HTML entities. `&amp;` goes last, so "&amp;lt;" stays "&lt;".
-fn decode_entities(s: &str) -> String {
+pub(super) fn decode_entities(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
 }
 
 /// `href` as an https URL, joined to `page` when it is relative; None when it is another scheme.
-fn join_link(page: &str, href: &str) -> Option<String> {
+pub(super) fn join_link(page: &str, href: &str) -> Option<String> {
     let href = href.trim();
     let rest = page.strip_prefix("https://")?;
     let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());

@@ -86,7 +86,8 @@ pub fn parse_list(lines: &[String]) -> Vec<Package> {
     };
     let lines: Vec<Vec<Option<char>>> = lines.iter().map(as_columns).collect();
     let text = |l: &[Option<char>]| l.iter().flatten().collect::<String>();
-    let header = regex::Regex::new(r"^Name\s+Id\s+Version").unwrap();
+    static HEADER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^Name\s+Id\s+Version").unwrap());
+    let header = &*HEADER;
     let Some(h) = lines.iter().position(|l| header.is_match(&text(l))) else { return vec![] };
     let head = text(&lines[h]);
     let col = |name: &str| head.find(name).map(|b| crate::term::cols(&head[..b]));
@@ -301,10 +302,17 @@ pub fn remove_downloads(id: &str, root: &Path) {
 /// path shows dimmed under the reason. An MSI that fails (1603 and its kin) says why only in the
 /// Application event log, so the reason comes from there, for runs since `started`.
 pub fn winget_error(code: i32, out: &[String], started: Option<Instant>) -> anyhow::Error {
+    error_from(code, out, started, |l| read_tail(Path::new(l), LOG_TAIL).ok())
+}
+
+/// winget_error with the log read by `read_log`, so the fuzz entry reads no file.
+pub(crate) fn error_from(code: i32, out: &[String], started: Option<Instant>, read_log: impl Fn(&str) -> Option<Vec<u8>>) -> anyhow::Error {
     let lines: Vec<String> = out.iter().map(|l| l.rsplit('\r').next().unwrap_or("").trim().to_string()).filter(|l| !l.is_empty()).collect();
     if lines.is_empty() {
         return ToolError { exe: "winget".into(), code, output: out.to_vec() }.into();
     }
+    // Built per call, not kept: this runs only when an install fails, and kept patterns would
+    // hold their memory for the whole run.
     let text = lines.join(" ");
     let failed =
         regex::Regex::new(r"(Installer|Uninstall) failed with exit code: (-?\d+)").unwrap().captures(&text).map(|c| (c[1].to_string(), c[2].to_string()));
@@ -312,7 +320,7 @@ pub fn winget_error(code: i32, out: &[String], started: Option<Instant>) -> anyh
     let detail: Vec<String> = log.iter().map(|l| format!("installer log: {l}")).collect();
     let msg = match &failed {
         Some((what, ic)) => {
-            let mut hint = log.as_ref().and_then(|l| read_tail(Path::new(l), LOG_TAIL).ok()).and_then(|b| installer_hint(&decode(&b)));
+            let mut hint = log.as_deref().and_then(&read_log).and_then(|b| installer_hint(&decode(&b)));
             if hint.is_none() && ic.starts_with("16") {
                 hint = started.and_then(|s| msi_error(s.elapsed()));
             }
@@ -364,7 +372,7 @@ fn read_tail(path: &Path, cap: u64) -> std::io::Result<Vec<u8>> {
     Ok(b)
 }
 
-fn decode(b: &[u8]) -> Vec<String> {
+pub(crate) fn decode(b: &[u8]) -> Vec<String> {
     let s = if b.len() >= 2 && b[0] == 0xFF && b[1] == 0xFE {
         String::from_utf16_lossy(&b[2..].chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect::<Vec<_>>())
     } else {
@@ -378,6 +386,7 @@ fn decode(b: &[u8]) -> Vec<String> {
 /// by PID are counted per program ("12 helper.exe"), and the "cancel to abandon" line is dropped.
 pub fn installer_hint(log: &[String]) -> Option<String> {
     let i = log.iter().rposition(|l| l.contains("suppressed message box"))?;
+    // Built per call, not kept, like winget_error's: only a failed install gets here.
     let date = regex::Regex::new(r"^\d{4}-\d\d-\d\d ").unwrap();
     let pid = regex::Regex::new(r"^(\S+) \(PID \d+\)$").unwrap();
     let mut parts: Vec<String> = Vec::new();
@@ -419,7 +428,7 @@ fn show(id: &str, versions: bool) -> Result<Vec<String>> {
     tool::run("winget", &args)
 }
 
-fn field(out: &[String], name: &str) -> Option<String> {
+pub(crate) fn field(out: &[String], name: &str) -> Option<String> {
     // "<name>:" then white space and a value, as `^name:\s*(\S.*)$` reads it.
     out.iter().find_map(|l| {
         let v = l.trim_end().strip_prefix(name)?.strip_prefix(':')?.trim_start();
@@ -446,8 +455,11 @@ pub fn pick_notes_url(version: &str, notes: Option<&str>, homepage: Option<&str>
     if url_names_version(notes, version) {
         return Some(notes.into());
     }
-    for re in [r"^(.*/releases)/tag/[^/]+$", r"^(.*/-/releases)/[^/]+$"] {
-        if let Some(c) = regex::Regex::new(re).unwrap().captures(notes) {
+    // One each, so the GitLab pattern is built only when the GitHub one misses.
+    static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(.*/releases)/tag/[^/]+$").unwrap());
+    static GITLAB: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(.*/-/releases)/[^/]+$").unwrap());
+    for re in [&TAG, &GITLAB] {
+        if let Some(c) = re.captures(notes) {
             return Some(c[1].to_string());
         }
     }
@@ -469,7 +481,8 @@ pub fn versions(id: &str) -> Result<Vec<String>> {
 }
 
 pub fn parse_versions(out: &[String]) -> Option<Vec<String>> {
-    let dash = regex::Regex::new(r"^-{3,}\s*$").unwrap();
+    static DASH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^-{3,}\s*$").unwrap());
+    let dash = &*DASH;
     let i = out.iter().position(|l| dash.is_match(l.rsplit('\r').next().unwrap_or("")))?;
     Some(out[i + 1..].iter().map(|l| crate::term::sanitize(l.trim())).filter(|l| !l.is_empty()).collect())
 }

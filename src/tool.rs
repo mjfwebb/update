@@ -382,7 +382,6 @@ fn fetch_to(agent: &ureq::Agent, url: &str, part: &Path, limit: u64) -> Result<(
     let mut buf = vec![0u8; 1 << 20];
     let mut got = 0u64;
     let mut shown = std::time::Instant::now();
-    let mb = |b: u64| (b + (1 << 19)) >> 20;
     loop {
         let n = reader.read(&mut buf).map_err(|e| anyhow::anyhow!("the download stopped at {got} bytes: {e}"))?;
         if n == 0 {
@@ -412,9 +411,21 @@ fn show_download(got: u64, total: Option<u64>, mb: impl Fn(u64) -> u64) {
     }
 }
 
+/// Bytes in whole megabytes, rounded. A server's Content-Length near the top of u64 stays the
+/// largest count instead of overflowing.
+fn mb(b: u64) -> u64 {
+    b.saturating_add(1 << 19) >> 20
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn megabytes_round_and_never_overflow() {
+        assert_eq!((mb(0), mb(524_287), mb(524_288), mb(3 << 20)), (0, 0, 1, 3));
+        assert_eq!(mb(u64::MAX), u64::MAX >> 20);
+    }
 
     #[test]
     fn a_program_starts_in_the_system_folder_without_the_current_folder_on_its_path() {
