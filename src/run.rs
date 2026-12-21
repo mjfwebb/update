@@ -128,6 +128,11 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
         term::say("Checking...");
         providers::run_checks(ps)
     });
+    // Once for the run, not under each program: it holds for every install.
+    if term::is_tty() {
+        let back = if o.from_menu { " and goes back to the menu" } else { "" };
+        term::say(&format!("{YELLOW}Esc twice cancels the install that is running{back}{RESET}"));
+    }
     let mut results: Vec<(String, Ended)> = Vec::new();
     let mut cancelled = false;
     let n = ps.len();
@@ -292,10 +297,6 @@ fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, n
         return Err(anyhow!("couldn't share a pipe with the install process"));
     }
     let tty = term::is_tty();
-    if tty {
-        let back = if term::centred() { " and goes back to the menu" } else { "" };
-        term::say(&format!("  {YELLOW}Esc twice cancels this{back}{RESET}"));
-    }
     let spawned = Command::new(exe)
         .env("UPDATE_CENTRED", if term::centred() { "1" } else { "0" })
         .args(["__install", name])
