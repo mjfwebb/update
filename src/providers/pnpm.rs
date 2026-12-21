@@ -31,18 +31,18 @@ fn install_arg(install: &str) -> bool {
 /// pnpm's JSON from stdout. Exit code 1: `pnpm outdated` found something, or pnpm failed, which
 /// it says as `{"error": {"code": ..., "message": ...}}` (a registry it can't reach, say).
 fn pnpm_json(args: &[&str]) -> Result<serde_json::Value> {
-    let v = serde_json::from_str(&tool::run_stdout("pnpm", args, &[0, 1])?.join("\n")).context("pnpm printed no JSON")?;
-    match pnpm_error(&v) {
-        Some(e) => bail!("pnpm: {e}"),
-        None => Ok(v),
-    }
+    pnpm_value(&tool::run_stdout("pnpm", args, &[0, 1])?)
 }
 
-/// The error pnpm reports in place of a result, if any.
-fn pnpm_error(v: &serde_json::Value) -> Option<String> {
-    let e = v.get("error")?;
-    let text = e["message"].as_str().or(e["code"].as_str()).unwrap_or("failed");
-    Some(crate::term::sanitize(text))
+/// What pnpm printed, or the error it reports in place of a result. An outdated package named
+/// `error` is a key of the same name, so the error is told apart by its code.
+fn pnpm_value(out: &[String]) -> Result<serde_json::Value> {
+    let v: serde_json::Value = serde_json::from_str(&out.join("\n")).context("pnpm printed no JSON")?;
+    if let Some(code) = v["error"]["code"].as_str() {
+        let text = v["error"]["message"].as_str().unwrap_or(code);
+        bail!("pnpm: {}", crate::term::sanitize(text));
+    }
+    Ok(v)
 }
 
 /// The packages in `pnpm ls -g --json`: a list of global folders, each with its dependencies.
@@ -146,13 +146,14 @@ mod tests {
         }
         assert!(parse_outdated(&serde_json::json!({})).0.is_empty());
         // pnpm 12.30.1 with a registry it can't reach: exit code 1, and this on stdout.
-        let failed: serde_json::Value = serde_json::from_str(
-            r#"{"error": {"code": "ERR_PNPM_OUTDATED_REGISTRY_ERROR", "message": "Failed to fetch metadata for \"cowsay\": connect ECONNREFUSED"}}"#,
-        )
-        .unwrap();
-        assert_eq!(pnpm_error(&failed).as_deref(), Some("Failed to fetch metadata for \"cowsay\": connect ECONNREFUSED"));
-        assert_eq!(pnpm_error(&serde_json::json!({"error": {"code": "ERR_X"}})).as_deref(), Some("ERR_X"));
-        assert_eq!(pnpm_error(&out), None);
-        assert_eq!(pnpm_error(&ls), None);
+        let read = |s: &str| pnpm_value(&s.lines().map(str::to_string).collect::<Vec<_>>());
+        let failed =
+            read(r#"{"error": {"code": "ERR_PNPM_OUTDATED_REGISTRY_ERROR", "message": "Failed to fetch metadata for \"cowsay\": connect ECONNREFUSED"}}"#);
+        assert_eq!(failed.unwrap_err().to_string(), "pnpm: Failed to fetch metadata for \"cowsay\": connect ECONNREFUSED");
+        assert_eq!(read(r#"{"error": {"code": "ERR_X"}}"#).unwrap_err().to_string(), "pnpm: ERR_X");
+        assert!(read("not json").is_err());
+        // A package named error, outdated, is a result like any other.
+        let named = read(r#"{"error": {"current": "1.0.0", "latest": "2.0.0"}}"#).unwrap();
+        assert_eq!(parse_outdated(&named).0.len(), 1);
     }
 }

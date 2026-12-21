@@ -59,13 +59,25 @@ fn parse_dry_run(lines: &[String]) -> (Vec<Behind>, Vec<String>) {
 
 /// Why the dry run's "already up to date" may not be true: gh says it for an extension whose
 /// latest release it couldn't look up (no network, GitHub's API limit used up), and exits 0.
-/// `api` is `gh api rate_limit`, None when that failed; each extension costs one request.
+/// `api` is `gh api rate_limit`, None when that failed; each extension may cost one request.
 fn api_gap(api: Option<&serde_json::Value>, count: usize) -> Option<String> {
     let Some(api) = api else {
         return Some("gh couldn't reach GitHub's API, so an extension it calls current may not be".into());
     };
     let left = api["resources"]["core"]["remaining"].as_u64()?;
     (left < count as u64).then(|| format!("GitHub's API has {left} requests left for {count} extensions, so one gh calls current may not be"))
+}
+
+/// The row from the extension count, `gh api rate_limit` (None when it failed) and the dry run.
+fn read_check(count: usize, api: Option<&serde_json::Value>, code: i32, out: &[String]) -> Result<Found> {
+    let (old, unread) = parse_dry_run(out);
+    if code != 0 && old.is_empty() && unread.is_empty() {
+        bail!("gh extension upgrade --dry-run exited with code {code}");
+    }
+    let mut warnings: Vec<String> = unread.iter().map(|l| format!("couldn't read: {l}")).collect();
+    warnings.extend(api_gap(api, count));
+    let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
+    Ok(Found { warning, ..behind_set(format!("{count} extensions"), &old) })
 }
 
 impl Provider for GhExtensions {
@@ -81,17 +93,11 @@ impl Provider for GhExtensions {
         if count == 0 {
             return Ok(behind_set("0 extensions".into(), &[]));
         }
+        // Asked before the dry run, which spends the requests it counts.
+        let api = tool::run_stdout("gh", &["api", "rate_limit"], &[0]).ok().and_then(|l| serde_json::from_str(&l.join("\n")).ok());
         // stdout and stderr both: an extension that fails says so in a "[name]: ..." line.
         let (code, out) = tool::run_code("gh", &["extension", "upgrade", "--all", "--dry-run"])?;
-        let (old, unread) = parse_dry_run(&out);
-        if code != 0 && old.is_empty() && unread.is_empty() {
-            bail!("gh extension upgrade --dry-run exited with code {code}");
-        }
-        let api = tool::run_stdout("gh", &["api", "rate_limit"], &[0]).ok().and_then(|l| serde_json::from_str(&l.join("\n")).ok());
-        let mut warnings: Vec<String> = unread.iter().map(|l| format!("couldn't read: {l}")).collect();
-        warnings.extend(api_gap(api.as_ref(), count));
-        let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
-        Ok(Found { warning, ..behind_set(format!("{count} extensions"), &old) })
+        read_check(count, api.as_ref(), code, &out)
     }
 
     fn install(&self, c: &Check) -> Result<()> {
@@ -135,6 +141,14 @@ mod tests {
         assert_eq!(api_gap(Some(&api(2)), 2), None);
         assert!(api_gap(Some(&api(1)), 2).unwrap().contains("1 requests left for 2 extensions"));
         assert!(api_gap(None, 2).unwrap().contains("couldn't reach"));
+        // Offline, gh says "already up to date" and exits 0; the row warns.
+        let offline = read_check(1, None, 0, &lines("[dash]: already up to date")).unwrap();
+        assert!(offline.warning.unwrap().contains("couldn't reach"));
+        let fine = read_check(2, Some(&api(4995)), 0, &lines("[dash]: would have upgraded from v4.0.0 to v4.28.0\n[other]: already up to date")).unwrap();
+        assert_eq!(fine.warning, None);
+        let both = read_check(2, Some(&api(0)), 0, &lines("[a]: error one\n[b]: error two")).unwrap().warning.unwrap();
+        assert!(both.contains("[a]: error one") && both.contains("[b]: error two") && both.contains("0 requests left"), "{both}");
+        assert!(read_check(1, None, 1, &[]).is_err());
         // Coloured output reads the same.
         let (old, _) = parse_dry_run(&lines("\u{1b}[0;32m[dash]: would have upgraded from v4.0.0 to v4.28.0\u{1b}[0m"));
         assert_eq!(old.len(), 1);
