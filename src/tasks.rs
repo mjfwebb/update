@@ -224,9 +224,10 @@ mod tests {
         assert_eq!(fake.calls.borrow().iter().map(|c| c.0).collect::<Vec<_>>(), [Op::Stop]);
     }
 
-    /// Makes two tasks of its own, one with brackets in its name, starts them, and checks that
-    /// they are stopped around the install and started again, and that a missing third task
-    /// leaves them running. Ignored: it changes Task Scheduler. `cargo test -- --ignored a_real_task`.
+    /// Makes three tasks of its own, starts them, and checks that the first two are stopped around
+    /// the install and started again, that the third (a name a pattern would match) keeps running,
+    /// and that a missing task leaves them running. Ignored: it changes Task Scheduler.
+    /// `cargo test -- --ignored a_real_task`.
     #[test]
     #[ignore]
     fn a_real_task_stops_and_starts_again() {
