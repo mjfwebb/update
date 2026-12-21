@@ -101,6 +101,12 @@ pub fn with_limit<T>(limit: Duration, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Runs `f` under the limit already set on this thread, or under `limit` when none is: a read
+/// that a check runs keeps the check's limit, and the same read inside an install gets one.
+pub fn with_default_limit<T>(limit: Duration, f: impl FnOnce() -> T) -> T {
+    if LIMIT.get().is_some() { f() } else { with_limit(limit, f) }
+}
+
 /// Starts `f` on a scoped thread that keeps this thread's time limit, so the programs a check
 /// runs side by side are limited like its own.
 pub fn spawn_scoped<'s, 'e, T: Send + 's>(s: &'s std::thread::Scope<'s, 'e>, f: impl FnOnce() -> T + Send + 's) -> std::thread::ScopedJoinHandle<'s, T> {
@@ -514,6 +520,25 @@ mod tests {
         });
         assert!(format!("{:#}", r.unwrap_err()).contains("took longer"));
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_default_limit_applies_only_where_none_is_set() {
+        let ping = || {
+            let mut c = Command::new("ping.exe");
+            c.args(["-n", "5", "127.0.0.1"]);
+            capture(c)
+        };
+        let short = Duration::from_millis(300);
+        let start = std::time::Instant::now();
+        // With no limit set, the default one stops the program.
+        let e = with_default_limit(short, ping).unwrap_err();
+        assert!(format!("{e:#}").contains("took longer"), "{e:#}");
+        // A check's own limit stays, though the default is longer.
+        let e = with_limit(short, || with_default_limit(Duration::from_secs(60), ping)).unwrap_err();
+        assert!(format!("{e:#}").contains("took longer"), "{e:#}");
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert_eq!(LIMIT.get(), None);
     }
 
     #[test]
