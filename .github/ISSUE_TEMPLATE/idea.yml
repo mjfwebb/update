@@ -1,0 +1,16 @@
+name: Idea
+description: A program it can't update yet, or something it should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do
+      description: The program or the task, and how you do it today
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How update could do it
+      description: Optional. A command, a key, or a setting in your list
