@@ -174,6 +174,9 @@ jobs:
       # list, the step writes no notes.md and the release gets GitHub's generated notes, so the
       # notes never hold the release.
       - name: Write the release notes
+        # A hang or anything the script's own catch misses still lets the release go out.
+        timeout-minutes: 3
+        continue-on-error: true
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
