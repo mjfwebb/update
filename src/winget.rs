@@ -34,7 +34,7 @@ pub struct Package {
     pub source: String,
 }
 
-/// `winget list`'s rows, and the sources winget couldn't refresh or search for them.
+/// `winget list`'s rows, and the sources winget couldn't refresh or search.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Listing {
     pub rows: Vec<Package>,
@@ -591,6 +591,7 @@ Some ARP thing       ARP-Machine-X64-x     Unknown
             );
         }
         assert!(source_warning(&failed).unwrap().contains("its msstore, winget sources"));
+        assert_eq!(failed_sources(&lines("Failed in attempting to update the source: winget")), ["winget"], "a refresh failure alone");
     }
 
     #[test]
