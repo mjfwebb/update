@@ -12,12 +12,17 @@ pub(super) fn version_text(c: &Check) -> String {
 /// `version_text` in its colours: the version there is now dim, the newer one bold. A version
 /// with nothing newer is in `plain`.
 fn version_parts(c: &Check, plain: &'static str) -> Vec<Seg> {
-    let have = c.installed_text().unwrap_or_else(|| "-".into());
+    let have = installed(c);
     match (&c.latest, c.update) {
         (Some(l), true) if c.counts => vec![bold(l.clone(), check_color(c))],
         (Some(l), true) => vec![seg(format!("{have} → "), pal::DIM), bold(l.clone(), check_color(c))],
         _ => vec![seg(have, plain)],
     }
+}
+
+/// The version there is now, or a dash for a program that isn't installed.
+fn installed(c: &Check) -> String {
+    c.installed_text().unwrap_or_else(|| "-".into())
 }
 
 /// What the AVAILABLE column holds: the newer version, or the one an install would bring.
@@ -83,15 +88,15 @@ impl Versions {
         if w < NARROW {
             return Versions::None;
         }
-        let widest = |text: &dyn Fn(&Check) -> String, head: &str| checks.clone().map(|c| crate::term::cols(&text(c))).max().unwrap_or(0).max(head.len()) + 2;
-        let installed = widest(&|c| c.installed_text().unwrap_or_else(|| "-".into()), "INSTALLED");
-        let newer = widest(&|c| available(c).to_string(), "AVAILABLE");
-        if PREFIX + name_w + installed + newer + STATUS_W <= w {
-            return Versions::Two(installed, newer);
+        let widest = |cols: &dyn Fn(&Check) -> usize, head: &str| checks.clone().map(cols).max().unwrap_or(0).max(head.len()) + 2;
+        let installed_w = widest(&|c| crate::term::cols(&installed(c)), "INSTALLED");
+        let newer = widest(&|c| crate::term::cols(available(c)), "AVAILABLE");
+        if PREFIX + name_w + installed_w + newer + STATUS_W <= w {
+            return Versions::Two(installed_w, newer);
         }
         // The one column takes what the name and the status leave.
         let room = w.saturating_sub(PREFIX + name_w + STATUS_W).max(9);
-        Versions::One(widest(&version_text, "VERSION").min(room))
+        Versions::One(widest(&|c| crate::term::cols(&version_text(c)), "VERSION").min(room))
     }
 
     fn heads(self) -> String {
@@ -114,7 +119,7 @@ impl Versions {
             Versions::Two(..) => {
                 let newer = cell(available(c), b);
                 let newer = if c.update { bold(newer, check_color(c)) } else { seg(newer, pal::TEXT) };
-                vec![seg(cell(&c.installed_text().unwrap_or_else(|| "-".into()), a), pal::DIM), newer]
+                vec![seg(cell(&installed(c), a), pal::DIM), newer]
             }
             _ => cells(&version_parts(c, pal::DIM), a),
         };
@@ -125,16 +130,24 @@ impl Versions {
     }
 }
 
-/// A screen's details panel starts with the row's title, and its name at the right end when
-/// the two differ and both fit.
-pub(super) fn panel_title(s: &Screen, title: &str, name: &str) -> Vec<Seg> {
-    // The panel's margin and its indent, on both sides.
-    let inner = s.w.saturating_sub(8);
-    let mut segs = vec![seg("  ", pal::TEXT), bold(title, pal::WHITE)];
-    if let Some(gap) = inner.checked_sub(crate::term::cols(title) + crate::term::cols(name)).filter(|g| *g >= 2 && title != name) {
-        segs.extend([seg(" ".repeat(gap), pal::TEXT), seg(name, pal::FAINT)]);
+/// The columns a details panel loses to its margin and its indent, on both sides.
+const PANEL_PAD: usize = 8;
+
+/// A details panel starts with the row's title, and its name at the right end when the two
+/// differ and both fit on the line. When they don't, the name goes below the title: the list
+/// cuts a long name, so the panel is where it shows whole.
+pub(super) fn panel_title(s: &Screen, title: &str, name: &str) -> Vec<Vec<Seg>> {
+    let inner = s.w.saturating_sub(PANEL_PAD).max(1);
+    let lines = |text: &str, part: fn(String, &'static str) -> Seg, color: &'static str| -> Vec<Vec<Seg>> {
+        wrap_words(text, inner).into_iter().map(|l| vec![seg("  ", pal::TEXT), part(l, color)]).collect()
+    };
+    if title == name {
+        return lines(title, bold, pal::WHITE);
     }
-    segs
+    match inner.checked_sub(crate::term::cols(title) + crate::term::cols(name)).filter(|gap| *gap >= 2) {
+        Some(gap) => vec![vec![seg("  ", pal::TEXT), bold(title, pal::WHITE), seg(" ".repeat(gap), pal::TEXT), seg(name, pal::FAINT)]],
+        None => lines(title, bold, pal::WHITE).into_iter().chain(lines(name, seg, pal::FAINT)).collect(),
+    }
 }
 
 impl Menu<'_> {
@@ -168,7 +181,7 @@ impl Menu<'_> {
 
         let cur = &self.rows[self.cursor];
         // The panel's margin and indent on both sides, and the label column.
-        let wrap_w = s.w.saturating_sub(8 + LABEL.len()).max(10);
+        let wrap_w = s.w.saturating_sub(PANEL_PAD + LABEL.len()).max(1);
         let label = |text: &str, color: &'static str| seg(format!("  {:<w$}", text, w = LABEL.len()), color);
         let labelled = |name: &str, label_color: &'static str, text: &str, color: &'static str, wrap: fn(&str, usize) -> Vec<String>| -> Vec<Vec<Seg>> {
             wrap(text, wrap_w).into_iter().enumerate().map(|(i, part)| vec![label(if i == 0 { name } else { "" }, label_color), seg(part, color)]).collect()
@@ -177,7 +190,7 @@ impl Menu<'_> {
         match cur.shown() {
             _ if shown.is_empty() => panel.push(vec![seg(format!("  no program matches \"{}\"", self.filter), pal::DIM)]),
             Some(c) => {
-                panel.push(panel_title(s, c.title.as_deref().unwrap_or(&cur.name), &cur.name));
+                panel.extend(panel_title(s, c.title.as_deref().unwrap_or(&cur.name), &cur.name));
                 let version = version_text(c);
                 if crate::term::cols(&version) <= wrap_w {
                     let mut line = vec![label("Version", pal::DIM)];
@@ -213,29 +226,14 @@ impl Menu<'_> {
                 if cur.p.has_uninstall() && c.installed.is_some() {
                     keys.push(("u", "uninstall"));
                 }
-                // As many keys on a line as fit whole; one too wide for a line of its own wraps.
-                let mut used = 0;
-                for (i, (k, what)) in keys.into_iter().enumerate() {
-                    let mut parts = wrap_words(what, wrap_w.saturating_sub(k.len() + 1)).into_iter();
-                    let first = parts.next().unwrap_or_default();
-                    let need = k.len() + 1 + crate::term::cols(&first);
-                    if i == 0 || used + 3 + need > wrap_w {
-                        panel.push(vec![label(if i == 0 { "Keys" } else { "" }, pal::DIM)]);
-                        used = 0;
-                    } else {
-                        panel.last_mut().unwrap().push(seg("   ", pal::DIM));
-                        used += 3;
-                    }
-                    panel.last_mut().unwrap().extend([bold(k, pal::WHITE), seg(format!(" {first}"), pal::DIM)]);
-                    used += need;
-                    for rest in parts {
-                        panel.push(vec![label("", pal::DIM), seg(format!("{}{rest}", " ".repeat(k.len() + 1)), pal::DIM)]);
-                        used = wrap_w;
-                    }
+                let keys: Vec<(Seg, Seg)> = keys.into_iter().map(|(k, what)| (bold(k, pal::WHITE), seg(what, pal::DIM))).collect();
+                for (i, mut line) in flow(&keys, wrap_w).into_iter().filter(|l| !l.is_empty()).enumerate() {
+                    line.insert(0, label(if i == 0 { "Keys" } else { "" }, pal::DIM));
+                    panel.push(line);
                 }
             }
             None => {
-                panel.push(panel_title(s, &cur.name, &cur.name));
+                panel.extend(panel_title(s, &cur.name, &cur.name));
                 panel.push(vec![seg(format!("  {} checking…", spinner(self.born)), pal::FAINT)]);
             }
         }
@@ -320,15 +318,14 @@ impl Menu<'_> {
                     // Last run's result, all in the faint colour until the fresh one comes back.
                     let spin = if r.ticket.is_some() { format!("{} ", spinner(self.born)) } else { String::new() };
                     segs.push(seg(spin + short_status(o).0, pal::FAINT));
-                    if o.warning.is_some() && !held(o) {
+                    if o.warning.is_some() {
                         segs.push(seg(" !", pal::FAINT));
                     }
                 }
                 (Some(c), _) => {
                     let (st, color) = short_status(c);
                     segs.push(seg(st, color));
-                    // "major update" already says what a held row's warning is.
-                    if c.warning.is_some() && !held(c) {
+                    if c.warning.is_some() {
                         segs.push(bold(" !", pal::AMBER));
                     }
                 }
@@ -372,9 +369,9 @@ impl Menu<'_> {
         let right = self.flash.clone().unwrap_or_else(|| format!("{} versions", v.list.len()));
         let mut lines = s.head(&format!("  pick a version of {}", r.name), &[seg(right, pal::DIM)]);
         lines.push(s.line(&[seg(format!("    {}", cell("VERSION", 28)), pal::FAINT)], None, 1));
-        let panel: Vec<Vec<Seg>> = vec![
-            vec![seg("", pal::TEXT)],
-            panel_title(s, c.title.as_deref().unwrap_or(&r.name), &r.name),
+        let mut panel: Vec<Vec<Seg>> = vec![vec![seg("", pal::TEXT)]];
+        panel.extend(panel_title(s, c.title.as_deref().unwrap_or(&r.name), &r.name));
+        panel.extend([
             vec![
                 seg("  Installed  ", pal::DIM),
                 seg(c.installed_text().unwrap_or_else(|| "not installed".into()), pal::TEXT),
@@ -383,7 +380,7 @@ impl Menu<'_> {
             ],
             vec![seg("  Enter installs the version under the cursor, once: the next check offers the newest again.", pal::DIM)],
             vec![seg("", pal::TEXT)],
-        ];
+        ]);
         let footer = s.key_bar(&[
             (Key::Main, "enter", format!("install {} {}", r.name, v.list[v.cursor])),
             (Key::Strong, "↑↓", "move".into()),

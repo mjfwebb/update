@@ -106,6 +106,40 @@ pub(super) fn cells(parts: &[Seg], size: usize) -> Vec<Seg> {
     out
 }
 
+/// Keys and what they do, one after the other with a gap of 3, in lines of `room` columns. A
+/// key that does not fit the line goes whole to the next one; one wider than a line wraps its
+/// text under itself.
+pub(super) fn flow(items: &[(Seg, Seg)], room: usize) -> Vec<Vec<Seg>> {
+    const GAP: usize = 3;
+    let mut lines: Vec<Vec<Seg>> = vec![Vec::new()];
+    let mut used = 0;
+    for (key, what) in items {
+        let key_w = crate::term::cols(&key.t) + 1;
+        // Nearly every key fits a line, and then nothing is wrapped.
+        let text_room = room.saturating_sub(key_w).max(1);
+        let mut parts = if crate::term::cols(&what.t) <= text_room { vec![what.t.clone()] } else { wrap_words(&what.t, text_room) }.into_iter();
+        let first = parts.next().unwrap_or_default();
+        let need = key_w + crate::term::cols(&first);
+        if used > 0 && used + GAP + need > room {
+            lines.push(Vec::new());
+            used = 0;
+        }
+        let line = lines.last_mut().unwrap();
+        if used > 0 {
+            line.push(seg(" ".repeat(GAP), pal::DIM));
+            used += GAP;
+        }
+        line.extend([key.clone(), Seg { t: format!(" {first}"), ..what.clone() }]);
+        used += need;
+        for rest in parts {
+            lines.push(vec![Seg { t: format!("{}{rest}", " ".repeat(key_w)), ..what.clone() }]);
+            // The next key starts a line of its own.
+            used = room;
+        }
+    }
+    lines
+}
+
 /// Splits "a, b, c" into lines of at most `size` columns, breaking after commas.
 pub(super) fn wrap_commas(text: &str, size: usize) -> Vec<String> {
     wrap_at(text, size, ", ")
@@ -192,35 +226,26 @@ impl Screen {
         s
     }
 
-    /// The key bar: each key and what it does, one after the other. A key that does not fit the
-    /// line goes whole to the next one, so a narrower window gives more lines and cuts nothing.
+    /// The key bar: each key and what it does, one after the other, with the indent kept free at
+    /// both ends. `flow` gives a narrower window more lines, and cuts nothing.
     pub(super) fn key_bar(&self, keys: &[(Key, &str, String)]) -> Vec<String> {
         const INDENT: usize = 2;
-        const GAP: usize = 3;
-        let mut rows = vec![vec![seg(" ".repeat(INDENT), pal::DIM)]];
-        let mut used = INDENT;
-        for (kind, k, what) in keys {
-            let filled_key = matches!(kind, Key::Main | Key::Off);
-            let need = crate::term::cols(k) + if filled_key { 2 } else { 0 } + 1 + crate::term::cols(what);
-            // The indent is kept free at the right end too.
-            if used > INDENT && used + GAP + need + INDENT > self.w {
-                rows.push(vec![seg(" ".repeat(INDENT), pal::DIM)]);
-                used = INDENT;
-            }
-            let row = rows.last_mut().unwrap();
-            if used > INDENT {
-                row.push(seg(" ".repeat(GAP), pal::DIM));
-                used += GAP;
-            }
-            match kind {
-                Key::Main => row.extend([filled(k, pal::ACCENT), bold(format!(" {what}"), pal::WHITE)]),
-                Key::Off => row.extend([filled(k, pal::FAINT), seg(format!(" {what}"), pal::DIM)]),
-                Key::Strong => row.extend([bold(*k, pal::WHITE), seg(format!(" {what}"), pal::DIM)]),
-                Key::Quiet => row.push(seg(format!("{k} {what}"), pal::DIM)),
-            }
-            used += need;
-        }
-        rows.iter().map(|r| self.line(r, None, 0)).collect()
+        let items: Vec<(Seg, Seg)> = keys
+            .iter()
+            .map(|(kind, k, what)| match kind {
+                Key::Main => (filled(k, pal::ACCENT), bold(what.as_str(), pal::WHITE)),
+                Key::Off => (filled(k, pal::FAINT), seg(what.as_str(), pal::DIM)),
+                Key::Strong => (bold(*k, pal::WHITE), seg(what.as_str(), pal::DIM)),
+                Key::Quiet => (seg(*k, pal::DIM), seg(what.as_str(), pal::DIM)),
+            })
+            .collect();
+        flow(&items, self.w.saturating_sub(2 * INDENT))
+            .into_iter()
+            .map(|mut row| {
+                row.insert(0, seg(" ".repeat(INDENT), pal::DIM));
+                self.line(&row, None, 0)
+            })
+            .collect()
     }
 
     /// The top of a screen: a blank line, "update" and `what`, with `right` (a count, or a

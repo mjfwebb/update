@@ -17,6 +17,13 @@ installed = "< 3.21.0.65535"
 latest = "4.0.3.65535"
 
 [[provider]]
+name = "fake-with-a-name-longer-than-its-column"
+title = "Fake, long name"
+kind = "fake"
+installed = "1.0"
+latest = "1.0"
+
+[[provider]]
 name = "fake-current"
 title = "Fake, current"
 kind = "fake"
@@ -202,6 +209,8 @@ fn every_row_fills_in_and_none_is_selected() {
     let s = r.last();
     assert!(s.contains("update  3 providers") && s.contains("1 update · checked"), "{s}");
     assert!(s.contains("check failed: page layout changed"), "{s}");
+    // The cursor is on that row, which has no key of its own: the panel has no line for them.
+    assert!(!s.contains("Keys"), "{s}");
     assert!(s.contains(" update") && s.contains(" current"), "{s}");
     assert!(!s.contains("✓"), "{s}");
     assert!(s.contains("+ adds programs found here · list:"), "{s}");
@@ -521,6 +530,9 @@ fn the_key_enter_is_filled_and_the_line_keeps_its_own_background() {
     let fill = rgb(pal::ACCENT, 48);
     let (before, after) = bar[0].split_once(&fill).expect("the key has a fill");
     assert!(!before.contains("enter") && after.starts_with(" enter \x1b[49m"), "{:?}", bar[0]);
+    // On a line with a background, the fill ends by going back to it.
+    let on_panel = s.line(&[filled("y", pal::RED), seg(" yes", pal::DIM)], Some(pal::PANEL_BG), 0);
+    assert!(on_panel.contains(&format!("{} y {}", rgb(pal::RED, 48), rgb(pal::PANEL_BG, 48))), "{on_panel:?}");
     // Enter with nothing to do is filled in the faint colour.
     let off = s.key_bar(&[(Key::Off, "enter", "nothing matches".into())]);
     assert!(off[0].contains(&rgb(pal::FAINT, 48)) && !off[0].contains(&fill), "{:?}", off[0]);
@@ -608,7 +620,7 @@ fn a_row_with_something_to_do_stands_out_and_a_new_major_version_is_amber() {
     assert!(line("fake-current").contains(&format!("{}{bold_off}fake-current", rgb(pal::TEXT, 38))), "{:?}", line("fake-current"));
     // The newer version and the status of a held row are amber; of a plain update, green.
     let plain = crate::term::strip_ansi(&line("fake-major"));
-    assert!(plain.contains("major update") && !plain.contains('!'), "{plain}");
+    assert!(plain.contains("major update !"), "a held row keeps the mark of its warning: {plain}");
     assert!(
         line("fake-major").contains(&format!("{}{bold_on}2.0", rgb(pal::AMBER, 38)))
             && line("fake-major").contains(&format!("{}{bold_off}major update", rgb(pal::AMBER, 38)))
@@ -640,38 +652,75 @@ fn the_title_counts_the_updates() {
 fn the_panel_starts_with_the_title_and_the_name_when_both_fit() {
     let d = Dir::new("menu-panel-title");
     let ps = fakes(&d, &["fake-long", "fake-major"]);
-    let title = |width: usize, keys: Vec<KeyEvent>| {
-        let r = drive_sized(&ps, keys, &paths(&d), width, 0, &mut Session::default());
-        r.last().lines().find(|l| l.contains("Fake, new major version") || l.trim() == "fake-long").unwrap_or_default().to_string()
+    // The panel's first lines, down to the version.
+    let top = |ps: &[P], width: usize, keys: Vec<KeyEvent>| -> Vec<String> {
+        let r = drive_sized(ps, keys, &paths(&d), width, 0, &mut Session::default());
+        let lines: Vec<&str> = r.last().lines().collect();
+        let end = lines.iter().position(|l| l.contains("Version   ")).unwrap();
+        let start = lines[..end].iter().rposition(|l| l.trim().is_empty()).unwrap() + 1;
+        lines[start..end].iter().map(|l| l.trim_end().to_string()).collect()
     };
+    let major = vec![code(KeyCode::Down), key('q')];
     // The name ends two columns before the panel's edge, which is two before the window's.
-    let wide = title(80, vec![code(KeyCode::Down), key('q')]);
-    assert!(wide.starts_with("    Fake, new major version") && wide.trim_end().ends_with("fake-major") && wide.trim_end().chars().count() == 76, "{wide:?}");
-    // Title and name take 33 columns, the panel's margins 8: both show from a gap of 2.
-    assert!(title(43, vec![code(KeyCode::Down), key('q')]).trim_end().ends_with("version  fake-major"));
-    assert_eq!(title(42, vec![code(KeyCode::Down), key('q')]).trim(), "Fake, new major version");
-    // No room for both: the title alone. A row with no title of its own shows its name once.
-    assert_eq!(title(38, vec![code(KeyCode::Down), key('q')]).trim(), "Fake, new major version");
-    assert_eq!(title(80, vec![key('q')]).trim(), "fake-long");
+    let wide = top(&ps, 80, major.clone());
+    assert!(
+        wide.len() == 1 && wide[0].starts_with("    Fake, new major version") && wide[0].ends_with("fake-major") && wide[0].chars().count() == 76,
+        "{wide:?}"
+    );
+    // Title and name take 33 columns, the panel's margins 8: one line from a gap of 2.
+    assert_eq!(top(&ps, 43, major.clone()), ["    Fake, new major version  fake-major"]);
+    // No room for both on a line: the name goes below, and both wrap in a window narrower still.
+    assert_eq!(top(&ps, 42, major.clone()), ["    Fake, new major version", "    fake-major"]);
+    assert_eq!(top(&ps, 24, major), ["    Fake, new major", "    version", "    fake-major"]);
+    // A row with no title of its own shows its name once.
+    assert_eq!(top(&ps, 80, vec![key('q')]), ["    fake-long"]);
+    // The list cuts a long name, so the panel has it whole, also where it can't share a line.
+    let long = fakes(&d, &["fake-with-a-name-longer-than-its-column"]);
+    let r = drive_sized(&long, vec![key('q')], &paths(&d), 60, 0, &mut Session::default());
+    assert!(r.last().contains("fake-with-a-name-lon… "), "{}", r.last());
+    assert_eq!(top(&long, 60, vec![key('q')]), ["    Fake, long name", "    fake-with-a-name-longer-than-its-column"]);
+    assert_eq!(top(&long, 100, vec![key('q')])[0].split_whitespace().last(), Some("fake-with-a-name-longer-than-its-column"));
 }
 
 #[test]
 fn the_panel_wraps_before_its_edge_and_cuts_nothing() {
     let d = Dir::new("menu-panel-wrap");
     let ps = fakes(&d, &["fake-major"]);
-    for width in 30..=70 {
+    // From the narrowest window there is: a word longer than a line breaks inside, and stays whole in the text.
+    for width in 20..=70 {
         let r = drive_sized(&ps, vec![key('q')], &paths(&d), width, 0, &mut Session::default());
         let s = r.last();
-        let panel: Vec<&str> = s.lines().skip_while(|l| !l.contains("Version   ")).take_while(|l| !l.trim().is_empty()).collect();
+        let panel: Vec<&str> = s.lines().skip_while(|l| !l.contains("Fake, new")).take_while(|l| !l.trim().is_empty()).collect();
         assert!(!panel.join(" ").contains('…'), "{width}: {s}");
-        // Two columns of the panel stay free at the right, as at the left.
-        assert!(panel.iter().all(|l| l.trim_end().chars().count() <= width - 4), "{width}: {s}");
-        let words = panel.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            words.contains("major version 1 → 2, o for release notes; a skips it") && words.contains("o release notes v pick a version u uninstall"),
-            "{width}: {s}"
-        );
+        // Two columns of the panel stay free at the right, as at the left. At 20 columns the
+        // text has 2, and a key with one letter of its text takes one of the free ones.
+        let edge = width - if width == 20 { 3 } else { 4 };
+        assert!(panel.iter().all(|l| l.trim_end().chars().count() <= edge), "{width}: {s}");
+        let text: String = panel.join("").split_whitespace().collect();
+        for whole in [
+            "Fake,newmajorversion",
+            "Version1.0→2.0",
+            "Statusupdateavailable",
+            "!majorversion1→2,oforreleasenotes;askipsit",
+            "Keysoreleasenotesvpickaversionuuninstall",
+        ] {
+            assert!(text.contains(whole), "{width}: {whole} is not whole: {s}");
+        }
     }
+}
+
+#[test]
+fn a_key_wider_than_the_key_bar_wraps_under_itself() {
+    let s = Screen::new(34, 0);
+    let bar = s.key_bar(&[(Key::Main, "enter", "update microsoft-visual-studio-code-insiders".into()), (Key::Strong, "esc", "back".into())]);
+    let plain: Vec<String> = bar.iter().map(|l| crate::term::strip_ansi(l).trim_end().to_string()).collect();
+    // The text continues under itself, after the key's 8 columns, and the next key starts a line.
+    assert_eq!(plain, ["   enter  update", "          microsoft-visual-studi", "          o-code-insiders", "  esc back"]);
+    assert!(plain.iter().all(|l| l.chars().count() <= 32), "{plain:?}");
+    // A key that fits is never wrapped, so one line holds as many as fit whole.
+    let fits = Screen::new(34, 0).key_bar(&[(Key::Strong, "a", "all updates".into()), (Key::Strong, "n", "none".into()), (Key::Quiet, "q", "quit".into())]);
+    let fits: Vec<String> = fits.iter().map(|l| crate::term::strip_ansi(l).trim_end().to_string()).collect();
+    assert_eq!(fits, ["  a all updates   n none", "  q quit"], "q quit would end at column 33, past the 32 there are");
 }
 
 #[test]
