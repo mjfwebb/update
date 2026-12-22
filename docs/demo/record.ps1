@@ -1,5 +1,6 @@
 # Records docs/demo.avif, and docs/demo.gif for a browser without AVIF: the menu on the made-up
-# list in providers.toml, browsing, then a run of every update. Needs ffmpeg and Windows Terminal.
+# list in providers.toml, browsing, then a run of every update, and sets its width in README.md.
+# Needs ffmpeg, ffprobe and Windows Terminal.
 # It opens a window of its own and sends keys to it only while that window is in front, so don't
 # type until it closes (about 30 s).
 $ErrorActionPreference = 'Stop'
@@ -55,8 +56,9 @@ $r = New-Object Demo.U+RECT
 $null = [Demo.U]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
 $w = ($r.R - $r.L) - (($r.R - $r.L) % 2)
 $ht = ($r.B - $r.T) - (($r.B - $r.T) % 2)
-$raw = "$work\raw.mp4"
-$ffArgs = @('-loglevel', 'error', '-y', '-t', '26', '-f', 'gdigrab', '-framerate', '15', '-offset_x', "$($r.L)", '-offset_y', "$($r.T)", '-video_size', "${w}x$ht", '-i', 'desktop', '-pix_fmt', 'yuv420p', $raw)
+# Lossless RGB, so no colour is smeared before the final encodes.
+$raw = "$work\raw.mkv"
+$ffArgs = @('-loglevel', 'error', '-y', '-t', '26', '-f', 'gdigrab', '-framerate', '15', '-offset_x', "$($r.L)", '-offset_y', "$($r.T)", '-video_size', "${w}x$ht", '-i', 'desktop', '-c:v', 'libx264rgb', '-crf', '0', '-preset', 'ultrafast', $raw)
 $rec = Start-Process ffmpeg -PassThru -NoNewWindow -ArgumentList $ffArgs
 Start-Sleep -Milliseconds 2500
 Send-Key '{DOWN}' 600; Send-Key '{DOWN}' 600; Send-Key '{DOWN}' 600; Send-Key '{DOWN}' 900
@@ -66,10 +68,18 @@ Send-Key '{ENTER}' 11000
 $rec.WaitForExit()
 Send-Key 'q' 300
 
-# The title bar goes, and 2 px each side where the desktop shows through.
-$f = 'crop=iw-4:ih-64:2:62,fps=10,scale=900:-2:flags=lanczos'
+# The title bar goes, and 2 px each side where the desktop shows through. No scaling: any ratio
+# but 1:1 blurs the text, so the README shows the picture at half its width instead, pixel for
+# pixel on a 2x screen and an even 2:1 on a 1x one.
+$f = 'crop=iw-4:ih-64:2:62,fps=10'
 ffmpeg -loglevel error -y -i $raw -vf "$f,palettegen=max_colors=64:stats_mode=diff" "$work\pal.png"
 ffmpeg -loglevel error -y -i $raw -i "$work\pal.png" -lavfi "$f [x]; [x][1:v] paletteuse=dither=none:diff_mode=rectangle" "$repo\docs\demo.gif"
-# AVIF is about a quarter of the GIF. 4:4:4 keeps coloured text sharp; 4:2:0 smears it.
+# AVIF is about half the GIF. 4:4:4 keeps coloured text sharp; 4:2:0 smears it.
 ffmpeg -loglevel error -y -i $raw -vf "$f,format=yuv444p" -c:v libaom-av1 -crf 30 -cpu-used 6 -row-mt 1 "$repo\docs\demo.avif"
-"wrote docs\demo.avif and docs\demo.gif"
+$half = [int](ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$repo\docs\demo.gif") / 2
+$readme = "$repo\README.md"
+$text = [IO.File]::ReadAllText($readme)
+$pattern = '<img (width="\d+" )?src="docs/demo.gif"'
+if ($text -notmatch $pattern) { throw 'README.md has no <img src="docs/demo.gif"> to size' }
+[IO.File]::WriteAllText($readme, ($text -replace $pattern, "<img width=`"$half`" src=`"docs/demo.gif`""))
+"wrote docs\demo.avif and docs\demo.gif, shown $half px wide in README.md"

@@ -17,7 +17,7 @@ Unit tests drive the menu with scripted keys and fake providers (a kind that exi
 
 `fuzz/` feeds random bytes to the parsers of other programs' output and the progress bars drawn from it (`src/providers/fuzz.rs`), which must never panic. It needs nightly, [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), and, on Windows, the folder that holds Visual Studio's `clang_rt.asan_dynamic-x86_64.dll` on PATH: `cargo +nightly fuzz run tool_output -- -max_total_time=300`.
 
-The README's `docs/demo.avif` (and `docs/demo.gif`, for a browser without AVIF) is recorded by `pwsh -File docs/demo/record.ps1`, from the made-up list in `docs/demo/providers.toml`. It builds a debug `update.exe`, needs ffmpeg and Windows Terminal, and opens a window of its own for about 30 s: don't type until it closes.
+The README's `docs/demo.avif` (and `docs/demo.gif`, for a browser without AVIF) is recorded by `pwsh -File docs/demo/record.ps1`, from the made-up list in `docs/demo/providers.toml`. It builds a debug `update.exe`, needs ffmpeg (a build with libx264, such as gyan.dev's), ffprobe and Windows Terminal, sets the picture's width in the README, and opens a window of its own for about 30 s: don't type until it closes.
 
 ## Code
 
