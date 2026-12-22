@@ -409,6 +409,80 @@ faint[      NAME        STATUS]
   dim[+]dim[ add programs]
   dim[q]dim[ quit]
 
+=== a plain version that wraps
+  accent*[update]
+  dim[no updates ·]
+  dim[checked HH:MM]
+
+faint[      NAME         …]
+ accent*/row[❯] faint/row[·]  text/row[fake-current]~row
+      faint[+ adds progra…]
+
+~panel
+    white*/panel[Fake,]~panel
+    white*/panel[current]~panel
+    faint/panel[fake-current]~panel
+  dim/panel[  Version   ]text/panel[2.]~panel
+              text/panel[0]~panel
+  dim/panel[  Status    ]dim/panel[up]~panel
+              dim/panel[to]~panel
+              dim/panel[da]~panel
+              dim/panel[te]~panel
+  dim/panel[  Source    ]text/panel[no]~panel
+              text/panel[wh]~panel
+              text/panel[er]~panel
+              text/panel[e]~panel
+  dim/panel[  Install   ]text/panel[pr]~panel
+              text/panel[et]~panel
+              text/panel[en]~panel
+              text/panel[ds]~panel
+~panel
+  onkey*/accent[ enter ]white*[ update]
+  white*[        fake-cur]
+  white*[        rent]
+  white*[space]dim[ select]
+  white*[a]dim[ all updates]
+  white*[n]dim[ none]   white*[↑↓]dim[ move]
+  white*[/]dim[ filter]
+  dim[d]dim[ disable]
+  dim[e]dim[ enable (0 off)]
+  dim[r]dim[ recheck]
+  dim[l]dim[ last run]
+  dim[+]dim[ add programs]
+  dim[q]dim[ quit]
+
+=== a row whose latest version is unknown
+  accent*[update]dim[  1 provider]                                                    dim[no updates]dim[ · checked HH:MM]
+
+faint[      NAME          INSTALLED  AVAILABLE  STATUS]
+ accent*/row[❯] faint/row[·]  text/row[fake-unknown  ]dim/row[1.0        ]           dim/row[unknown]~row
+      faint[+ adds programs found here · list: PATH]
+
+~panel
+    white*/panel[fake-unknown]~panel
+  dim/panel[  Version   ]text/panel[1.0]~panel
+  dim/panel[  Status    ]dim/panel[can't tell the latest]~panel
+  dim/panel[  Source    ]text/panel[nowhere]~panel
+  dim/panel[  Install   ]text/panel[pretends]~panel
+~panel
+  onkey*/accent[ enter ]white*[ update fake-unknown]   white*[space]dim[ select]   white*[a]dim[ all updates]   white*[n]dim[ none]   white*[↑↓]dim[ move]   white*[/]dim[ filter]
+  dim[d]dim[ disable]   dim[e]dim[ enable (0 off)]   dim[r]dim[ recheck]   dim[l]dim[ last run]   dim[+]dim[ add programs]   dim[q]dim[ quit]
+
+=== versions of a row that has the latest
+  accent*[update]dim[  pick a version of fake-newest]                                                 dim[2 versions]
+
+ faint[    VERSION]
+  accent*/row[❯]  white*/row[2.0                         ]green/row[latest · installed]~row
+     text[1.0]
+
+
+~panel
+    white*/panel[fake-newest]~panel
+  dim/panel[  Installed  ]text/panel[2.0]dim/panel[   Latest  ]text/panel[2.0]~panel
+  dim/panel[  Enter installs the version under the cursor, once: the next check offers the newest again.]~panel
+~panel
+  onkey*/accent[ enter ]white*[ install fake-newest 2.0]   white*[↑↓]dim[ move]   white*[esc]dim[ back]
+
 === a row with no result yet
             accent*[update]dim[  1 provider]                                                            dim[⠋ checking 0 of 1…]
 

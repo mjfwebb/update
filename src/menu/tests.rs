@@ -24,6 +24,18 @@ installed = "1.0"
 latest = "1.0"
 
 [[provider]]
+name = "fake-unknown"
+kind = "fake"
+installed = "1.0"
+
+[[provider]]
+name = "fake-newest"
+kind = "fake"
+installed = "2.0"
+latest = "2.0"
+list = ["2.0", "1.0"]
+
+[[provider]]
 name = "fake-current"
 title = "Fake, current"
 kind = "fake"
@@ -1058,6 +1070,9 @@ fn drawn_looks() -> Vec<(&'static str, String)> {
     out.push(("a warning on a plain update", last(&failed(vec![down, key('q')], 100))));
     out.push(("a version that wraps, of a new major version", last(&failed(vec![key('q')], 24))));
     out.push(("a version that wraps, of a plain update", last(&failed(vec![down, key('q')], 24))));
+    out.push(("a plain version that wraps", last(&sized(&fakes(&d, &["fake-current"]), vec![key('q')], 20))));
+    out.push(("a row whose latest version is unknown", last(&sized(&fakes(&d, &["fake-unknown"]), vec![key('q')], 100))));
+    out.push(("versions of a row that has the latest", frame(&sized(&fakes(&d, &["fake-newest"]), vec![key('v'), esc, key('q')], 100), "pick a version of")));
     // No result yet.
     let r = drive(&fakes(&d, &["fake-slow"]), vec![key('q')], &paths(&d), 0);
     out.push(("a row with no result yet", frame_look(r.raw.split("\x1b[H").nth(1).unwrap())));
