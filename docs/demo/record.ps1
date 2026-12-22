@@ -74,7 +74,7 @@ Send-Key 'q' 300
 $f = 'crop=iw-4:ih-64:2:62,fps=10'
 ffmpeg -loglevel error -y -i $raw -vf "$f,palettegen=max_colors=64:stats_mode=diff" "$work\pal.png"
 ffmpeg -loglevel error -y -i $raw -i "$work\pal.png" -lavfi "$f [x]; [x][1:v] paletteuse=dither=none:diff_mode=rectangle" "$repo\docs\demo.gif"
-# AVIF is about a quarter of the GIF. 4:4:4 keeps coloured text sharp; 4:2:0 smears it.
+# AVIF is about half the GIF. 4:4:4 keeps coloured text sharp; 4:2:0 smears it.
 ffmpeg -loglevel error -y -i $raw -vf "$f,format=yuv444p" -c:v libaom-av1 -crf 30 -cpu-used 6 -row-mt 1 "$repo\docs\demo.avif"
 $half = [int](ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$repo\docs\demo.gif") / 2
 $readme = "$repo\README.md"
