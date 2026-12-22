@@ -66,29 +66,36 @@ pub fn listing() -> Result<Listing> {
     if rows.is_empty() {
         bail!("winget list printed no table");
     }
-    let l = Listing { rows, failed_sources: failed_sources(&out) };
+    let l = Listing { rows, failed_sources: failed_sources(&out, true) };
     let _ = crate::state::write_json(&f, &l);
     Ok(l)
 }
 
-/// The sources winget names after "Failed in attempting to update the source: " or "Failed when
-/// searching source...: ". When winget can't refresh a source it lists from the index it saved
-/// last, which can be old, so a program can show as current while a newer version is out.
-fn failed_sources(out: &[String]) -> Vec<String> {
-    let mut v: Vec<String> = out
-        .iter()
-        .filter(|l| l.contains("Failed in attempting to update the source") || l.contains("Failed when searching source"))
-        .filter_map(|l| l.rsplit_once(": ").map(|(_, s)| s.trim().to_string()))
-        .filter(|s| !s.is_empty())
-        .collect();
-    v.dedup();
+/// The sources winget names after "Failed in attempting to update the source: ", each once, and
+/// with `searches` those after "Failed when searching source...: " too. A source winget couldn't
+/// refresh answers from the index it saved last, which can be old; one it couldn't search is
+/// left out, so its programs are listed under their Windows id with no source.
+fn failed_sources(out: &[String], searches: bool) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for l in out {
+        if !(l.contains("Failed in attempting to update the source") || searches && l.contains("Failed when searching source")) {
+            continue;
+        }
+        if let Some(s) = l.rsplit_once(": ").map(|(_, s)| s.trim()).filter(|s| !s.is_empty() && !v.iter().any(|x| x == s)) {
+            v.push(s.to_string());
+        }
+    }
     v
 }
 
-/// The warning for `rows` when a source they come from failed. A row with no source may be one
-/// winget couldn't match because its source failed, so it counts too.
+/// The warning for `rows`, a package's rows, when a source they may come from failed: their own
+/// source, or any when a row has none or there is no row, as winget couldn't match the program.
 pub fn source_warning<'a>(failed: &[String], rows: impl IntoIterator<Item = &'a Package>) -> Option<String> {
-    let rows: Vec<&Package> = rows.into_iter().collect();
+    let mut rows: Vec<&Package> = rows.into_iter().collect();
+    let none = Package::default();
+    if rows.is_empty() {
+        rows.push(&none);
+    }
     let hit: Vec<&str> = failed.iter().filter(|s| rows.iter().any(|p| p.source.is_empty() || p.source.eq_ignore_ascii_case(s))).map(String::as_str).collect();
     (!hit.is_empty()).then(|| format!("winget couldn't reach its {} source, so a newer version may be missing", hit.join(", ")))
 }
@@ -162,12 +169,15 @@ pub fn parse_list(lines: &[String]) -> Vec<Package> {
 /// The check of a winget package. `any_major`: the program's major version is not a
 /// compatibility promise (a program numbered by year).
 pub fn check(id: &str, any_major: bool) -> Result<Found> {
-    let l = listing()?;
+    Ok(check_listing(&listing()?, id, any_major))
+}
+
+fn check_listing(l: &Listing, id: &str, any_major: bool) -> Found {
     let mut f = check_in(&l.rows, id, any_major);
     if let Some(w) = source_warning(&l.failed_sources, l.rows.iter().filter(|p| p.id.eq_ignore_ascii_case(id))) {
         f.add_warning(w);
     }
-    Ok(f)
+    f
 }
 
 pub fn check_in(table: &[Package], id: &str, any_major: bool) -> Found {
@@ -485,12 +495,12 @@ pub(crate) fn field(out: &[String], name: &str) -> Option<String> {
     })
 }
 
-/// The version winget offers, from `winget show`.
-/// The version `winget show` offers, and a warning when a source it searched failed.
+/// The version `winget show` offers, and a warning when a source winget couldn't refresh may
+/// have given it. A source it couldn't search gave nothing, so the version came from another.
 pub fn shown_version(id: &str) -> Result<(String, Option<String>)> {
     let out = show(id, false)?;
     let v = field(&out, "Version").ok_or_else(|| anyhow!("winget show printed no version for {id}"))?;
-    Ok((v, source_warning(&failed_sources(&out), &[Package::default()])))
+    Ok((v, source_warning(&failed_sources(&out, false), std::iter::empty())))
 }
 
 /// The release notes of the version winget offers. Some manifests carry an older version's
@@ -572,17 +582,23 @@ Some ARP thing       ARP-Machine-X64-x     Unknown
             "Name   Id      Version Available Source\n------------------------------------\nacme   acme.x  1.0     1.1       winget\nstore  store.y 2.0               msstore\nhand   hand.z  3.0",
         );
         let rows = parse_list(&table);
-        assert_eq!(failed_sources(&table), Vec::<String>::new());
-        let mut out = lines("Failed when searching source; results will not be included: msstore\nFailed in attempting to update the source: winget");
+        assert_eq!(failed_sources(&table, true), Vec::<String>::new());
+        let mut out = lines(
+            "Failed when searching source; results will not be included: msstore\nFailed in attempting to update the source: winget\nFailed when searching source; results will not be included: winget",
+        );
         out.extend(table);
-        let failed = failed_sources(&out);
-        assert_eq!(failed, ["msstore", "winget"]);
+        let failed = failed_sources(&out, true);
+        assert_eq!(failed, ["msstore", "winget"], "each source once");
+        assert_eq!(failed_sources(&out, false), ["winget"], "a show counts only a source it couldn't refresh");
         let warn = |id: &str| source_warning(&failed[..1], rows.iter().filter(|p| p.id == id));
         assert_eq!(warn("acme.x"), None, "a winget row isn't hit by an msstore failure");
         assert!(warn("store.y").unwrap().contains("its msstore source"));
         assert!(warn("hand.z").is_some(), "a row with no source may be one winget couldn't match");
         assert_eq!(source_warning(&[], &rows), None);
         assert!(source_warning(&failed, &[Package::default()]).unwrap().contains("msstore, winget"));
+        let l = Listing { rows, failed_sources: failed[..1].to_vec() };
+        assert!(check_listing(&l, "9WZDNCRFJ3TJ", false).warning.unwrap().contains("msstore"), "a program winget couldn't match");
+        assert_eq!(check_listing(&l, "acme.x", false).warning, None);
     }
 
     #[test]
