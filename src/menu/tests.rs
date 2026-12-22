@@ -1009,7 +1009,7 @@ fn frame_look(frame: &str) -> String {
     // What follows the frame in the same write (the window's title) is not part of it.
     let frame = frame.split("\x1b]").next().unwrap_or("");
     let all = frame.lines().map(look).collect::<Vec<_>>().join("\n");
-    let all = regex::Regex::new(r"checked \d\d:\d\d").unwrap().replace_all(&all, "checked HH:MM");
+    let all = regex::Regex::new(r"\d\d:\d\d").unwrap().replace_all(&all, "HH:MM");
     let all = regex::Regex::new(r"list: [^\]]*").unwrap().replace_all(&all, "list: PATH");
     regex::Regex::new("[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]").unwrap().replace_all(&all, "⠋").trim_matches('\n').to_string()
 }
@@ -1024,6 +1024,8 @@ fn drawn_looks() -> Vec<(&'static str, String)> {
     let sized = |ps: &[P], keys: Vec<KeyEvent>, width: usize| drive_sized(ps, keys, &paths(&d), width, 0, &mut Session::default()).raw;
     let (down, esc) = (code(KeyCode::Down), code(KeyCode::Esc));
     let mut out = Vec::new();
+    let palette = [pal::WHITE, pal::TEXT, pal::DIM, pal::FAINT, pal::GREEN, pal::AMBER, pal::RED, pal::ACCENT, pal::ON_KEY, pal::ROW_BG, pal::PANEL_BG];
+    out.push(("the colours: white text dim faint green amber red accent onkey row panel", palette.join(" ")));
     out.push(("nothing selected, the cursor on a failed check", frame(&sized(&five, vec![key('q')], 100), "5 providers")));
     out.push(("one selected, the cursor on a row not installed", frame(&sized(&five, vec![key(' '), down, down, down, key('q')], 100), "5 providers")));
     let three = fakes(&d, &["fake-current", "fake-long", "fake-major"]);
@@ -1036,6 +1038,29 @@ fn drawn_looks() -> Vec<(&'static str, String)> {
     out.push(("the uninstall question", frame(&sized(&five, vec![down, down, key('u'), key('n'), key('q')], 100), "uninstall fake-major 1.0?")));
     out.push(("a row's versions", frame(&sized(&five, vec![down, down, key('v'), esc, key('q')], 100), "pick a version of")));
     out.push(("the disabled rows", frame(&sized(&five, vec![key('d'), key('d'), key('e'), esc, key('q')], 100), "disabled providers")));
+    // The rows disabled above come back.
+    std::fs::remove_file(d.0.join("disabled.json")).unwrap();
+    out.push(("nothing selected, the cursor on a row not installed", frame(&sized(&five, vec![down, down, down, key('q')], 100), "5 providers")));
+    // The last frame of a run of keys.
+    let last = |raw: &str| frame_look(raw.rsplit("\x1b[H").next().unwrap());
+    out.push(("a message in the title", last(&sized(&five, vec![down, code(KeyCode::Enter), key('q')], 100))));
+    out.push(("a message below the title", last(&sized(&five, vec![down, code(KeyCode::Enter), key('q')], 44))));
+    // A window too short for the list, and for a row's versions.
+    let short = |keys: Vec<KeyEvent>, height: usize| drive_sized(&five, keys, &paths(&d), 100, height, &mut Session::default()).raw;
+    out.push(("a list longer than the window", last(&short(vec![down, down, key('q')], 16))));
+    out.push(("versions longer than the window", frame(&short(vec![down, down, key('v'), down, esc, key('q')], 12), "pick a version of")));
+    // A row that failed in the last run has a warning and is no new major version.
+    let failed = |keys: Vec<KeyEvent>, width: usize| {
+        let mut session = Session::default();
+        session.failed.insert("fake-old".into(), "boom".into());
+        drive_sized(&fakes(&d, &["fake-major", "fake-old"]), keys, &paths(&d), width, 0, &mut session).raw
+    };
+    out.push(("a warning on a plain update", last(&failed(vec![down, key('q')], 100))));
+    out.push(("a version that wraps, of a new major version", last(&failed(vec![key('q')], 24))));
+    out.push(("a version that wraps, of a plain update", last(&failed(vec![down, key('q')], 24))));
+    // No result yet.
+    let r = drive(&fakes(&d, &["fake-slow"]), vec![key('q')], &paths(&d), 0);
+    out.push(("a row with no result yet", frame_look(r.raw.split("\x1b[H").nth(1).unwrap())));
     // The last run's result, while its check is still out.
     let cache = d.0.join("last.json");
     let last = r#"{"fake-slow":{"Title":"Fake, slow","Installed":"16 packages","Latest":"10 newer","Update":true,"Counts":true,"Detail":"three of them are pinned","Warning":"close it first"}}"#;
