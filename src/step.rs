@@ -98,19 +98,25 @@ pub fn step<T>(name: &str, body: impl FnOnce() -> Result<T>) -> Result<T> {
     if tty {
         term::raw(&clear_frame(cur.p.lines));
     }
-    match out {
-        Ok(v) => {
+    let lines = match &out {
+        Ok(_) => {
             let parts: Vec<String> = cur.notes.into_iter().chain([term::elapsed(cur.p.start.elapsed())]).collect();
-            term::say(&format!("  {GREEN}✓{RESET} {name}  {DIM}{}{RESET}", parts.join(" · ")));
-            Ok(v)
+            vec![format!("  {GREEN}✓{RESET} {name}  {DIM}{}{RESET}", parts.join(" · "))]
         }
-        Err(e) => {
-            for l in failed_lines(name, &e, &cur.notes) {
-                term::say(&l);
-            }
-            Err(e)
-        }
+        Err(e) => failed_lines(name, e, &cur.notes),
+    };
+    for l in &lines {
+        term::say(l);
     }
+    #[cfg(test)]
+    SAID.with(|s| s.borrow_mut().extend(lines));
+    out
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The lines `step` printed on this thread, for a test to read.
+    static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// What a failed step prints: its name, the reason, the notes it set before it failed, then the
@@ -267,18 +273,24 @@ mod tests {
     #[test]
     fn notes_add_up_and_a_failed_step_shows_them() {
         let _steps = test_lock();
-        let notes = step("check", || {
+        SAID.with(|s| s.borrow_mut().clear());
+        let said = || SAID.with(|s| s.borrow_mut().drain(..).map(|l| term::strip_ansi(&l).trim().to_string()).collect::<Vec<_>>());
+        step("check", || {
             note("couldn't check whether the certificate was revoked (offline?)");
             note("couldn't check whether the certificate was revoked (offline?)");
             note("");
             note("signed by Acme");
-            Ok(current().lock().unwrap().as_ref().unwrap().notes.clone())
+            Ok(())
         })
         .unwrap();
-        assert_eq!(notes, ["couldn't check whether the certificate was revoked (offline?)", "signed by Acme"]);
-        let lines: Vec<String> =
-            failed_lines("stop", &anyhow::anyhow!("B is still running"), &["stopped A".into()]).iter().map(|l| term::strip_ansi(l)).collect();
-        assert_eq!(lines.iter().map(|l| l.trim()).collect::<Vec<_>>(), ["✗ stop", "B is still running", "stopped A"]);
+        let ok = said();
+        assert_eq!(ok.len(), 1, "{ok:?}");
+        assert!(ok[0].starts_with("✓ check  couldn't check whether the certificate was revoked (offline?) · signed by Acme · "), "{ok:?}");
+        let _ = step("stop", || -> Result<()> {
+            note("stopped A");
+            anyhow::bail!("B is still running")
+        });
+        assert_eq!(said(), ["✗ stop", "B is still running", "stopped A"]);
     }
 
     #[test]
