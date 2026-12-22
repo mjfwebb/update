@@ -197,7 +197,7 @@ impl Provider for Group {
         Ok(Found {
             detail: Some(behind.iter().map(|p| format!("{} {} → {}", p.id, p.version, p.available)).collect::<Vec<_>>().join(", ")),
             data: serde_json::json!({ "ids": behind.iter().map(|p| p.id.clone()).collect::<Vec<_>>() }),
-            warning: winget::source_warning(&l.failed_sources, mine.iter().copied()),
+            warning: winget::source_warning(&l.failed_sources),
             ..Found::counted(format!("{} packages", mine.len()), behind.len())
         })
     }
