@@ -899,6 +899,12 @@ fn cand(name: &str) -> crate::discover::Candidate {
 
 /// The discover picker driven by `keys`: what it returned and its last screen.
 fn drive_pick(cands: &[crate::discover::Candidate], keys: &[KeyCode]) -> (Option<Vec<usize>>, String) {
+    let (out, raw) = drive_pick_raw(cands, keys);
+    (out, crate::term::strip_ansi(&raw))
+}
+
+/// `drive_pick` with the last screen as it was written, colours and all.
+fn drive_pick_raw(cands: &[crate::discover::Candidate], keys: &[KeyCode]) -> (Option<Vec<usize>>, String) {
     let keys = RefCell::new(keys.iter().map(|&c| KeyEvent::new(c, KeyModifiers::NONE)).collect::<VecDeque<_>>());
     let last = Rc::new(RefCell::new(String::new()));
     let (l1, l2) = (last.clone(), last.clone());
@@ -910,7 +916,7 @@ fn drive_pick(cands: &[crate::discover::Candidate], keys: &[KeyCode]) -> (Option
         }),
         write: Box::new(move |t| {
             if t.contains("\x1b[H") {
-                *l1.borrow_mut() = crate::term::strip_ansi(t);
+                *l1.borrow_mut() = t.to_string();
             }
         }),
         size: Box::new(|| (80, 24)),
@@ -935,6 +941,141 @@ fn the_discover_picker_adds_the_selected_rows_or_the_one_under_the_cursor() {
     assert_eq!(drive_pick(&c, &[KeyCode::Char('a'), KeyCode::Enter]).0, Some(vec![0, 1, 2]));
     assert_eq!(drive_pick(&c, &[KeyCode::Char('a'), KeyCode::Char('n'), KeyCode::Up, KeyCode::Enter]).0, Some(vec![2]));
     assert_eq!(drive_pick(&c, &[KeyCode::Char(' '), KeyCode::Esc]).0, None);
+}
+
+/// A drawn line as its parts, each `colour[text]`: `*` after the colour for bold, and `/` with
+/// the background the part is on. Spaces at a part's end, and parts of spaces alone, are left out.
+fn look(line: &str) -> String {
+    const NAMES: [(&str, &str); 11] = [
+        ("white", pal::WHITE),
+        ("text", pal::TEXT),
+        ("dim", pal::DIM),
+        ("faint", pal::FAINT),
+        ("green", pal::GREEN),
+        ("amber", pal::AMBER),
+        ("red", pal::RED),
+        ("accent", pal::ACCENT),
+        ("onkey", pal::ON_KEY),
+        ("row", pal::ROW_BG),
+        ("panel", pal::PANEL_BG),
+    ];
+    let name = |code: &str, layer: u8| NAMES.iter().find(|(_, hex)| rgb(hex, layer) == format!("\x1b[{code}m")).map_or("?", |(n, _)| n);
+    let (mut fg, mut bold, mut bg) = ("none", false, None);
+    let mut out = String::new();
+    for piece in line.split("\x1b[").skip(1) {
+        // The letter that ends a sequence says what it is; only `m` sets a colour.
+        let end = piece.find(|c: char| c.is_ascii_alphabetic()).unwrap();
+        let (code, text) = (&piece[..end], &piece[end + 1..]);
+        match code {
+            _ if !piece[end..].starts_with('m') => {}
+            "0" => break,
+            "1" => bold = true,
+            "22" => bold = false,
+            "49" => bg = None,
+            c if c.starts_with("38;") => fg = name(c, 38),
+            c if c.starts_with("48;") => bg = Some(name(c, 48)),
+            c => panic!("an escape the menu does not write: {c}"),
+        }
+        if !text.trim().is_empty() {
+            out += &format!("{fg}{}{}[{}]", if bold { "*" } else { "" }, bg.map(|b| format!("/{b}")).unwrap_or_default(), text.trim_end());
+        }
+    }
+    out
+}
+
+/// The looks of the lines of the last frame that holds `marker`.
+fn looks(raw: &str, marker: &str) -> Vec<String> {
+    let frame = raw.rsplit("\x1b[H").find(|f| f.contains(marker)).unwrap_or_else(|| panic!("no frame with {marker}"));
+    frame.lines().map(look).collect()
+}
+
+/// Fails unless every line of `want` is a whole line of `got`.
+fn assert_looks(got: &[String], want: &[&str]) {
+    for w in want {
+        assert!(got.iter().any(|g| g == w), "no line looks like\n{w}\nin\n{}", got.join("\n"));
+    }
+}
+
+// One whole line of each kind on each screen, so a colour, a bold or a mark that changes fails here.
+#[test]
+fn each_kind_of_line_keeps_its_look() {
+    let d = Dir::new("menu-looks");
+    let ps = fakes(&d, &["fake-current", "fake-major", "fake-old", "fake-missing", "check-throws"]);
+    let sized = |ps: &[P], keys: Vec<KeyEvent>, width: usize| drive_sized(ps, keys, &paths(&d), width, 0, &mut Session::default()).raw;
+    // The list with two version columns: a row of each state, the first one selected.
+    let main = looks(&sized(&ps, vec![key(' '), key('q')], 100), "5 providers");
+    assert!(main.iter().any(|l| l.starts_with("accent*[update]dim[  5 providers]green*[2 updates]dim[ · checked ")), "{}", main.join("\n"));
+    assert_looks(
+        &main,
+        &[
+            "faint[      NAME          INSTALLED  AVAILABLE  STATUS]",
+            "accent*/row[❯]green/row[✓]white*/row[check-throws]dim/row[-]red/row[failed]",
+            "faint[·]text[fake-current]dim[2.0]faint[current]",
+            "faint[·]white*[fake-major]dim[1.0]amber*[2.0]amber[major update]amber*[ !]",
+            "faint[·]text[fake-missing]dim[-]text[3.0]dim[not installed]",
+            "faint[·]white*[fake-old]dim[1.0]green*[1.1]green[update]",
+            "white*/panel[check-throws]",
+            "dim/panel[  Status]red/panel[check failed: page layout changed]",
+            "onkey*/accent[ enter]white*[ update 1 selected]white*[space]dim[ select]white*[a]dim[ all updates]white*[n]dim[ none]white*[↑↓]dim[ move]white*[/]dim[ filter]",
+            "dim[d]dim[ disable]dim[e]dim[ enable (0 off)]dim[r]dim[ recheck]dim[l]dim[ last run]dim[+]dim[ add programs]dim[q]dim[ quit]",
+        ],
+    );
+    let single = looks(&sized(&fakes(&d, &["fake-old"]), vec![key('q')], 100), "1 provider");
+    assert!(single.iter().any(|l| l.starts_with("accent*[update]dim[  1 provider]green*[1 update]dim[ · checked ")), "{}", single.join("\n"));
+    // One version column, and the panel of a held row.
+    let one = looks(&sized(&fakes(&d, &["fake-long", "fake-major"]), vec![code(KeyCode::Down), key('q')], 67), "2 providers");
+    assert_looks(
+        &one,
+        &[
+            "faint[      NAME        VERSION                           STATUS]",
+            "accent*/row[❯]faint/row[·]white*/row[fake-major]dim/row[1.0 →]amber*/row[2.0]amber/row[major update]amber*/row[ !]",
+            "white*/panel[Fake, new major version]faint/panel[fake-major]",
+            "dim/panel[  Version]dim/panel[1.0 →]amber*/panel[2.0]",
+            "dim/panel[  Status]amber/panel[update available]",
+            "amber/panel[  !]amber/panel[major version 1 → 2, o for release notes; a]",
+            "dim/panel[  Source]text/panel[nowhere]",
+            "dim/panel[  Keys]white*/panel[o]dim/panel[ release notes]white*/panel[v]dim/panel[ pick a version]white*/panel[u]dim/panel[ uninstall]",
+        ],
+    );
+    // A row's versions.
+    let down = code(KeyCode::Down);
+    let versions = looks(&sized(&ps, vec![down, down, key('v'), code(KeyCode::Esc), key('q')], 100), "pick a version of");
+    assert_looks(
+        &versions,
+        &[
+            "accent*[update]dim[  pick a version of fake-major]dim[4 versions]",
+            "faint[    VERSION]",
+            "text[2.0]dim[latest]",
+            "accent*/row[❯]white*/row[1.0]green/row[installed]",
+            "white*/panel[Fake, new major version]faint/panel[fake-major]",
+            "dim/panel[  Installed]text/panel[1.0]dim/panel[   Latest]text/panel[2.0]",
+            "onkey*/accent[ enter]white*[ install fake-major 1.0]white*[↑↓]dim[ move]white*[esc]dim[ back]",
+        ],
+    );
+    // The disabled rows.
+    let off = looks(&sized(&ps, vec![key('d'), key('e'), code(KeyCode::Esc), key('q')], 100), "disabled providers");
+    assert_looks(
+        &off,
+        &[
+            "accent*[update]dim[  disabled providers]dim[1 disabled]",
+            "faint[    NAME          TITLE]",
+            "accent*/row[❯]white*/row[check-throws]dim/row[check-throws]",
+            "onkey*/accent[ enter]white*[ enable check-throws]white*[↑↓]dim[ move]white*[esc]dim[ back]",
+        ],
+    );
+    // The picker, with one row selected and the cursor on the other.
+    let (_, raw) = drive_pick_raw(&[cand("acme"), cand("fabrikam")], &[KeyCode::Char(' '), KeyCode::Down, KeyCode::Esc]);
+    assert_looks(
+        &looks(&raw, "add programs"),
+        &[
+            "accent*[update]dim[  add programs to your list]dim[2 found]",
+            "faint[      NAME      PROGRAM]",
+            "green[✓]white*[acme]text[acme title]",
+            "accent*/row[❯]faint/row[·]white*/row[fabrikam]text/row[fabrikam title]",
+            "onkey*/accent[ enter]white*[ add 1 selected]white*[space]dim[ select]white*[a]dim[ all]white*[n]dim[ none]white*[↑↓]dim[ move]",
+            "white*[esc]dim[ add nothing]",
+        ],
+    );
 }
 
 /// Sends `keys` at once, without waiting for checks, each after `gap`.
