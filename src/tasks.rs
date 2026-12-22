@@ -109,12 +109,12 @@ pub fn stopped_around(names: &[String], f: impl FnOnce() -> Result<()>) -> Resul
     stopped_around_with(names, &powershell, f)
 }
 
-/// The stop step's note. After a failed stop, a task not in `stopped` may still be running, so
-/// "was not running" is said only of a stop that worked.
-fn stop_note(stopped: &[String], failed: bool) -> Option<String> {
+/// The stop step's note, for a stop of `count` tasks. After a failed stop, a task not in
+/// `stopped` may still be running, so "not running" is said only of a stop that worked.
+fn stop_note(stopped: &[String], count: usize, failed: bool) -> Option<String> {
     match (stopped.is_empty(), failed) {
         (false, _) => Some(format!("stopped {}", stopped.join(", "))),
-        (true, false) => Some("was not running".into()),
+        (true, false) => Some(if count == 1 { "was not running" } else { "none was running" }.into()),
         (true, true) => None,
     }
 }
@@ -133,7 +133,7 @@ fn stopped_around_with(names: &[String], run: &dyn Fn(Op, &[String]) -> Result<D
             }
         };
         stopped = done.iter().filter_map(|&i| names.get(i).cloned()).collect();
-        if let Some(n) = stop_note(&stopped, error.is_some()) {
+        if let Some(n) = stop_note(&stopped, names.len(), error.is_some()) {
             step::note(n);
         }
         match error {
@@ -264,10 +264,11 @@ mod tests {
     #[test]
     fn a_failed_stop_never_says_a_task_was_not_running() {
         let a = vec![r"\a\one".to_string()];
-        assert_eq!(stop_note(&[], false).as_deref(), Some("was not running"));
-        assert_eq!(stop_note(&[], true), None);
-        assert_eq!(stop_note(&a, true).as_deref(), Some(r"stopped \a\one"));
-        assert_eq!(stop_note(&a, false).as_deref(), Some(r"stopped \a\one"));
+        assert_eq!(stop_note(&[], 1, false).as_deref(), Some("was not running"));
+        assert_eq!(stop_note(&[], 2, false).as_deref(), Some("none was running"));
+        assert_eq!(stop_note(&[], 2, true), None);
+        assert_eq!(stop_note(&a, 2, true).as_deref(), Some(r"stopped \a\one"));
+        assert_eq!(stop_note(&a, 2, false).as_deref(), Some(r"stopped \a\one"));
     }
 
     #[test]
