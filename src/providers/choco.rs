@@ -37,6 +37,12 @@ pub(super) fn parse_outdated(lines: &[String]) -> Vec<Behind> {
 /// enhanced exit codes on) says there was nothing left to upgrade.
 const UPGRADE_OK: [i32; 4] = [0, 2, 1641, 3010];
 
+/// choco warns and goes on when a source can't be reached, and with `--ignore-unfound` it then
+/// lists nothing, the same as when every package is current.
+fn unreachable(out: &[String]) -> Option<String> {
+    out.iter().any(|l| l.contains("Unable to connect to source")).then(|| "couldn't reach a Chocolatey source, so a newer version may be missing".to_string())
+}
+
 /// What a failed upgrade says. update never asks for admin rights for choco: the admin run would
 /// still read a user's ChocolateyInstall and could start from a folder a user can write.
 fn upgrade_failed(code: i32, elevated: bool) -> String {
@@ -54,12 +60,13 @@ impl Provider for Choco {
             return Ok(Found::default());
         }
         // Exit code 2 says some are outdated, when the enhanced exit codes feature is on.
-        let behind = parse_outdated(&tool::run_ok("choco", &["outdated", "-r", "--ignore-unfound"], &[0, 2])?);
+        let out = tool::run_ok("choco", &["outdated", "-r", "--ignore-unfound"], &[0, 2])?;
+        let behind = parse_outdated(&out);
         // A folder for each installed package: `choco list` lists the online feed before
         // Chocolatey 2.
         let root = std::env::var_os("ChocolateyInstall").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\ProgramData\chocolatey".into());
         let count = std::fs::read_dir(root.join("lib")).map(|d| d.flatten().filter(|e| e.path().is_dir()).count()).unwrap_or(0);
-        Ok(behind_set(format!("{count} packages"), &behind))
+        Ok(Found { warning: unreachable(&out), ..behind_set(format!("{count} packages"), &behind) })
     }
 
     /// One `choco upgrade` for every package, at this process's own level.
@@ -98,6 +105,13 @@ mod tests {
         // The documented `choco outdated -r` shape; choco isn't installed on the PC that wrote this.
         let l = lines("git|2.44.0|2.47.1|false\n7zip|23.1.0|24.9.0|true\nnodejs|22.1.0|22.1.0|false\n-x|1|2|false\nChocolatey v2.4.1\nbad line\n");
         assert_eq!(parse_outdated(&l), [Behind { name: "git".into(), have: "2.44.0".into(), latest: "2.47.1".into(), install: "git".into() }]);
+    }
+
+    #[test]
+    fn a_source_choco_couldnt_reach_gives_a_warning() {
+        // The text of choco's own message; choco isn't installed on the PC that wrote this.
+        assert_eq!(unreachable(&lines("git|2.44.0|2.47.1|false\n")), None);
+        assert!(unreachable(&lines("Unable to connect to source 'https://community.chocolatey.org/api/v2/':\n")).is_some());
     }
 
     #[test]

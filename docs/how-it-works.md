@@ -10,13 +10,13 @@ What each kind checks and runs:
 
 | Kind | Checks | Installs |
 | --- | --- | --- |
-| `winget` | `winget list`, or Windows' program list with `registry_name` | `winget upgrade --silent`; an MSI that needs admin rights runs again as administrator |
+| `winget` | `winget list`, or Windows' program list with `registry_name`. winget lists from its last saved index when it can't refresh a source, so the row (and a `winget-group` row) warns then | `winget upgrade --silent`; an MSI that needs admin rights runs again as administrator |
 | `winget-group` | every package matching `ids` or `id_patterns` | each package behind, one step each |
 | `scoop` | scoop's folders, after pulling buckets older than 15 minutes | `scoop update`, then `scoop cleanup --cache` |
 | `npm` | `npm ls -g` and `npm view` | `npm i -g <package>@latest` |
 | `cargo-tools` | crates.io, for each `cargo install` | `cargo binstall --locked` |
 | `go-tools` | the Go module proxy, for each exe in `~\go\bin` | `go install <pkg>@latest` |
-| `choco` | `choco outdated`; a pinned package is left alone | one `choco upgrade -y` for all of them, at update's own level: a Chocolatey for the whole machine needs update run as administrator |
+| `choco` | `choco outdated`; a pinned package is left alone. choco lists nothing when it can't reach a source, so the row warns then | one `choco upgrade -y` for all of them, at update's own level: a Chocolatey for the whole machine needs update run as administrator |
 | `pipx` | `pipx list --outdated`, without the tools it marks pinned | `pipx upgrade <tool>`; a tool it keeps where it is (a lock, a cooldown) says so |
 | `uv-tools` | `uv tool list --outdated` | `uv tool upgrade <tool>`; a tool it keeps where it is (a version spec) says so |
 | `rustup` | `rustup check`, which ignores components: a nightly that lacks one you have stays offered | `rustup update <toolchain>` for each, then `rustup self update`; a nightly rustup keeps where it is, or moves short of the newest, says which components were missing |

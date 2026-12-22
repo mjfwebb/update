@@ -34,36 +34,60 @@ pub struct Package {
     pub source: String,
 }
 
-/// Every package winget lists. One `winget list` serves every check: the first runs it and
-/// caches it for two minutes, the others wait and read the cache. Installs clear the cache.
+/// `winget list`'s rows, and a warning when winget couldn't refresh a source.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Listing {
+    pub rows: Vec<Package>,
+    #[serde(default)]
+    pub warning: Option<String>,
+}
+
+/// Every package winget lists.
 pub fn table() -> Result<Vec<Package>> {
+    Ok(listing()?.rows)
+}
+
+/// Every package winget lists, with the source warning. One `winget list` serves every check:
+/// the first runs it and caches it for two minutes, the others wait and read the cache.
+/// Installs clear the cache.
+pub fn listing() -> Result<Listing> {
     static LOCK: Mutex<()> = Mutex::new(());
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let f = crate::state::winget_list();
-    if let Some(rows) = cached(&f) {
-        return Ok(rows);
+    if let Some(l) = cached(&f) {
+        return Ok(l);
     }
     let mut args = vec!["list"];
     args.extend(COMMON);
     // Under a limit even inside an install (a check after a failed upgrade, the scope of a
     // version install), where a run with none would show the whole list live and could wait forever.
-    let rows = parse_list(&tool::with_default_limit(crate::providers::CHECK_LIMIT, || tool::run("winget", &args))?);
+    let out = tool::with_default_limit(crate::providers::CHECK_LIMIT, || tool::run("winget", &args))?;
+    let rows = parse_list(&out);
     if rows.is_empty() {
         bail!("winget list printed no table");
     }
-    let _ = crate::state::write_json(&f, &rows);
-    Ok(rows)
+    let l = Listing { rows, warning: source_warning(&out) };
+    let _ = crate::state::write_json(&f, &l);
+    Ok(l)
+}
+
+/// When winget can't refresh a source it warns and lists from the index it saved last, which
+/// can be old, so a program can show as current while a newer version is out.
+fn source_warning(out: &[String]) -> Option<String> {
+    out.iter()
+        .any(|l| l.contains("Failed in attempting to update the source") || l.contains("Failed when searching source"))
+        .then(|| "winget couldn't refresh its sources, so a newer version may be missing".to_string())
 }
 
 /// The rows of the cache file when it is under two minutes old. Any process of the user can
 /// write it, so the rows are cleaned as freshly parsed ones are.
-fn cached(f: &std::path::Path) -> Option<Vec<Package>> {
+fn cached(f: &std::path::Path) -> Option<Listing> {
     let m = std::fs::metadata(f).ok()?;
     if !m.modified().ok()?.elapsed().is_ok_and(|age| age < Duration::from_secs(120)) {
         return None;
     }
-    let rows = crate::state::read_json::<Vec<Package>>(f).ok().flatten()?;
-    Some(rows.into_iter().map(Package::sanitized).collect())
+    let l = crate::state::read_json::<Listing>(f).ok().flatten()?;
+    Some(Listing { rows: l.rows.into_iter().map(Package::sanitized).collect(), warning: l.warning.map(|w| crate::term::sanitize(&w)) })
 }
 
 impl Package {
@@ -123,7 +147,12 @@ pub fn parse_list(lines: &[String]) -> Vec<Package> {
 /// The check of a winget package. `any_major`: the program's major version is not a
 /// compatibility promise (a program numbered by year).
 pub fn check(id: &str, any_major: bool) -> Result<Found> {
-    Ok(check_in(&table()?, id, any_major))
+    let l = listing()?;
+    let mut f = check_in(&l.rows, id, any_major);
+    if let Some(w) = l.warning {
+        f.add_warning(w);
+    }
+    Ok(f)
 }
 
 pub fn check_in(table: &[Package], id: &str, any_major: bool) -> Found {
@@ -512,10 +541,22 @@ Some ARP thing       ARP-Machine-X64-x     Unknown
     fn cached_rows_are_sanitized_on_read() {
         let f = std::env::temp_dir().join(format!("update-winget-cache-{}.json", std::process::id()));
         let row = Package { id: "a.b\u{1b}]0;x\u{7}".into(), version: "1\u{202e}2".into(), name: "n".into(), ..Default::default() };
-        crate::state::write_json(&f, &vec![row]).unwrap();
-        let rows = cached(&f).unwrap();
+        crate::state::write_json(&f, &Listing { rows: vec![row], warning: Some("w\u{1b}[2J".into()) }).unwrap();
+        let l = cached(&f).unwrap();
         let _ = std::fs::remove_file(&f);
-        assert_eq!((rows[0].id.as_str(), rows[0].version.as_str()), ("a.b]0;x", "12"));
+        assert_eq!((l.rows[0].id.as_str(), l.rows[0].version.as_str()), ("a.b]0;x", "12"));
+        assert_eq!(l.warning.as_deref(), Some("w"));
+    }
+
+    #[test]
+    fn a_source_winget_couldnt_refresh_gives_a_warning() {
+        let ok = lines("Name   Id      Version Available Source\n------------------------------------\nacme   acme.x  1.0     1.1       winget");
+        assert_eq!(source_warning(&ok), None);
+        for failed in ["Failed in attempting to update the source: winget", "Failed when searching source; results will not be included: msstore"] {
+            let mut out = lines(failed);
+            out.extend(ok.clone());
+            assert!(source_warning(&out).unwrap().contains("couldn't refresh"), "{failed}");
+        }
     }
 
     #[test]

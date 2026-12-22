@@ -190,12 +190,13 @@ impl Provider for Group {
     }
 
     fn check(&self) -> Result<Found> {
-        let t = winget::table()?;
-        let mine = self.mine(&t);
+        let l = winget::listing()?;
+        let mine = self.mine(&l.rows);
         let behind: Vec<_> = mine.iter().filter(|p| !p.available.is_empty()).collect();
         Ok(Found {
             detail: Some(behind.iter().map(|p| format!("{} {} → {}", p.id, p.version, p.available)).collect::<Vec<_>>().join(", ")),
             data: serde_json::json!({ "ids": behind.iter().map(|p| p.id.clone()).collect::<Vec<_>>() }),
+            warning: l.warning,
             ..Found::counted(format!("{} packages", mine.len()), behind.len())
         })
     }
