@@ -106,11 +106,12 @@ impl Provider for Winget {
             // of programs and the latest from `winget show`.
             Some(re) => {
                 let app = sys::installed_programs(re, true, true).into_iter().next();
-                let latest = winget::shown_version(&self.id)?;
+                let (latest, warning) = winget::shown_version(&self.id)?;
                 let mut f = Found {
                     update: app.as_ref().is_some_and(|a| check::newer(&latest, &a.version)),
                     installed: app.map(|a| a.version),
                     latest: Some(latest),
+                    warning,
                     ..Default::default()
                 };
                 f.hold_major(self.any_major);
@@ -190,12 +191,13 @@ impl Provider for Group {
     }
 
     fn check(&self) -> Result<Found> {
-        let t = winget::table()?;
-        let mine = self.mine(&t);
+        let l = winget::listing()?;
+        let mine = self.mine(&l.rows);
         let behind: Vec<_> = mine.iter().filter(|p| !p.available.is_empty()).collect();
         Ok(Found {
             detail: Some(behind.iter().map(|p| format!("{} {} → {}", p.id, p.version, p.available)).collect::<Vec<_>>().join(", ")),
             data: serde_json::json!({ "ids": behind.iter().map(|p| p.id.clone()).collect::<Vec<_>>() }),
+            warning: winget::source_warning(&l.failed_sources),
             ..Found::counted(format!("{} packages", mine.len()), behind.len())
         })
     }

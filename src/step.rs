@@ -100,7 +100,7 @@ pub fn step<T>(name: &str, body: impl FnOnce() -> Result<T>) -> Result<T> {
     }
     let lines = match &out {
         Ok(_) => {
-            let parts: Vec<String> = cur.notes.into_iter().chain([term::elapsed(cur.p.start.elapsed())]).collect();
+            let parts: Vec<String> = cur.notes.iter().map(|n| term::path_links(n)).chain([term::elapsed(cur.p.start.elapsed())]).collect();
             vec![format!("  {GREEN}✓{RESET} {name}  {DIM}{}{RESET}", parts.join(" · "))]
         }
         Err(e) => failed_lines(name, e, &cur.notes),
@@ -123,7 +123,7 @@ thread_local! {
 /// error's detail lines.
 fn failed_lines(name: &str, e: &anyhow::Error, notes: &[String]) -> Vec<String> {
     let mut out = vec![format!("  {RED}✗{RESET} {name}"), format!("    {RED}{}{RESET}", reason(e))];
-    out.extend(notes.iter().map(|n| format!("    {DIM}{n}{RESET}")));
+    out.extend(notes.iter().map(|n| format!("    {DIM}{}{RESET}", term::path_links(n))));
     if let Some(d) = e.chain().find_map(|c| c.downcast_ref::<Detailed>()) {
         out.extend(d.detail.iter().map(|line| format!("    {DIM}{}{RESET}", term::path_links(&term::sanitize(line)))));
     }
@@ -291,6 +291,25 @@ mod tests {
             anyhow::bail!("B is still running")
         });
         assert_eq!(said(), ["✗ stop", "B is still running", "stopped A"]);
+    }
+
+    #[test]
+    fn a_path_in_a_note_is_a_link_under_a_tick_or_a_cross() {
+        let _steps = test_lock();
+        SAID.with(|s| s.borrow_mut().clear());
+        let link = "\x1b]8;;file:///C:/logs/x.log\x1b\\";
+        step("ok", || {
+            note(r"log: C:\logs\x.log");
+            Ok(())
+        })
+        .unwrap();
+        let _ = step("bad", || -> Result<()> {
+            note(r"log: C:\logs\x.log");
+            anyhow::bail!("failed")
+        });
+        let lines = SAID.with(|s| s.borrow_mut().drain(..).collect::<Vec<_>>());
+        assert!(lines[0].contains(link), "{lines:?}");
+        assert!(lines[3].contains(link), "{lines:?}");
     }
 
     #[test]

@@ -207,7 +207,8 @@ fn yes() -> bool {
     true
 }
 
-/// The longest a lookup outside a check waits for a tool: a version list, a release notes link.
+/// The longest a lookup outside a check waits for a tool: a version list, a release notes link,
+/// the event log entry of a failed MSI install.
 pub const LOOKUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Runs a lookup under LOOKUP_LIMIT, on this thread and the threads it starts with
