@@ -13,16 +13,21 @@ pub(super) mod pal {
     pub const WHITE: &str = "F0F6FC";
     pub const TEXT: &str = "C9D1D9";
     pub const DIM: &str = "8B949E";
-    pub const FAINT: &str = "6E7681";
+    pub const FAINT: &str = "7D8590";
     pub const GREEN: &str = "7EE787";
     pub const AMBER: &str = "F2CC60";
     pub const RED: &str = "FF7B72";
-    pub const ROW_BG: &str = "1F2630";
+    /// The program's name, the cursor and the key Enter.
+    pub const ACCENT: &str = "79C0FF";
+    /// Text on a filled key.
+    pub const ON_KEY: &str = "0D1117";
+    pub const ROW_BG: &str = "1C2A40";
     pub const PANEL_BG: &str = "161B22";
 }
 
-pub(super) const PREFIX: usize = 8;
-/// Below this width the version column goes, and the title is shorter.
+/// The columns before a row's name: the cursor and the selected mark.
+pub(super) const PREFIX: usize = 6;
+/// Below this width the version columns go, and the title line loses its count of rows.
 pub(super) const NARROW: usize = 60;
 /// The name column's cap: a longer name ends in …, and the details panel has it whole.
 pub(super) const NAME_MAX: usize = 20;
@@ -32,7 +37,7 @@ pub(super) fn name_width<'a>(names: impl Iterator<Item = &'a String>) -> usize {
 }
 
 /// The details panel's label column.
-pub(super) const LABEL: &str = "Version:  ";
+pub(super) const LABEL: &str = "Version   ";
 
 /// The first row of a scrolled list, moved as little as it takes to keep `cursor` in view.
 pub(super) fn scroll(top: usize, cursor: usize, visible: usize, n: usize) -> usize {
@@ -41,14 +46,37 @@ pub(super) fn scroll(top: usize, cursor: usize, visible: usize, n: usize) -> usi
     top.min(n.saturating_sub(visible))
 }
 
-/// A segment of a screen line: text, colour, bold.
-pub(super) type Seg = (String, &'static str, bool);
+/// A segment of a screen line: text, colour, bold, and a background of its own for a filled key.
+#[derive(Clone)]
+pub(super) struct Seg {
+    pub(super) t: String,
+    pub(super) c: &'static str,
+    pub(super) b: bool,
+    pub(super) bg: Option<&'static str>,
+}
 
 pub(super) fn seg(t: impl Into<String>, c: &'static str) -> Seg {
-    (t.into(), c, false)
+    Seg { t: t.into(), c, b: false, bg: None }
 }
 pub(super) fn bold(t: impl Into<String>, c: &'static str) -> Seg {
-    (t.into(), c, true)
+    Seg { t: t.into(), c, b: true, bg: None }
+}
+/// A key as a filled block of colour `bg`.
+pub(super) fn filled(key: &str, bg: &'static str) -> Seg {
+    Seg { t: format!(" {key} "), c: pal::ON_KEY, b: true, bg: Some(bg) }
+}
+
+/// How a key shows in the key bar.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Key {
+    /// What Enter does: a filled key and bold text.
+    Main,
+    /// Enter when it would do nothing.
+    Off,
+    /// A key of the list: bold, its text dim.
+    Strong,
+    /// A key used less often: all dim.
+    Quiet,
 }
 
 pub(super) fn rgb(hex: &str, layer: u8) -> String {
@@ -65,6 +93,19 @@ pub(super) fn cell(text: &str, size: usize) -> String {
     format!("{t}{}", " ".repeat(pad))
 }
 
+/// One table cell of `size` columns from parts of different colours, cut as `cell` cuts.
+pub(super) fn cells(parts: &[Seg], size: usize) -> Vec<Seg> {
+    let whole: String = parts.iter().map(|p| p.t.as_str()).collect();
+    let text = cell(&whole, size);
+    let mut chars = text.chars();
+    // `cell` cut the text in columns; each part gets its own characters back.
+    let own = |p: &Seg| p.t.chars().count(); // allowed: a count of characters to hand back, not a width
+    let mut out: Vec<Seg> = parts.iter().map(|p| Seg { t: chars.by_ref().take(own(p)).collect(), ..p.clone() }).collect();
+    // The padding, and all of it when there are no parts.
+    out.push(seg(chars.collect::<String>(), pal::TEXT));
+    out
+}
+
 /// Splits "a, b, c" into lines of at most `size` columns, breaking after commas.
 pub(super) fn wrap_commas(text: &str, size: usize) -> Vec<String> {
     wrap_at(text, size, ", ")
@@ -72,11 +113,6 @@ pub(super) fn wrap_commas(text: &str, size: usize) -> Vec<String> {
 
 pub(super) fn wrap_words(text: &str, size: usize) -> Vec<String> {
     wrap_at(text, size, " ")
-}
-
-/// Breaks "a · b · c" after a dot, so no line starts with one.
-pub(super) fn wrap_dots(text: &str, size: usize) -> Vec<String> {
-    wrap_at(text, size, " · ")
 }
 
 pub(super) fn wrap_at(text: &str, size: usize, sep: &str) -> Vec<String> {
@@ -129,7 +165,7 @@ impl Screen {
             s += &rgb(bg, 48);
         }
         let mut used = 0;
-        for (t, c, b) in segs {
+        for Seg { t, c, b, bg: own } in segs {
             if t.is_empty() {
                 continue;
             }
@@ -144,7 +180,11 @@ impl Screen {
             s += &rgb(c, 38);
             s += if *b { "\x1b[1m" } else { "\x1b[22m" };
             used += crate::term::cols(&t);
-            s += &t;
+            match own {
+                // A filled key, then back to the line's own background.
+                Some(own) => s += &format!("{}{t}{}", rgb(own, 48), bg.map_or("\x1b[49m".to_string(), |bg| rgb(bg, 48))),
+                None => s += &t,
+            }
         }
         s += &" ".repeat(inner - used);
         s += "\x1b[0m";
@@ -152,37 +192,53 @@ impl Screen {
         s
     }
 
-    /// The key bar as a grid of cells of one width, so a narrower window moves a whole cell to
-    /// the next row and never cuts one.
-    pub(super) fn key_bar(&self, pairs: &[(&str, String)]) -> Vec<String> {
-        let cell_w = pairs.iter().map(|(k, what)| crate::term::cols(k) + crate::term::cols(what) + 2).max().unwrap_or(1) + 2;
-        let per_row = (self.w.saturating_sub(1) / cell_w).max(1);
-        pairs
-            .chunks(per_row)
-            .map(|row| {
-                let mut segs = vec![seg(" ", pal::DIM)];
-                for (k, what) in row {
-                    segs.push(bold(format!(" {k}"), pal::WHITE));
-                    segs.push(seg(cell(&format!(" {what}"), cell_w - crate::term::cols(k) - 1), pal::DIM));
-                }
-                self.line(&segs, Some(pal::PANEL_BG), 0)
-            })
-            .collect()
+    /// The key bar: each key and what it does, one after the other. A key that does not fit the
+    /// line goes whole to the next one, so a narrower window gives more lines and cuts nothing.
+    pub(super) fn key_bar(&self, keys: &[(Key, &str, String)]) -> Vec<String> {
+        const INDENT: usize = 2;
+        const GAP: usize = 3;
+        let mut rows = vec![vec![seg(" ".repeat(INDENT), pal::DIM)]];
+        let mut used = INDENT;
+        for (kind, k, what) in keys {
+            let filled_key = matches!(kind, Key::Main | Key::Off);
+            let need = crate::term::cols(k) + if filled_key { 2 } else { 0 } + 1 + crate::term::cols(what);
+            // The indent is kept free at the right end too.
+            if used > INDENT && used + GAP + need + INDENT > self.w {
+                rows.push(vec![seg(" ".repeat(INDENT), pal::DIM)]);
+                used = INDENT;
+            }
+            let row = rows.last_mut().unwrap();
+            if used > INDENT {
+                row.push(seg(" ".repeat(GAP), pal::DIM));
+                used += GAP;
+            }
+            match kind {
+                Key::Main => row.extend([filled(k, pal::ACCENT), bold(format!(" {what}"), pal::WHITE)]),
+                Key::Off => row.extend([filled(k, pal::FAINT), seg(format!(" {what}"), pal::DIM)]),
+                Key::Strong => row.extend([bold(*k, pal::WHITE), seg(format!(" {what}"), pal::DIM)]),
+                Key::Quiet => row.push(seg(format!("{k} {what}"), pal::DIM)),
+            }
+            used += need;
+        }
+        rows.iter().map(|r| self.line(r, None, 0)).collect()
     }
 
     /// The top of a screen: a blank line, "update" and `what`, with `right` (a count, or a
     /// message) at the right end, and a blank line. A `right` too long for the title line goes
     /// on lines of its own below it, wrapped, never cut.
-    pub(super) fn head(&self, what: &str, right: &str) -> Vec<String> {
+    pub(super) fn head(&self, what: &str, right: &[Seg]) -> Vec<String> {
         let room = self.w.saturating_sub(4);
         let left = "update".len() + crate::term::cols(what);
+        let text: String = right.iter().map(|r| r.t.as_str()).collect();
+        let mut title = vec![bold("update", pal::ACCENT), seg(what, pal::DIM)];
         let mut lines = vec![String::new()];
-        if left + 1 + crate::term::cols(right) <= room {
-            let gap = " ".repeat(room - left - crate::term::cols(right));
-            lines.push(self.line(&[bold("update", pal::WHITE), seg(what, pal::DIM), seg(gap, pal::DIM), seg(right, pal::DIM)], None, 2));
+        if left + 1 + crate::term::cols(&text) <= room {
+            title.push(seg(" ".repeat(room - left - crate::term::cols(&text)), pal::DIM));
+            title.extend(right.iter().cloned());
+            lines.push(self.line(&title, None, 2));
         } else {
-            lines.push(self.line(&[bold("update", pal::WHITE), seg(what, pal::DIM)], None, 2));
-            lines.extend(crate::term::fit(right, room, Some(0)).iter().map(|l| self.line(&[seg(l.as_str(), pal::DIM)], None, 2)));
+            lines.push(self.line(&title, None, 2));
+            lines.extend(crate::term::fit(&text, room, Some(0)).iter().map(|l| self.line(&[seg(l.as_str(), pal::DIM)], None, 2)));
         }
         lines.push(String::new());
         lines

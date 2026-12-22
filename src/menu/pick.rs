@@ -37,9 +37,9 @@ pub fn pick(cands: &[Candidate], mut io: Io, config: &Path) -> Option<Vec<usize>
 fn frame(s: &Screen, cands: &[Candidate], sel: &[bool], cursor: usize, top: &mut usize, config: &Path) -> String {
     let n = cands.len();
     let picked = sel.iter().filter(|x| **x).count();
-    let mut lines = s.head(if s.w < NARROW { "" } else { " · add programs to your list" }, &format!("{n} found"));
+    let mut lines = s.head(if s.w < NARROW { "" } else { "  add programs to your list" }, &[seg(format!("{n} found"), pal::DIM)]);
     let name_w = name_width(cands.iter().map(|c| &c.name));
-    lines.push(s.line(&[seg(format!("{}{}PROGRAM", " ".repeat(PREFIX), cell("NAME", name_w)), pal::DIM)], None, 0));
+    lines.push(s.line(&[seg(format!("{}{}PROGRAM", " ".repeat(PREFIX), cell("NAME", name_w)), pal::FAINT)], None, 0));
 
     // The details panel: what the row is, and the exact text it adds.
     let c = &cands[cursor];
@@ -50,12 +50,12 @@ fn frame(s: &Screen, cands: &[Candidate], sel: &[bool], cursor: usize, top: &mut
 
     let enter = if picked > 0 { format!("add {picked} selected") } else { format!("add {}", c.name) };
     let footer = s.key_bar(&[
-        ("enter", enter),
-        ("space", "select".into()),
-        ("a", "all".into()),
-        ("n", "none".into()),
-        ("↑↓", "move".into()),
-        ("esc", "add nothing".into()),
+        (Key::Main, "enter", enter),
+        (Key::Strong, "space", "select".into()),
+        (Key::Strong, "a", "all".into()),
+        (Key::Strong, "n", "none".into()),
+        (Key::Strong, "↑↓", "move".into()),
+        (Key::Strong, "esc", "add nothing".into()),
     ]);
 
     let fixed = lines.len() + 2 + panel.len() + footer.len();
@@ -65,9 +65,9 @@ fn frame(s: &Screen, cands: &[Candidate], sel: &[bool], cursor: usize, top: &mut
         let here = i == cursor;
         let segs = vec![
             seg(" ", pal::TEXT),
-            bold(if here { "❯" } else { " " }, pal::GREEN),
+            bold(if here { "❯" } else { " " }, pal::ACCENT),
             seg(" ", pal::TEXT),
-            seg(if sel[i] { "[x]" } else { "[ ]" }, if sel[i] { pal::GREEN } else { pal::FAINT }),
+            if sel[i] { seg("✓", pal::GREEN) } else { seg("·", pal::FAINT) },
             seg("  ", pal::TEXT),
             bold(cell(&c.name, name_w), pal::WHITE),
             seg(c.title.clone(), pal::TEXT),

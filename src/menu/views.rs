@@ -6,12 +6,31 @@ use super::*;
 /// "2.47.1 → 2.56.1.2" when there is an update, else the installed version. A row of several
 /// programs gives counts instead ("16 packages", "10 newer"): it shows only the newer count.
 pub(super) fn version_text(c: &Check) -> String {
+    version_parts(c, pal::DIM).iter().map(|p| p.t.as_str()).collect()
+}
+
+/// `version_text` in its colours: the version there is now dim, the newer one bold. A version
+/// with nothing newer is in `plain`.
+fn version_parts(c: &Check, plain: &'static str) -> Vec<Seg> {
     let have = c.installed_text().unwrap_or_else(|| "-".into());
     match (&c.latest, c.update) {
-        (Some(l), true) if c.counts => l.clone(),
-        (Some(l), true) => format!("{have} → {l}"),
-        _ => have.to_string(),
+        (Some(l), true) if c.counts => vec![bold(l.clone(), check_color(c))],
+        (Some(l), true) => vec![seg(format!("{have} → "), pal::DIM), bold(l.clone(), check_color(c))],
+        _ => vec![seg(have, plain)],
     }
+}
+
+/// What the AVAILABLE column holds: the newer version, or the one an install would bring.
+fn available(c: &Check) -> &str {
+    match c.state() {
+        State::Update | State::NotInstalled => c.latest.as_deref().unwrap_or(""),
+        State::CheckFailed | State::Unknown | State::Current => "",
+    }
+}
+
+/// Whether the a key leaves this row's update out: a new major version.
+fn held(c: &Check) -> bool {
+    c.state() == State::Update && !c.select
 }
 
 pub(super) fn state_color(s: State) -> &'static str {
@@ -22,21 +41,100 @@ pub(super) fn state_color(s: State) -> &'static str {
     }
 }
 
-/// The row's one-word status; the details panel has the long one.
+/// The colour of a check's state: an update the a key leaves out is amber, not green.
+fn check_color(c: &Check) -> &'static str {
+    if held(c) { pal::AMBER } else { state_color(c.state()) }
+}
+
+/// The row's short status; the details panel has the long one.
 pub(super) fn short_status(c: &Check) -> (&'static str, &'static str) {
-    let s = c.state();
-    let word = match s {
+    let word = match c.state() {
         State::CheckFailed => "failed",
+        State::Update if held(c) => "major update",
         State::Update => "update",
         State::NotInstalled => "not installed",
         State::Unknown => "unknown",
         State::Current => "current",
     };
-    (word, state_color(s))
+    (word, if c.state() == State::Current { pal::FAINT } else { check_color(c) })
 }
 
 pub(super) fn long_status(c: &Check) -> (String, &'static str) {
-    (c.state_text(), state_color(c.state()))
+    (c.state_text(), check_color(c))
+}
+
+/// How the list shows versions. Two columns need the most room; a narrow window shows none,
+/// and the details panel still has them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Versions {
+    /// INSTALLED and AVAILABLE, with their widths.
+    Two(usize, usize),
+    /// One "a → b" column.
+    One(usize),
+    None,
+}
+
+/// The widest status with its warning mark ("not installed !").
+const STATUS_W: usize = 15;
+
+impl Versions {
+    /// The widest layout that fits `w` columns beside a name column of `name_w`.
+    pub(super) fn pick<'a>(checks: impl Iterator<Item = &'a Check> + Clone, name_w: usize, w: usize) -> Versions {
+        if w < NARROW {
+            return Versions::None;
+        }
+        let widest = |text: &dyn Fn(&Check) -> String, head: &str| checks.clone().map(|c| crate::term::cols(&text(c))).max().unwrap_or(0).max(head.len()) + 2;
+        let installed = widest(&|c| c.installed_text().unwrap_or_else(|| "-".into()), "INSTALLED");
+        let newer = widest(&|c| available(c).to_string(), "AVAILABLE");
+        if PREFIX + name_w + installed + newer + STATUS_W <= w {
+            return Versions::Two(installed, newer);
+        }
+        // The one column takes what the name and the status leave.
+        let room = w.saturating_sub(PREFIX + name_w + STATUS_W).max(9);
+        Versions::One(widest(&version_text, "VERSION").min(room))
+    }
+
+    fn heads(self) -> String {
+        match self {
+            Versions::Two(a, b) => cell("INSTALLED", a) + &cell("AVAILABLE", b),
+            Versions::One(a) => cell("VERSION", a),
+            Versions::None => String::new(),
+        }
+    }
+
+    /// A row's version cells. `fresh` is false for the last run's result, which is all faint.
+    fn cells(self, c: Option<&Check>, fresh: bool) -> Vec<Seg> {
+        let (a, b) = match self {
+            Versions::Two(a, b) => (a, b),
+            Versions::One(a) => (a, 0),
+            Versions::None => return Vec::new(),
+        };
+        let Some(c) = c else { return vec![seg(cell("…", a + b), pal::FAINT)] };
+        let mut out = match self {
+            Versions::Two(..) => {
+                let newer = cell(available(c), b);
+                let newer = if c.update { bold(newer, check_color(c)) } else { seg(newer, pal::TEXT) };
+                vec![seg(cell(&c.installed_text().unwrap_or_else(|| "-".into()), a), pal::DIM), newer]
+            }
+            _ => cells(&version_parts(c, pal::DIM), a),
+        };
+        if !fresh {
+            out.iter_mut().for_each(|s| (s.c, s.b) = (pal::FAINT, false));
+        }
+        out
+    }
+}
+
+/// A screen's details panel starts with the row's title, and its name at the right end when
+/// the two differ and both fit.
+pub(super) fn panel_title(s: &Screen, title: &str, name: &str) -> Vec<Seg> {
+    // The panel's margin and its indent, on both sides.
+    let inner = s.w.saturating_sub(8);
+    let mut segs = vec![seg("  ", pal::TEXT), bold(title, pal::WHITE)];
+    if let Some(gap) = inner.checked_sub(crate::term::cols(title) + crate::term::cols(name)).filter(|g| *g >= 2 && title != name) {
+        segs.extend([seg(" ".repeat(gap), pal::TEXT), seg(name, pal::FAINT)]);
+    }
+    segs
 }
 
 impl Menu<'_> {
@@ -47,120 +145,146 @@ impl Menu<'_> {
         let n = self.rows.len();
         let narrow = s.w < NARROW;
         let done = self.rows.iter().filter(|r| r.check.is_some()).count();
-        let right = self.flash.clone().unwrap_or_else(|| match (done < n, narrow) {
-            (true, _) => format!("{} checking {done} of {n}…", spinner(self.born)),
-            (false, false) => format!("{n} providers · checked {}", self.checked_at.as_deref().unwrap_or("")),
-            (false, true) => format!("checked {}", self.checked_at.as_deref().unwrap_or("")),
-        });
-        let mut lines = s.head(if narrow { "" } else { " · pick what to update" }, &right);
-
-        // Columns as wide as their longest value, up to the room left; the version column goes when the
-        // window is narrow (the details panel still has it).
-        let name_w = name_width(self.rows.iter().map(|r| &r.name));
-        // The version column takes what the name and the widest status ("not installed !") leave.
-        let ver_room = s.w.saturating_sub(PREFIX + name_w + 15).max(9);
-        let ver_w = if narrow {
-            0
-        } else {
-            (self.rows.iter().filter_map(|r| r.shown().map(version_text)).map(|v| crate::term::cols(&v)).max().unwrap_or(7).max(7) + 2).min(ver_room)
+        let updates = self.rows.iter().filter(|r| r.check.as_ref().is_some_and(|c| c.state() == State::Update)).count();
+        let right = match &self.flash {
+            Some(f) => vec![seg(f.clone(), pal::DIM)],
+            None if done < n => vec![seg(format!("{} checking {done} of {n}…", spinner(self.born)), pal::DIM)],
+            None => vec![
+                match updates {
+                    0 => seg("no updates", pal::DIM),
+                    1 => bold("1 update", pal::GREEN),
+                    _ => bold(format!("{updates} updates"), pal::GREEN),
+                },
+                seg(format!(" · checked {}", self.checked_at.as_deref().unwrap_or("")), pal::DIM),
+            ],
         };
-        lines.push(s.line(
-            &[seg(format!("{}{}{}STATUS", " ".repeat(PREFIX), cell("NAME", name_w), cell(if narrow { "" } else { "VERSION" }, ver_w)), pal::DIM)],
-            None,
-            0,
-        ));
+        let what = if narrow { String::new() } else { format!("  {n} {}", if n == 1 { "provider" } else { "providers" }) };
+        let mut lines = s.head(&what, &right);
+
+        // Columns as wide as their longest value, up to the room left.
+        let name_w = name_width(self.rows.iter().map(|r| &r.name));
+        let versions = Versions::pick(self.rows.iter().filter_map(Row::shown), name_w, s.w);
+        lines.push(s.line(&[seg(format!("{}{}{}STATUS", " ".repeat(PREFIX), cell("NAME", name_w), versions.heads()), pal::FAINT)], None, 0));
 
         let cur = &self.rows[self.cursor];
-        let wrap_w = s.w.saturating_sub(4 + LABEL.len()).max(10);
-        let labelled = |label: &str, label_color: &'static str, text: &str, color: &'static str, wrap: fn(&str, usize) -> Vec<String>| -> Vec<Vec<Seg>> {
-            wrap(text, wrap_w)
-                .into_iter()
-                .enumerate()
-                .map(|(i, part)| vec![seg(format!("  {:<w$}", if i == 0 { label } else { "" }, w = LABEL.len()), label_color), seg(part, color)])
-                .collect()
+        // The panel's margin and indent on both sides, and the label column.
+        let wrap_w = s.w.saturating_sub(8 + LABEL.len()).max(10);
+        let label = |text: &str, color: &'static str| seg(format!("  {:<w$}", text, w = LABEL.len()), color);
+        let labelled = |name: &str, label_color: &'static str, text: &str, color: &'static str, wrap: fn(&str, usize) -> Vec<String>| -> Vec<Vec<Seg>> {
+            wrap(text, wrap_w).into_iter().enumerate().map(|(i, part)| vec![label(if i == 0 { name } else { "" }, label_color), seg(part, color)]).collect()
         };
-        let mut panel: Vec<Vec<Seg>> = vec![vec![seg("", pal::TEXT)], vec![seg(format!("  DETAILS · {}", cur.name), pal::DIM)]];
+        let mut panel: Vec<Vec<Seg>> = vec![vec![seg("", pal::TEXT)]];
         match cur.shown() {
-            _ if shown.is_empty() => panel[1] = vec![seg(format!("  no program matches \"{}\"", self.filter), pal::DIM)],
+            _ if shown.is_empty() => panel.push(vec![seg(format!("  no program matches \"{}\"", self.filter), pal::DIM)]),
             Some(c) => {
-                panel.push(vec![seg("  ", pal::TEXT), bold(c.title.clone().unwrap_or_else(|| cur.name.clone()), pal::WHITE)]);
-                panel.extend(labelled("Version:", pal::DIM, &version_text(c), if c.update { pal::GREEN } else { pal::TEXT }, wrap_words));
+                panel.push(panel_title(s, c.title.as_deref().unwrap_or(&cur.name), &cur.name));
+                let version = version_text(c);
+                if crate::term::cols(&version) <= wrap_w {
+                    let mut line = vec![label("Version", pal::DIM)];
+                    line.extend(version_parts(c, pal::TEXT));
+                    panel.push(line);
+                } else {
+                    panel.extend(labelled("Version", pal::DIM, &version, if c.update { check_color(c) } else { pal::TEXT }, wrap_words));
+                }
                 let (status, color) = long_status(c);
                 let status = if cur.check.is_none() { format!("{status} (last run, checking again…)") } else { status };
-                panel.extend(labelled("Status:", pal::DIM, &status, color, wrap_words));
+                panel.extend(labelled("Status", pal::DIM, &status, color, wrap_words));
                 if let Some(w) = &c.warning {
                     panel.extend(labelled("!", pal::AMBER, w, pal::AMBER, wrap_words));
                 }
                 if let Some(d) = c.detail.as_deref().filter(|d| !d.is_empty()) {
-                    panel.extend(labelled("Details:", pal::DIM, d, pal::TEXT, wrap_commas));
+                    panel.extend(labelled("Details", pal::DIM, d, pal::TEXT, wrap_commas));
                 }
                 if let Some(x) = &c.source {
-                    panel.extend(labelled("Source:", pal::DIM, x, pal::TEXT, wrap_words));
+                    panel.extend(labelled("Source", pal::DIM, x, pal::TEXT, wrap_words));
                 }
                 if let Some(x) = &c.steps {
-                    panel.extend(labelled("Install:", pal::DIM, x, pal::TEXT, wrap_words));
+                    panel.extend(labelled("Install", pal::DIM, x, pal::TEXT, wrap_words));
                 }
                 // The keys that act on this row live here, by what they do, so the key bar
                 // keeps only the menu's own keys.
                 let mut keys = Vec::new();
                 if cur.p.has_notes() {
-                    keys.push("o release notes");
+                    keys.push(("o", "release notes"));
                 }
                 if cur.p.has_versions() {
-                    keys.push("v pick a version");
+                    keys.push(("v", "pick a version"));
                 }
                 if cur.p.has_uninstall() && c.installed.is_some() {
-                    keys.push("u uninstall");
+                    keys.push(("u", "uninstall"));
                 }
-                if !keys.is_empty() {
-                    panel.extend(labelled("Keys:", pal::DIM, &keys.join(" · "), pal::TEXT, wrap_dots));
+                // As many keys on a line as fit whole; one too wide for a line of its own wraps.
+                let mut used = 0;
+                for (i, (k, what)) in keys.into_iter().enumerate() {
+                    let mut parts = wrap_words(what, wrap_w.saturating_sub(k.len() + 1)).into_iter();
+                    let first = parts.next().unwrap_or_default();
+                    let need = k.len() + 1 + crate::term::cols(&first);
+                    if i == 0 || used + 3 + need > wrap_w {
+                        panel.push(vec![label(if i == 0 { "Keys" } else { "" }, pal::DIM)]);
+                        used = 0;
+                    } else {
+                        panel.last_mut().unwrap().push(seg("   ", pal::DIM));
+                        used += 3;
+                    }
+                    panel.last_mut().unwrap().extend([bold(k, pal::WHITE), seg(format!(" {first}"), pal::DIM)]);
+                    used += need;
+                    for rest in parts {
+                        panel.push(vec![label("", pal::DIM), seg(format!("{}{rest}", " ".repeat(k.len() + 1)), pal::DIM)]);
+                        used = wrap_w;
+                    }
                 }
             }
-            None => panel.push(vec![seg(format!("  {} checking…", spinner(self.born)), pal::FAINT)]),
+            None => {
+                panel.push(panel_title(s, &cur.name, &cur.name));
+                panel.push(vec![seg(format!("  {} checking…", spinner(self.born)), pal::FAINT)]);
+            }
         }
         panel.push(vec![seg("", pal::TEXT)]);
 
         // The enter label says what Enter will update, so it is never a surprise.
         let sel = self.rows.iter().filter(|r| r.selected).count();
         let enter = match sel {
-            0 if shown.is_empty() => "nothing matches".into(),
-            0 if cur.shown().is_some_and(|c| c.installed.is_none() && c.error.is_none()) => format!("install {}", cur.name),
-            0 => format!("update {}", cur.name),
-            _ => format!("update {sel} selected"),
+            0 if shown.is_empty() => (Key::Off, "nothing matches".into()),
+            0 if cur.shown().is_some_and(|c| c.installed.is_none() && c.error.is_none()) => (Key::Main, format!("install {}", cur.name)),
+            0 => (Key::Main, format!("update {}", cur.name)),
+            _ => (Key::Main, format!("update {sel} selected")),
         };
         let footer = match self.confirm {
-            None if self.typing => {
-                s.key_bar(&[("type", "filter by name".into()), ("↑↓", "move".into()), ("enter", "keep the filter".into()), ("esc", "clear it".into())])
-            }
+            None if self.typing => s.key_bar(&[
+                (Key::Strong, "type", "filter by name".into()),
+                (Key::Strong, "↑↓", "move".into()),
+                (Key::Strong, "enter", "keep the filter".into()),
+                (Key::Strong, "esc", "clear it".into()),
+            ]),
             // Asking before an uninstall: the bar says exactly what y does.
             Some(i) => {
                 let r = &self.rows[i];
                 let have = r.shown().and_then(Check::installed_text).unwrap_or_default();
                 vec![s.line(
                     &[
-                        bold(format!("  uninstall {} {have}? ", r.name), pal::RED),
-                        bold("  y ", pal::WHITE),
-                        seg("uninstall ", pal::DIM),
-                        bold("  any other key ", pal::WHITE),
-                        seg("keeps it ", pal::DIM),
+                        bold(format!("  uninstall {} {have}?  ", r.name), pal::RED),
+                        filled("y", pal::RED),
+                        seg(" uninstall", pal::DIM),
+                        bold("   any other key", pal::WHITE),
+                        seg(" keeps it", pal::DIM),
                     ],
-                    Some(pal::PANEL_BG),
+                    None,
                     0,
                 )]
             }
             None => s.key_bar(&[
-                ("enter", enter),
-                ("space", "select".into()),
-                ("a", "all updates".into()),
-                ("n", "none".into()),
-                ("↑↓", "move".into()),
-                ("/", "filter".into()),
-                ("d", "disable".into()),
-                ("e", format!("enable ({} off)", self.hidden.len())),
-                ("r", "recheck".into()),
-                ("l", "last run".into()),
-                ("+", "add programs".into()),
-                ("q", "quit".into()),
+                (enter.0, "enter", enter.1),
+                (Key::Strong, "space", "select".into()),
+                (Key::Strong, "a", "all updates".into()),
+                (Key::Strong, "n", "none".into()),
+                (Key::Strong, "↑↓", "move".into()),
+                (Key::Strong, "/", "filter".into()),
+                (Key::Quiet, "d", "disable".into()),
+                (Key::Quiet, "e", format!("enable ({} off)", self.hidden.len())),
+                (Key::Quiet, "r", "recheck".into()),
+                (Key::Quiet, "l", "last run".into()),
+                (Key::Quiet, "+", "add programs".into()),
+                (Key::Quiet, "q", "quit".into()),
             ]),
         };
 
@@ -174,33 +298,37 @@ impl Menu<'_> {
         for &i in &shown[self.top.min(m)..m.min(self.top + visible)] {
             let r = &self.rows[i];
             let here = i == self.cursor;
+            // A row with something to do stands out; the others stay quiet.
+            let name = cell(&r.name, name_w);
+            let name = match &r.check {
+                Some(c) if matches!(c.state(), State::Update | State::CheckFailed) => bold(name, pal::WHITE),
+                Some(_) => seg(name, pal::TEXT),
+                None => seg(name, pal::FAINT),
+            };
             let mut segs = vec![
                 seg(" ", pal::TEXT),
-                bold(if here { "❯" } else { " " }, pal::GREEN),
+                bold(if here { "❯" } else { " " }, pal::ACCENT),
                 seg(" ", pal::TEXT),
-                seg(if r.selected { "[x]" } else { "[ ]" }, if r.selected { pal::GREEN } else { pal::FAINT }),
+                if r.selected { seg("✓", pal::GREEN) } else { seg("·", pal::FAINT) },
                 seg("  ", pal::TEXT),
-                bold(cell(&r.name, name_w), pal::WHITE),
+                name,
             ];
+            segs.extend(versions.cells(r.shown(), r.check.is_some()));
             match (&r.check, &r.cached) {
-                (None, None) => {
-                    segs.push(seg(cell("…", ver_w), pal::FAINT));
-                    segs.push(seg(format!("{} checking…", spinner(self.born)), pal::FAINT));
-                }
+                (None, None) => segs.push(seg(format!("{} checking…", spinner(self.born)), pal::FAINT)),
                 (None, Some(o)) => {
                     // Last run's result, all in the faint colour until the fresh one comes back.
-                    segs.push(seg(cell(&version_text(o), ver_w), pal::FAINT));
                     let spin = if r.ticket.is_some() { format!("{} ", spinner(self.born)) } else { String::new() };
                     segs.push(seg(spin + short_status(o).0, pal::FAINT));
-                    if o.warning.is_some() {
+                    if o.warning.is_some() && !held(o) {
                         segs.push(seg(" !", pal::FAINT));
                     }
                 }
                 (Some(c), _) => {
-                    segs.push(seg(cell(&version_text(c), ver_w), if c.update { pal::GREEN } else { pal::TEXT }));
                     let (st, color) = short_status(c);
                     segs.push(seg(st, color));
-                    if c.warning.is_some() {
+                    // "major update" already says what a held row's warning is.
+                    if c.warning.is_some() && !held(c) {
                         segs.push(bold(" !", pal::AMBER));
                     }
                 }
@@ -242,22 +370,25 @@ impl Menu<'_> {
         let r = &self.rows[v.row];
         let c = r.shown().cloned().unwrap_or_default();
         let right = self.flash.clone().unwrap_or_else(|| format!("{} versions", v.list.len()));
-        let mut lines = s.head(&format!(" · pick a version of {}", r.name), &right);
-        lines.push(s.line(&[seg(format!("    {}", cell("VERSION", 28)), pal::DIM)], None, 1));
+        let mut lines = s.head(&format!("  pick a version of {}", r.name), &[seg(right, pal::DIM)]);
+        lines.push(s.line(&[seg(format!("    {}", cell("VERSION", 28)), pal::FAINT)], None, 1));
         let panel: Vec<Vec<Seg>> = vec![
             vec![seg("", pal::TEXT)],
-            vec![seg(format!("  DETAILS · {}", r.name), pal::DIM)],
-            vec![seg("  ", pal::TEXT), bold(c.title.clone().unwrap_or_else(|| r.name.clone()), pal::WHITE)],
+            panel_title(s, c.title.as_deref().unwrap_or(&r.name), &r.name),
             vec![
-                seg("  Installed: ", pal::DIM),
+                seg("  Installed  ", pal::DIM),
                 seg(c.installed_text().unwrap_or_else(|| "not installed".into()), pal::TEXT),
-                seg("   Latest: ", pal::DIM),
+                seg("   Latest  ", pal::DIM),
                 seg(c.latest.clone().unwrap_or_else(|| "?".into()), pal::TEXT),
             ],
             vec![seg("  Enter installs the version under the cursor, once: the next check offers the newest again.", pal::DIM)],
             vec![seg("", pal::TEXT)],
         ];
-        let footer = s.key_bar(&[("↑↓", "move".into()), ("enter", format!("install {} {}", r.name, v.list[v.cursor])), ("esc", "back".into())]);
+        let footer = s.key_bar(&[
+            (Key::Main, "enter", format!("install {} {}", r.name, v.list[v.cursor])),
+            (Key::Strong, "↑↓", "move".into()),
+            (Key::Strong, "esc", "back".into()),
+        ]);
         let n = v.list.len();
         let visible = s.rows_that_fit(lines.len() + 2 + panel.len() + footer.len(), n);
         v.top = scroll(v.top, v.cursor, visible, n);
@@ -275,9 +406,9 @@ impl Menu<'_> {
             lines.push(s.line(
                 &[
                     seg(" ", pal::TEXT),
-                    bold(if here { "❯" } else { " " }, pal::GREEN),
+                    bold(if here { "❯" } else { " " }, pal::ACCENT),
                     seg("  ", pal::TEXT),
-                    (cell(ver, 28), if here { pal::WHITE } else { pal::TEXT }, here),
+                    if here { bold(cell(ver, 28), pal::WHITE) } else { seg(cell(ver, 28), pal::TEXT) },
                     seg(notes.join(" · "), if notes.contains(&"installed") { pal::GREEN } else { pal::DIM }),
                 ],
                 here.then_some(pal::ROW_BG),
@@ -299,16 +430,16 @@ impl Menu<'_> {
         let s = &self.scr;
         let cur = self.epick.unwrap();
         let right = self.flash.clone().unwrap_or_else(|| format!("{} disabled", self.hidden.len()));
-        let mut lines = s.head(" · disabled providers", &right);
+        let mut lines = s.head("  disabled providers", &[seg(right, pal::DIM)]);
         let name_w = name_width(self.hidden.iter().map(|r| &r.name));
-        lines.push(s.line(&[seg(format!("    {}TITLE", cell("NAME", name_w)), pal::DIM)], None, 1));
+        lines.push(s.line(&[seg(format!("    {}TITLE", cell("NAME", name_w)), pal::FAINT)], None, 1));
         for (i, r) in self.hidden.iter().enumerate() {
             let here = i == cur;
             let title = r.cached.as_ref().and_then(|c| c.title.clone()).unwrap_or_else(|| r.p.meta().title.clone());
             lines.push(s.line(
                 &[
                     seg(" ", pal::TEXT),
-                    bold(if here { "❯" } else { " " }, pal::GREEN),
+                    bold(if here { "❯" } else { " " }, pal::ACCENT),
                     seg("  ", pal::TEXT),
                     bold(cell(&r.name, name_w), if here { pal::WHITE } else { pal::TEXT }),
                     seg(title, pal::DIM),
@@ -326,7 +457,11 @@ impl Menu<'_> {
         ] {
             lines.push(s.line(&p, Some(pal::PANEL_BG), 2));
         }
-        let footer = s.key_bar(&[("↑↓", "move".into()), ("enter", format!("enable {}", self.hidden[cur].name)), ("esc", "back".into())]);
+        let footer = s.key_bar(&[
+            (Key::Main, "enter", format!("enable {}", self.hidden[cur].name)),
+            (Key::Strong, "↑↓", "move".into()),
+            (Key::Strong, "esc", "back".into()),
+        ]);
         s.frame(lines, &footer)
     }
 }

@@ -53,7 +53,7 @@ The row runs a download only when its signature checks against a public key buil
 
 ## The screen
 
-The layout is at most 100 columns, centred in a wider window; below 60 columns the version column goes. Without a console (from a pipe, or a tool that captures output), `update` opens the menu in a new Windows Terminal tab, or switches to the open one, and exits 2 when there is no Windows Terminal. Output that isn't a console gets no colours.
+The layout is at most 100 columns, centred in a wider window. Versions show in two columns, INSTALLED and AVAILABLE; when the two don't fit they become one `a → b` column, and below 60 columns they go. The key bar puts each key on the line where it fits whole, so a narrower window gives it more lines. Without a console (from a pipe, or a tool that captures output), `update` opens the menu in a new Windows Terminal tab, or switches to the open one, and exits 2 when there is no Windows Terminal. Output that isn't a console gets no colours.
 
 ## Files
 
