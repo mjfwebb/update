@@ -118,7 +118,7 @@ impl Versions {
     }
 
     /// A row's version cells. `fresh` is false for the last run's result, which is all faint.
-    fn cells(self, c: Option<&Check>, fresh: bool) -> Vec<Seg> {
+    pub(super) fn cells(self, c: Option<&Check>, fresh: bool) -> Vec<Seg> {
         let (a, b) = match self {
             Versions::Two(a, b) => (a, b),
             Versions::One(a) => (a, 0),

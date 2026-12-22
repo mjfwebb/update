@@ -944,7 +944,8 @@ fn the_discover_picker_adds_the_selected_rows_or_the_one_under_the_cursor() {
 }
 
 /// A drawn line as its parts, each `colour[text]`: `*` after the colour for bold, and `/` with
-/// the background the part is on. Spaces at a part's end, and parts of spaces alone, are left out.
+/// the background the part is on. The spaces between parts are kept, so a column that moves
+/// shows. The fill to the line's end is left out; `~` and its background stand for it.
 fn look(line: &str) -> String {
     const NAMES: [(&str, &str); 11] = [
         ("white", pal::WHITE),
@@ -961,8 +962,12 @@ fn look(line: &str) -> String {
     ];
     let name = |code: &str, layer: u8| NAMES.iter().find(|(_, hex)| rgb(hex, layer) == format!("\x1b[{code}m")).map_or("?", |(n, _)| n);
     let (mut fg, mut bold, mut bg) = ("none", false, None);
-    let mut out = String::new();
-    for piece in line.split("\x1b[").skip(1) {
+    let mut pieces = line.split("\x1b[");
+    // The margin, then each part as (what it looks like, its text).
+    let mut out = pieces.next().unwrap_or("").to_string();
+    let mut parts: Vec<(String, String)> = Vec::new();
+    let mut fill = None;
+    for piece in pieces {
         // The letter that ends a sequence says what it is; only `m` sets a colour.
         let end = piece.find(|c: char| c.is_ascii_alphabetic()).unwrap();
         let (code, text) = (&piece[..end], &piece[end + 1..]);
@@ -976,106 +981,105 @@ fn look(line: &str) -> String {
             c if c.starts_with("48;") => bg = Some(name(c, 48)),
             c => panic!("an escape the menu does not write: {c}"),
         }
-        if !text.trim().is_empty() {
-            out += &format!("{fg}{}{}[{}]", if bold { "*" } else { "" }, bg.map(|b| format!("/{b}")).unwrap_or_default(), text.trim_end());
+        if text.is_empty() {
+            continue;
+        }
+        fill = bg;
+        match text.trim().is_empty() {
+            true => parts.push((String::new(), text.to_string())),
+            false => parts.push((format!("{fg}{}{}", if bold { "*" } else { "" }, bg.map(|b| format!("/{b}")).unwrap_or_default()), text.to_string())),
         }
     }
+    // Spaces at the line's end are its fill, whatever part they came in.
+    while parts.last().is_some_and(|(_, t)| t.trim().is_empty()) {
+        parts.pop();
+    }
+    if let Some((_, t)) = parts.last_mut() {
+        *t = t.trim_end().to_string();
+    }
+    for (how, text) in parts {
+        out += &if how.is_empty() { text } else { format!("{how}[{text}]") };
+    }
+    out.trim_end().to_string() + &fill.map(|b| format!("~{b}")).unwrap_or_default()
+}
+
+/// A frame as the looks of its lines, without what differs from run to run: the time of the
+/// check, the folder of the list, and the spinner's step.
+fn frame_look(frame: &str) -> String {
+    // What follows the frame in the same write (the window's title) is not part of it.
+    let frame = frame.split("\x1b]").next().unwrap_or("");
+    let all = frame.lines().map(look).collect::<Vec<_>>().join("\n");
+    let all = regex::Regex::new(r"checked \d\d:\d\d").unwrap().replace_all(&all, "checked HH:MM");
+    let all = regex::Regex::new(r"list: [^\]]*").unwrap().replace_all(&all, "list: PATH");
+    regex::Regex::new("[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]").unwrap().replace_all(&all, "⠋").trim_matches('\n').to_string()
+}
+
+/// Every screen of the menu in each of its states, by name, as `frame_look` gives it.
+fn drawn_looks() -> Vec<(&'static str, String)> {
+    let d = Dir::new("menu-looks");
+    let five = fakes(&d, &["fake-current", "fake-major", "fake-old", "fake-missing", "check-throws"]);
+    let frame = |raw: &str, marker: &str| {
+        frame_look(raw.rsplit("\x1b[H").find(|f| f.contains(marker)).unwrap_or_else(|| panic!("no frame with {marker}: {}", crate::term::strip_ansi(raw))))
+    };
+    let sized = |ps: &[P], keys: Vec<KeyEvent>, width: usize| drive_sized(ps, keys, &paths(&d), width, 0, &mut Session::default()).raw;
+    let (down, esc) = (code(KeyCode::Down), code(KeyCode::Esc));
+    let mut out = Vec::new();
+    out.push(("nothing selected, the cursor on a failed check", frame(&sized(&five, vec![key('q')], 100), "5 providers")));
+    out.push(("one selected, the cursor on a row not installed", frame(&sized(&five, vec![key(' '), down, down, down, key('q')], 100), "5 providers")));
+    let three = fakes(&d, &["fake-current", "fake-long", "fake-major"]);
+    out.push(("one version column, the cursor on a new major version", frame(&sized(&three, vec![down, down, key('q')], 67), "3 providers")));
+    out.push(("no version column, the name below the title", frame(&sized(&fakes(&d, &["fake-current", "fake-major"]), vec![down, key('q')], 42), "1 update")));
+    out.push(("no updates", frame(&sized(&fakes(&d, &["fake-current"]), vec![key('q')], 100), "1 provider")));
+    let typing = sized(&five, vec![key('/'), key('o'), key('z'), code(KeyCode::Enter), esc, key('q')], 100);
+    out.push(("a filter that matches", frame(&typing, "/ o▏")));
+    out.push(("a filter that matches nothing", frame(&typing, "nothing matches")));
+    out.push(("the uninstall question", frame(&sized(&five, vec![down, down, key('u'), key('n'), key('q')], 100), "uninstall fake-major 1.0?")));
+    out.push(("a row's versions", frame(&sized(&five, vec![down, down, key('v'), esc, key('q')], 100), "pick a version of")));
+    out.push(("the disabled rows", frame(&sized(&five, vec![key('d'), key('d'), key('e'), esc, key('q')], 100), "disabled providers")));
+    // The last run's result, while its check is still out.
+    let cache = d.0.join("last.json");
+    let last = r#"{"fake-slow":{"Title":"Fake, slow","Installed":"16 packages","Latest":"10 newer","Update":true,"Counts":true,"Detail":"three of them are pinned","Warning":"close it first"}}"#;
+    std::fs::write(&cache, last).unwrap();
+    let p = Paths { cache: Some(cache), ..paths(&d) };
+    let r = drive(&fakes(&d, &["fake-slow"]), vec![key('q')], &p, 0);
+    out.push(("the last run's result of a row of several programs", frame_look(r.raw.split("\x1b[H").nth(1).unwrap())));
+    // The last run's log.
+    let log = d.0.join("run.log");
+    std::fs::write(&log, "fake-old · 1 of 1\n").unwrap();
+    let mut session = Session { last_log: Some(log), ..Default::default() };
+    let r = drive_with(&fakes(&d, &["fake-current"]), vec![key('l'), key('x'), key('q')], &paths(&d), 0, &mut session);
+    out.push(("the last run's log", frame(&r.raw, "any key goes back")));
+    let (_, raw) = drive_pick_raw(&[cand("acme"), cand("fabrikam")], &[KeyCode::Char(' '), KeyCode::Down, KeyCode::Esc]);
+    out.push(("the picker", frame(&raw, "add programs")));
+    // A fresh row of several programs, in the list's two layouts and in the panel.
+    let s = Screen::new(60, 0);
+    let counts =
+        Check { installed: Some("16 packages".into()), latest: Some("10 newer".into()), update: true, counts: true, select: true, ..Default::default() };
+    let lines = [Versions::Two(13, 11).cells(Some(&counts), true), Versions::One(11).cells(Some(&counts), true), panel_version(&counts)];
+    out.push(("a row of several programs", lines.iter().map(|l| look(&s.line(l, None, 0))).collect::<Vec<_>>().join("\n")));
+    // A key wider than the bar, and Enter with nothing to do.
+    let bar = Screen::new(34, 0)
+        .key_bar(&[(Key::Main, "enter", "update microsoft-visual-studio-code-insiders".into()), (Key::Off, "enter", "nothing matches".into())]);
+    out.push(("a key that wraps", bar.iter().map(|l| look(l)).collect::<Vec<_>>().join("\n")));
     out
 }
 
-/// The looks of the lines of the last frame that holds `marker`.
-fn looks(raw: &str, marker: &str) -> Vec<String> {
-    let frame = raw.rsplit("\x1b[H").find(|f| f.contains(marker)).unwrap_or_else(|| panic!("no frame with {marker}"));
-    frame.lines().map(look).collect()
-}
-
-/// Fails unless every line of `want` is a whole line of `got`.
-fn assert_looks(got: &[String], want: &[&str]) {
-    for w in want {
-        assert!(got.iter().any(|g| g == w), "no line looks like\n{w}\nin\n{}", got.join("\n"));
-    }
-}
-
-// One whole line of each kind on each screen, so a colour, a bold or a mark that changes fails here.
+// Every line of every screen, with its colours, bolds, marks and columns, against looks.txt.
+// After a change of the look that is meant, run this test with UPDATE_LOOKS=1 to write the
+// file again, and read its diff.
 #[test]
-fn each_kind_of_line_keeps_its_look() {
-    let d = Dir::new("menu-looks");
-    let ps = fakes(&d, &["fake-current", "fake-major", "fake-old", "fake-missing", "check-throws"]);
-    let sized = |ps: &[P], keys: Vec<KeyEvent>, width: usize| drive_sized(ps, keys, &paths(&d), width, 0, &mut Session::default()).raw;
-    // The list with two version columns: a row of each state, the first one selected.
-    let main = looks(&sized(&ps, vec![key(' '), key('q')], 100), "5 providers");
-    assert!(main.iter().any(|l| l.starts_with("accent*[update]dim[  5 providers]green*[2 updates]dim[ · checked ")), "{}", main.join("\n"));
-    assert_looks(
-        &main,
-        &[
-            "faint[      NAME          INSTALLED  AVAILABLE  STATUS]",
-            "accent*/row[❯]green/row[✓]white*/row[check-throws]dim/row[-]red/row[failed]",
-            "faint[·]text[fake-current]dim[2.0]faint[current]",
-            "faint[·]white*[fake-major]dim[1.0]amber*[2.0]amber[major update]amber*[ !]",
-            "faint[·]text[fake-missing]dim[-]text[3.0]dim[not installed]",
-            "faint[·]white*[fake-old]dim[1.0]green*[1.1]green[update]",
-            "white*/panel[check-throws]",
-            "dim/panel[  Status]red/panel[check failed: page layout changed]",
-            "onkey*/accent[ enter]white*[ update 1 selected]white*[space]dim[ select]white*[a]dim[ all updates]white*[n]dim[ none]white*[↑↓]dim[ move]white*[/]dim[ filter]",
-            "dim[d]dim[ disable]dim[e]dim[ enable (0 off)]dim[r]dim[ recheck]dim[l]dim[ last run]dim[+]dim[ add programs]dim[q]dim[ quit]",
-        ],
-    );
-    let single = looks(&sized(&fakes(&d, &["fake-old"]), vec![key('q')], 100), "1 provider");
-    assert!(single.iter().any(|l| l.starts_with("accent*[update]dim[  1 provider]green*[1 update]dim[ · checked ")), "{}", single.join("\n"));
-    // One version column, and the panel of a held row.
-    let one = looks(&sized(&fakes(&d, &["fake-long", "fake-major"]), vec![code(KeyCode::Down), key('q')], 67), "2 providers");
-    assert_looks(
-        &one,
-        &[
-            "faint[      NAME        VERSION                           STATUS]",
-            "accent*/row[❯]faint/row[·]white*/row[fake-major]dim/row[1.0 →]amber*/row[2.0]amber/row[major update]amber*/row[ !]",
-            "white*/panel[Fake, new major version]faint/panel[fake-major]",
-            "dim/panel[  Version]dim/panel[1.0 →]amber*/panel[2.0]",
-            "dim/panel[  Status]amber/panel[update available]",
-            "amber/panel[  !]amber/panel[major version 1 → 2, o for release notes; a]",
-            "dim/panel[  Source]text/panel[nowhere]",
-            "dim/panel[  Keys]white*/panel[o]dim/panel[ release notes]white*/panel[v]dim/panel[ pick a version]white*/panel[u]dim/panel[ uninstall]",
-        ],
-    );
-    // A row's versions.
-    let down = code(KeyCode::Down);
-    let versions = looks(&sized(&ps, vec![down, down, key('v'), code(KeyCode::Esc), key('q')], 100), "pick a version of");
-    assert_looks(
-        &versions,
-        &[
-            "accent*[update]dim[  pick a version of fake-major]dim[4 versions]",
-            "faint[    VERSION]",
-            "text[2.0]dim[latest]",
-            "accent*/row[❯]white*/row[1.0]green/row[installed]",
-            "white*/panel[Fake, new major version]faint/panel[fake-major]",
-            "dim/panel[  Installed]text/panel[1.0]dim/panel[   Latest]text/panel[2.0]",
-            "onkey*/accent[ enter]white*[ install fake-major 1.0]white*[↑↓]dim[ move]white*[esc]dim[ back]",
-        ],
-    );
-    // The disabled rows.
-    let off = looks(&sized(&ps, vec![key('d'), key('e'), code(KeyCode::Esc), key('q')], 100), "disabled providers");
-    assert_looks(
-        &off,
-        &[
-            "accent*[update]dim[  disabled providers]dim[1 disabled]",
-            "faint[    NAME          TITLE]",
-            "accent*/row[❯]white*/row[check-throws]dim/row[check-throws]",
-            "onkey*/accent[ enter]white*[ enable check-throws]white*[↑↓]dim[ move]white*[esc]dim[ back]",
-        ],
-    );
-    // The picker, with one row selected and the cursor on the other.
-    let (_, raw) = drive_pick_raw(&[cand("acme"), cand("fabrikam")], &[KeyCode::Char(' '), KeyCode::Down, KeyCode::Esc]);
-    assert_looks(
-        &looks(&raw, "add programs"),
-        &[
-            "accent*[update]dim[  add programs to your list]dim[2 found]",
-            "faint[      NAME      PROGRAM]",
-            "green[✓]white*[acme]text[acme title]",
-            "accent*/row[❯]faint/row[·]white*/row[fabrikam]text/row[fabrikam title]",
-            "onkey*/accent[ enter]white*[ add 1 selected]white*[space]dim[ select]white*[a]dim[ all]white*[n]dim[ none]white*[↑↓]dim[ move]",
-            "white*[esc]dim[ add nothing]",
-        ],
-    );
+fn every_screen_keeps_its_look() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/menu/looks.txt");
+    let got: String = drawn_looks().iter().map(|(name, frame)| format!("=== {name}\n{frame}\n\n")).collect();
+    if std::env::var_os("UPDATE_LOOKS").is_some() {
+        std::fs::write(path, &got).unwrap();
+        return;
+    }
+    let want = include_str!("looks.txt");
+    for (g, w) in got.split("=== ").zip(want.split("=== ")) {
+        assert!(g == w, "this screen looks different. Now:\n{g}\nIn looks.txt:\n{w}");
+    }
+    assert_eq!(got.split("=== ").count(), want.split("=== ").count(), "looks.txt holds another number of screens");
 }
 
 /// Sends `keys` at once, without waiting for checks, each after `gap`.
