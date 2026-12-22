@@ -72,6 +72,14 @@ latest = "1.1"
 sleep_ms = 400
 
 [[provider]]
+name = "fake-wait"
+title = "Fake, waiting"
+kind = "fake"
+installed = "1.0"
+latest = "1.1"
+sleep_ms = 200
+
+[[provider]]
 name = "fake-counted"
 kind = "fake"
 installed = "1.0"
@@ -1056,7 +1064,7 @@ fn drawn_looks() -> Vec<(&'static str, String)> {
     // The last frame of a run of keys.
     let last = |raw: &str| frame_look(raw.rsplit("\x1b[H").next().unwrap());
     out.push(("a message in the title", last(&sized(&five, vec![down, code(KeyCode::Enter), key('q')], 100))));
-    out.push(("a message below the title", last(&sized(&five, vec![down, code(KeyCode::Enter), key('q')], 44))));
+    out.push(("a message below the title", last(&sized(&five, vec![down, code(KeyCode::Enter), key('q')], 30))));
     // A window too short for the list, and for a row's versions.
     let short = |keys: Vec<KeyEvent>, height: usize| drive_sized(&five, keys, &paths(&d), 100, height, &mut Session::default()).raw;
     out.push(("a list longer than the window", last(&short(vec![down, down, key('q')], 16))));
@@ -1073,15 +1081,19 @@ fn drawn_looks() -> Vec<(&'static str, String)> {
     out.push(("a plain version that wraps", last(&sized(&fakes(&d, &["fake-current"]), vec![key('q')], 20))));
     out.push(("a row whose latest version is unknown", last(&sized(&fakes(&d, &["fake-unknown"]), vec![key('q')], 100))));
     out.push(("versions of a row that has the latest", frame(&sized(&fakes(&d, &["fake-newest"]), vec![key('v'), esc, key('q')], 100), "pick a version of")));
+    // The widest window in which this version wraps is 26 columns.
+    out.push(("a version in two colours on the last line it fits", last(&sized(&fakes(&d, &["fake-major"]), vec![key('q')], 27))));
     // No result yet.
-    let r = drive(&fakes(&d, &["fake-slow"]), vec![key('q')], &paths(&d), 0);
+    let waiting = sized(&fakes(&d, &["fake-long", "fake-wait"]), vec![key('q')], 67);
+    out.push(("one version column, a row with no result yet", frame(&waiting, "checking 1 of 2")));
+    let r = drive(&fakes(&d, &["fake-wait"]), vec![key('q')], &paths(&d), 0);
     out.push(("a row with no result yet", frame_look(r.raw.split("\x1b[H").nth(1).unwrap())));
     // The last run's result, while its check is still out.
     let cache = d.0.join("last.json");
-    let last = r#"{"fake-slow":{"Title":"Fake, slow","Installed":"16 packages","Latest":"10 newer","Update":true,"Counts":true,"Detail":"three of them are pinned","Warning":"close it first"}}"#;
+    let last = r#"{"fake-wait":{"Title":"Fake, waiting","Installed":"16 packages","Latest":"10 newer","Update":true,"Counts":true,"Detail":"three of them are pinned","Warning":"close it first"}}"#;
     std::fs::write(&cache, last).unwrap();
     let p = Paths { cache: Some(cache), ..paths(&d) };
-    let r = drive(&fakes(&d, &["fake-slow"]), vec![key('q')], &p, 0);
+    let r = drive(&fakes(&d, &["fake-wait"]), vec![key('q')], &p, 0);
     out.push(("the last run's result of a row of several programs", frame_look(r.raw.split("\x1b[H").nth(1).unwrap())));
     // The last run's log.
     let log = d.0.join("run.log");
@@ -1105,21 +1117,26 @@ fn drawn_looks() -> Vec<(&'static str, String)> {
 }
 
 // Every line of every screen, with its colours, bolds, marks and columns, against looks.txt.
-// After a change of the look that is meant, run this test with UPDATE_LOOKS=1 to write the
-// file again, and read its diff.
+// After a change of the look that is meant, run this test with UPDATE_LOOKS=1: it writes the
+// file again and fails, so a variable left set never gives a green run. Read the file's diff.
 #[test]
 fn every_screen_keeps_its_look() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/menu/looks.txt");
     let got: String = drawn_looks().iter().map(|(name, frame)| format!("=== {name}\n{frame}\n\n")).collect();
-    if std::env::var_os("UPDATE_LOOKS").is_some() {
+    if std::env::var("UPDATE_LOOKS").as_deref() == Ok("1") {
         std::fs::write(path, &got).unwrap();
-        return;
+        panic!("wrote looks.txt again: read its diff, then run the test without UPDATE_LOOKS");
     }
     let want = include_str!("looks.txt");
-    for (g, w) in got.split("=== ").zip(want.split("=== ")) {
-        assert!(g == w, "this screen looks different. Now:\n{g}\nIn looks.txt:\n{w}");
+    let screens = |all: &str| all.split("=== ").map(|s| s.trim().to_string()).collect::<Vec<_>>();
+    let (got, want) = (screens(&got), screens(want));
+    for (g, w) in got.iter().zip(&want) {
+        assert!(
+            g == w,
+            "this screen looks different. Now:\n{g}\nIn looks.txt:\n{w}\nIf the change is meant, run this test with UPDATE_LOOKS=1 and read the diff of looks.txt."
+        );
     }
-    assert_eq!(got.split("=== ").count(), want.split("=== ").count(), "looks.txt holds another number of screens");
+    assert_eq!(got.len(), want.len(), "looks.txt holds another number of screens");
 }
 
 /// Sends `keys` at once, without waiting for checks, each after `gap`.

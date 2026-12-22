@@ -236,28 +236,34 @@ faint[      NAME          INSTALLED  AVAILABLE  STATUS]
   dim[d]dim[ disable]   dim[e]dim[ enable (0 off)]   dim[r]dim[ recheck]   dim[l]dim[ last run]   dim[+]dim[ add programs]   dim[q]dim[ quit]
 
 === a message below the title
-  accent*[update]        dim[fake-current is up to date]
+  accent*[update]
+  dim[fake-current is up to date]
 
 faint[      NAME          STATUS]
    faint[·]  white*[check-throws  ]red[failed]
  accent*/row[❯] faint/row[·]  text/row[fake-current  ]faint/row[current]~row
-   faint[·]  white*[fake-major    ]amber[major update]amber*[ !]
-   faint[·]  text[fake-missing  ]dim[not installed]
+   faint[·]  white*[fake-major    ]amber[major upd…]
+   faint[·]  text[fake-missing  ]dim[not insta…]
    faint[·]  white*[fake-old      ]green[update]
-      faint[+ adds programs found here · list: PATH]
+      faint[+ adds programs found h…]
 
 ~panel
-    white*/panel[Fake, current]           faint/panel[fake-current]~panel
+    white*/panel[Fake, current]~panel
+    faint/panel[fake-current]~panel
   dim/panel[  Version   ]text/panel[2.0]~panel
   dim/panel[  Status    ]dim/panel[up to date]~panel
   dim/panel[  Source    ]text/panel[nowhere]~panel
   dim/panel[  Install   ]text/panel[pretends]~panel
 ~panel
-  onkey*/accent[ enter ]white*[ update fake-current]
-  white*[space]dim[ select]   white*[a]dim[ all updates]   white*[n]dim[ none]
-  white*[↑↓]dim[ move]   white*[/]dim[ filter]   dim[d]dim[ disable]
-  dim[e]dim[ enable (0 off)]   dim[r]dim[ recheck]
-  dim[l]dim[ last run]   dim[+]dim[ add programs]   dim[q]dim[ quit]
+  onkey*/accent[ enter ]white*[ update]
+  white*[        fake-current]
+  white*[space]dim[ select]
+  white*[a]dim[ all updates]   white*[n]dim[ none]
+  white*[↑↓]dim[ move]   white*[/]dim[ filter]
+  dim[d]dim[ disable]
+  dim[e]dim[ enable (0 off)]
+  dim[r]dim[ recheck]   dim[l]dim[ last run]
+  dim[+]dim[ add programs]   dim[q]dim[ quit]
 
 === a list longer than the window
   accent*[update]dim[  5 providers]                                                    green*[2 updates]dim[ · checked HH:MM]
@@ -483,35 +489,98 @@ faint[      NAME          INSTALLED  AVAILABLE  STATUS]
 ~panel
   onkey*/accent[ enter ]white*[ install fake-newest 2.0]   white*[↑↓]dim[ move]   white*[esc]dim[ back]
 
+=== a version in two colours on the last line it fits
+  accent*[update]
+  dim[1 update · checked]
+  dim[HH:MM]
+
+faint[      NAME        STATUS]
+ accent*/row[❯] faint/row[·]  white*/row[fake-major  ]amber/row[major up…]~row
+      faint[+ adds programs foun…]
+
+~panel
+    white*/panel[Fake, new major]~panel
+    white*/panel[version]~panel
+    faint/panel[fake-major]~panel
+  dim/panel[  Version   ]dim/panel[1.0 → ]amber*/panel[2.0]~panel
+  dim/panel[  Status    ]amber/panel[update]~panel
+              amber/panel[available]~panel
+  amber/panel[  !         ]amber/panel[major]~panel
+              amber/panel[version]~panel
+              amber/panel[1 → 2, o]~panel
+              amber/panel[for]~panel
+              amber/panel[release]~panel
+              amber/panel[notes; a]~panel
+              amber/panel[skips it]~panel
+  dim/panel[  Source    ]text/panel[nowhere]~panel
+  dim/panel[  Install   ]text/panel[pretends]~panel
+  dim/panel[  Keys      ]white*/panel[o]dim/panel[ release]~panel
+              dim/panel[  notes]~panel
+              white*/panel[v]dim/panel[ pick a]~panel
+              dim/panel[  version]~panel
+              white*/panel[u]dim/panel[ uninsta]~panel
+              dim/panel[  ll]~panel
+~panel
+  onkey*/accent[ enter ]white*[ update]
+  white*[        fake-major]
+  white*[space]dim[ select]
+  white*[a]dim[ all updates]   white*[n]dim[ none]
+  white*[↑↓]dim[ move]   white*[/]dim[ filter]
+  dim[d]dim[ disable]
+  dim[e]dim[ enable (0 off)]
+  dim[r]dim[ recheck]   dim[l]dim[ last run]
+  dim[+]dim[ add programs]   dim[q]dim[ quit]
+
+=== one version column, a row with no result yet
+  accent*[update]dim[  2 providers]                          dim[⠋ checking 1 of 2…]
+
+faint[      NAME       VERSION                            STATUS]
+ accent*/row[❯] faint/row[·]  white*/row[fake-long  ]dim/row[3.21.0.65535 or older → ]amber*/row[4.0.3.655… ]amber/row[major update]amber*/row[ !]~row
+   faint[·]  faint[fake-wait  ]faint[…                                  ]faint[⠋ checking…]
+      faint[+ adds programs found here · list: PATH]
+
+~panel
+    white*/panel[fake-long]~panel
+  dim/panel[  Version   ]dim/panel[3.21.0.65535 or older → ]amber*/panel[4.0.3.65535]~panel
+  dim/panel[  Status    ]amber/panel[update available]~panel
+  amber/panel[  !         ]amber/panel[major version 3 → 4, o for release notes; a]~panel
+              amber/panel[skips it]~panel
+  dim/panel[  Source    ]text/panel[nowhere]~panel
+  dim/panel[  Install   ]text/panel[pretends]~panel
+~panel
+  onkey*/accent[ enter ]white*[ update fake-long]   white*[space]dim[ select]   white*[a]dim[ all updates]
+  white*[n]dim[ none]   white*[↑↓]dim[ move]   white*[/]dim[ filter]   dim[d]dim[ disable]   dim[e]dim[ enable (0 off)]
+  dim[r]dim[ recheck]   dim[l]dim[ last run]   dim[+]dim[ add programs]   dim[q]dim[ quit]
+
 === a row with no result yet
             accent*[update]dim[  1 provider]                                                            dim[⠋ checking 0 of 1…]
 
           faint[      NAME       INSTALLED  AVAILABLE  STATUS]
-           accent*/row[❯] faint/row[·]  faint/row[fake-slow  ]faint/row[…                     ]faint/row[⠋ checking…]~row
+           accent*/row[❯] faint/row[·]  faint/row[fake-wait  ]faint/row[…                     ]faint/row[⠋ checking…]~row
                 faint[+ adds programs found here · list: PATH]
 
 ~panel
-              white*/panel[fake-slow]~panel
+              white*/panel[fake-wait]~panel
             faint/panel[  ⠋ checking…]~panel
 ~panel
-            onkey*/accent[ enter ]white*[ update fake-slow]   white*[space]dim[ select]   white*[a]dim[ all updates]   white*[n]dim[ none]   white*[↑↓]dim[ move]   white*[/]dim[ filter]
+            onkey*/accent[ enter ]white*[ update fake-wait]   white*[space]dim[ select]   white*[a]dim[ all updates]   white*[n]dim[ none]   white*[↑↓]dim[ move]   white*[/]dim[ filter]
             dim[d]dim[ disable]   dim[e]dim[ enable (0 off)]   dim[r]dim[ recheck]   dim[l]dim[ last run]   dim[+]dim[ add programs]   dim[q]dim[ quit]
 
 === the last run's result of a row of several programs
             accent*[update]dim[  1 provider]                                                            dim[⠋ checking 0 of 1…]
 
           faint[      NAME       INSTALLED    AVAILABLE  STATUS]
-           accent*/row[❯] faint/row[·]  faint/row[fake-slow  ]faint/row[16 packages  ]faint/row[10 newer   ]faint/row[⠋ update]faint/row[ !]~row
+           accent*/row[❯] faint/row[·]  faint/row[fake-wait  ]faint/row[16 packages  ]faint/row[10 newer   ]faint/row[⠋ update]faint/row[ !]~row
                 faint[+ adds programs found here · list: PATH]
 
 ~panel
-              white*/panel[Fake, slow]                                                                         faint/panel[fake-slow]~panel
+              white*/panel[Fake, waiting]                                                                      faint/panel[fake-wait]~panel
             dim/panel[  Version   ]dim/panel[16 packages, ]green*/panel[10 newer]~panel
             dim/panel[  Status    ]green/panel[update available (last run, checking again…)]~panel
             amber/panel[  !         ]amber/panel[close it first]~panel
             dim/panel[  Details   ]text/panel[three of them are pinned]~panel
 ~panel
-            onkey*/accent[ enter ]white*[ update fake-slow]   white*[space]dim[ select]   white*[a]dim[ all updates]   white*[n]dim[ none]   white*[↑↓]dim[ move]   white*[/]dim[ filter]
+            onkey*/accent[ enter ]white*[ update fake-wait]   white*[space]dim[ select]   white*[a]dim[ all updates]   white*[n]dim[ none]   white*[↑↓]dim[ move]   white*[/]dim[ filter]
             dim[d]dim[ disable]   dim[e]dim[ enable (0 off)]   dim[r]dim[ recheck]   dim[l]dim[ last run]   dim[+]dim[ add programs]   dim[q]dim[ quit]
 
 === the last run's log
