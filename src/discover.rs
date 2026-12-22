@@ -148,13 +148,16 @@ fn quote_literal(s: &str) -> String {
     format!("'{s}'")
 }
 
-/// What is installed here: winget's list (fresh) and the tools.
+/// What is installed here: winget's list (fresh) and the tools. Each program it runs has a
+/// check's time limit, as it does a check's work: a hung winget or npm can't hold the scan.
 pub fn scan() -> Result<(Vec<Package>, Tools)> {
     crate::winget::clear_cache();
     let home = std::path::PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default());
-    let (table, npm) = std::thread::scope(|s| {
-        let npm = crate::tool::spawn_scoped(s, || npm_globals().unwrap_or_default());
-        (crate::winget::table(), npm.join().unwrap_or_default())
+    let (table, npm) = crate::tool::with_limit(crate::providers::CHECK_LIMIT, || {
+        std::thread::scope(|s| {
+            let npm = crate::tool::spawn_scoped(s, || npm_globals().unwrap_or_default());
+            (crate::winget::table(), npm.join().unwrap_or_default())
+        })
     });
     let go_bin = home.join(r"go\bin");
     let tools = Tools {

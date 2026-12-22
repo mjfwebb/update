@@ -45,7 +45,9 @@ pub fn table() -> Result<Vec<Package>> {
     }
     let mut args = vec!["list"];
     args.extend(COMMON);
-    let rows = parse_list(&tool::run("winget", &args)?);
+    // Under a limit even inside an install (a check after a failed upgrade, the scope of a
+    // version install), where a run with none would show the whole list live and could wait forever.
+    let rows = parse_list(&tool::with_default_limit(crate::providers::CHECK_LIMIT, || tool::run("winget", &args))?);
     if rows.is_empty() {
         bail!("winget list printed no table");
     }
@@ -336,7 +338,10 @@ pub(crate) fn error_from(code: i32, out: &[String], started: Option<Instant>, re
 fn msi_error(within: Duration) -> Option<String> {
     let ms = within.as_millis() + 5000;
     let query = format!("/q:*[System[Provider[@Name='MsiInstaller'] and EventID>=11000 and TimeCreated[timediff(@SystemTime) <= {ms}]]]");
-    let out = tool::run(&sys::system_exe("wevtutil.exe").to_string_lossy(), &["qe", "Application", &query, "/c:1", "/rd:true", "/f:text"]).ok()?;
+    // Read inside an install step: under a limit, so it is captured, not shown, and can't hang it.
+    let wevtutil = sys::system_exe("wevtutil.exe").to_string_lossy().into_owned();
+    let out = tool::with_default_limit(crate::providers::LOOKUP_LIMIT, || tool::run(&wevtutil, &["qe", "Application", &query, "/c:1", "/rd:true", "/f:text"]))
+        .ok()?;
     parse_msi_event(&out)
 }
 

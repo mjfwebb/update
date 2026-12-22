@@ -78,7 +78,15 @@ pub(crate) fn parse(code: i32, out: &[String]) -> Done {
     (done, error)
 }
 
-fn powershell(op: Op, names: &[String]) -> Done {
+/// The longest a script may run: PowerShell's start, then the 10 s a stop waits for each task.
+fn limit(op: Op, count: usize) -> std::time::Duration {
+    let each = if op == Op::Stop { 12 } else { 2 };
+    std::time::Duration::from_secs(30 + each * count as u64)
+}
+
+/// Runs a script; an error when its output can't be read: PowerShell didn't start, or ran past
+/// its limit.
+fn powershell(op: Op, names: &[String]) -> Result<Done> {
     let tasks: Vec<serde_json::Value> = names
         .iter()
         .map(|n| {
@@ -89,28 +97,45 @@ fn powershell(op: Op, names: &[String]) -> Done {
     let mut c = std::process::Command::new(sys::windows_powershell());
     c.args(["-NoProfile", "-NonInteractive", "-Command", &format!("{READ}{}", if op == Op::Stop { STOP } else { START })]);
     c.env(VAR, serde_json::Value::Array(tasks).to_string());
-    match tool::capture(c) {
-        Ok((code, out)) => parse(code, &out),
-        Err(e) => (Vec::new(), Some(step::reason(&e))),
-    }
+    let (code, out) = tool::with_limit(limit(op, names.len()), || tool::capture(c))?;
+    Ok(parse(code, &out))
 }
 
 /// Stops the running tasks of `names`, runs `f`, and starts those tasks again, whether `f`
 /// worked or not. A task that wasn't running stays stopped. When a task can't be stopped, `f`
-/// doesn't run, and the tasks stopped before it start again.
+/// doesn't run, and the tasks stopped before it start again. When the stop's output can't be
+/// read, update can't tell which tasks it stopped, so every task starts again.
 pub fn stopped_around(names: &[String], f: impl FnOnce() -> Result<()>) -> Result<()> {
     stopped_around_with(names, &powershell, f)
 }
 
-fn stopped_around_with(names: &[String], run: &dyn Fn(Op, &[String]) -> Done, f: impl FnOnce() -> Result<()>) -> Result<()> {
+/// The stop step's note. After a failed stop, a task not in `stopped` may still be running, so
+/// "was not running" is said only of a stop that worked.
+fn stop_note(stopped: &[String], failed: bool) -> Option<String> {
+    match (stopped.is_empty(), failed) {
+        (false, _) => Some(format!("stopped {}", stopped.join(", "))),
+        (true, false) => Some("was not running".into()),
+        (true, true) => None,
+    }
+}
+
+fn stopped_around_with(names: &[String], run: &dyn Fn(Op, &[String]) -> Result<Done>, f: impl FnOnce() -> Result<()>) -> Result<()> {
     if names.is_empty() {
         return f();
     }
     let mut stopped = Vec::new();
     let stop = step::step(&format!("stop the scheduled task{} {}", if names.len() == 1 { "" } else { "s" }, names.join(", ")), || {
-        let (done, error) = run(Op::Stop, names);
+        let (done, error) = match run(Op::Stop, names) {
+            Ok(d) => d,
+            Err(e) => {
+                stopped = names.to_vec();
+                bail!("{}; can't tell which tasks were running, so all of them start again", step::reason(&e));
+            }
+        };
         stopped = done.iter().filter_map(|&i| names.get(i).cloned()).collect();
-        step::note(if stopped.is_empty() { "was not running".to_string() } else { format!("stopped {}", stopped.join(", ")) });
+        if let Some(n) = stop_note(&stopped, error.is_some()) {
+            step::note(n);
+        }
         match error {
             Some(e) => bail!("{e}"),
             None => Ok(()),
@@ -120,7 +145,7 @@ fn stopped_around_with(names: &[String], run: &dyn Fn(Op, &[String]) -> Done, f:
     let started = if stopped.is_empty() {
         Ok(())
     } else {
-        step::step(&format!("start {} again", stopped.join(", ")), || match run(Op::Start, &stopped).1 {
+        step::step(&format!("start {} again", stopped.join(", ")), || match run(Op::Start, &stopped)?.1 {
             Some(e) => bail!("{e}"),
             None => Ok(()),
         })
@@ -167,19 +192,23 @@ mod tests {
     /// A pretend Task Scheduler: what each call was given, and what it answers.
     struct Fake {
         calls: RefCell<Vec<(Op, Vec<String>)>>,
-        stop: Done,
+        stop: Option<Done>,
         start: Option<String>,
     }
 
     impl Fake {
         fn new(stop: Done, start: Option<&str>) -> Fake {
-            Fake { calls: RefCell::new(Vec::new()), stop, start: start.map(String::from) }
+            Fake { calls: RefCell::new(Vec::new()), stop: Some(stop), start: start.map(String::from) }
         }
-        fn run(&self, op: Op, names: &[String]) -> Done {
+        /// A stop whose output can't be read, as one past its limit.
+        fn unread() -> Fake {
+            Fake { stop: None, ..Fake::new((vec![], None), None) }
+        }
+        fn run(&self, op: Op, names: &[String]) -> Result<Done> {
             self.calls.borrow_mut().push((op, names.to_vec()));
             match op {
-                Op::Stop => self.stop.clone(),
-                Op::Start => ((0..names.len()).collect(), self.start.clone()),
+                Op::Stop => self.stop.clone().ok_or_else(|| anyhow::anyhow!("powershell took longer than 54 s, so it was stopped")),
+                Op::Start => Ok(((0..names.len()).collect(), self.start.clone())),
             }
         }
     }
@@ -214,6 +243,40 @@ mod tests {
         let fake = Fake::new((vec![1], None), Some("two: denied"));
         let e = stopped_around_with(&names(), &|op, n| fake.run(op, n), || Ok(())).unwrap_err();
         assert!(e.to_string().contains("two: denied"), "{e}");
+    }
+
+    #[test]
+    fn a_stop_that_cant_be_read_skips_the_install_and_starts_every_task() {
+        let _steps = step::test_lock();
+        let fake = Fake::unread();
+        let mut ran = false;
+        let e = stopped_around_with(&names(), &|op, n| fake.run(op, n), || {
+            ran = true;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(!ran);
+        assert!(e.to_string().contains("took longer"), "{e}");
+        assert!(e.to_string().contains("all of them start again"), "{e}");
+        assert_eq!(fake.calls.borrow().last().unwrap(), &(Op::Start, names()));
+    }
+
+    #[test]
+    fn a_failed_stop_never_says_a_task_was_not_running() {
+        let a = vec![r"\a\one".to_string()];
+        assert_eq!(stop_note(&[], false).as_deref(), Some("was not running"));
+        assert_eq!(stop_note(&[], true), None);
+        assert_eq!(stop_note(&a, true).as_deref(), Some(r"stopped \a\one"));
+        assert_eq!(stop_note(&a, false).as_deref(), Some(r"stopped \a\one"));
+    }
+
+    #[test]
+    fn the_limit_covers_the_wait_for_every_task() {
+        // The stop script waits up to 10 s for each task to end.
+        for n in [1, 5, 40] {
+            assert!(limit(Op::Stop, n) > std::time::Duration::from_secs(10 * n as u64 + 20), "{n}");
+        }
+        assert!(limit(Op::Start, 1) >= std::time::Duration::from_secs(30));
     }
 
     #[test]

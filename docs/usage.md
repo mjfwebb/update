@@ -100,7 +100,7 @@ The header of [`providers.example.toml`](../providers.example.toml) lists every 
 
 - `any_major = true`: the program numbers by year, so a new major version is an ordinary update.
 - `close_processes`: programs that must be closed before a winget install.
-- `stop_tasks`: scheduled tasks stopped during a winget install or uninstall, and started again after.
+- `stop_tasks`: scheduled tasks stopped during a winget install or uninstall, and started again after. If update can't tell which ones were running, it starts them all again.
 
 A setting the kind doesn't read is an error, so a typo never goes unnoticed.
 

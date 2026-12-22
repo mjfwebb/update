@@ -323,7 +323,7 @@ fn pick_and_add(config: &std::path::Path, cands: &[discover::Candidate]) -> Resu
 fn discover_from_menu(config: &std::path::Path) -> String {
     term::raw("\x1b[2J\x1b[H");
     term::say("  Looking for installed programs...");
-    let found = providers::lookup(discover::scan).and_then(|(table, tools)| Ok(discover::candidates(&providers::entries(config)?, &table, &tools)));
+    let found = discover::scan().and_then(|(table, tools)| Ok(discover::candidates(&providers::entries(config)?, &table, &tools)));
     match found {
         Ok(c) if c.is_empty() => "your list already covers every program found".into(),
         Ok(c) => match pick_and_add(config, &c) {
