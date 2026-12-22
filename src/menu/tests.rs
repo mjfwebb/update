@@ -432,6 +432,8 @@ fn v_lists_versions_from_the_installed_one_and_enter_picks_one() {
     assert_eq!(out[0].1.version.as_deref(), Some("0.9"));
     let list = r.screens.iter().find(|s| s.contains("pick a version of fake-major")).unwrap();
     assert!(list.contains("installed") && list.contains("latest") && list.contains("4 versions"), "{list}");
+    // Its panel starts with the row's title and name, as the main screen's does.
+    assert!(list.lines().any(|l| l.trim_start().starts_with("Fake, new major version ") && l.trim_end().ends_with("  fake-major")), "{list}");
     // Esc goes back; a row with no versions says so.
     let r = drive(&ps, vec![key('v'), code(KeyCode::Esc), code(KeyCode::Down), key('v'), key('q')], &paths(&d), 0);
     assert!(r.out.is_none());
@@ -444,6 +446,7 @@ fn u_asks_first_and_only_y_uninstalls() {
     let ps = fakes(&d, &["fake-major", "fake-old"]);
     let r = drive(&ps, vec![key('u'), key('y')], &paths(&d), 0);
     assert!(r.screens.iter().any(|s| s.contains("uninstall fake-major 1.0?")));
+    assert!(r.raw.contains(&format!("{} y ", rgb(pal::RED, 48))), "the y of the question is filled in red");
     assert_eq!(r.out.unwrap()[0].1.action, Some(crate::check::Action::Uninstall));
     let r = drive(&ps, vec![key('u'), key('n'), code(KeyCode::Down), key('u'), key('q')], &paths(&d), 0);
     assert!(r.out.is_none());
@@ -618,6 +621,7 @@ fn a_row_with_something_to_do_stands_out_and_a_new_major_version_is_amber() {
         assert!(line(name).contains(&format!("{}{bold_on}{name}", rgb(pal::WHITE, 38))), "{name} is bold: {:?}", line(name));
     }
     assert!(line("fake-current").contains(&format!("{}{bold_off}fake-current", rgb(pal::TEXT, 38))), "{:?}", line("fake-current"));
+    assert!(line("fake-current").contains(&format!("{}{bold_off}current", rgb(pal::FAINT, 38))), "{:?}", line("fake-current"));
     // The newer version and the status of a held row are amber; of a plain update, green.
     let plain = crate::term::strip_ansi(&line("fake-major"));
     assert!(plain.contains("major update !"), "a held row keeps the mark of its warning: {plain}");
@@ -636,6 +640,47 @@ fn a_row_with_something_to_do_stands_out_and_a_new_major_version_is_amber() {
         line("fake-current")
     );
     assert!(!line("fake-old").contains(&rgb(pal::ROW_BG, 48)));
+}
+
+#[test]
+fn the_panel_has_every_version_the_list_shows() {
+    let d = Dir::new("menu-panel-version");
+    // A row not installed: the version an install brings, also where the list has no columns.
+    let ps = fakes(&d, &["fake-missing"]);
+    for width in [100, 59] {
+        let r = drive_sized(&ps, vec![key('q')], &paths(&d), width, 0, &mut Session::default());
+        assert!(r.last().contains("Version   - → 3.0"), "{width}: {}", r.last());
+    }
+    // A row of several programs: both counts.
+    let counts = Check { installed: Some("16 packages".into()), latest: Some("10 newer".into()), update: true, counts: true, ..Default::default() };
+    assert_eq!(panel_version(&counts).iter().map(|p| p.t.as_str()).collect::<String>(), "16 packages, 10 newer");
+    // The status of a held row is amber in the panel too, and so is a version line that wraps.
+    let ps = fakes(&d, &["fake-major"]);
+    let amber = format!("{}\x1b[22m", rgb(pal::AMBER, 38));
+    let r = drive_sized(&ps, vec![key('q')], &paths(&d), 100, 0, &mut Session::default());
+    let frame = r.raw.rsplit("\x1b[H").next().unwrap();
+    assert!(frame.contains(&format!("{amber}update available")), "{}", r.last());
+    let r = drive_sized(&ps, vec![key('q')], &paths(&d), 24, 0, &mut Session::default());
+    let frame = r.raw.rsplit("\x1b[H").next().unwrap();
+    assert!(frame.contains(&format!("{amber}1.0 →")), "{}", r.last());
+}
+
+#[test]
+fn a_row_still_checking_shows_its_name_and_the_last_runs_warning() {
+    // The folder's name is on screen, and the harness waits while a screen says "checking".
+    let d = Dir::new("menu-not-back-yet");
+    let ms = std::time::Duration::from_millis(20);
+    // No last run: the panel has the name and nothing else yet.
+    let r = drive_now(&fakes(&d, &["fake-slow"]), vec![key('q')], &paths(&d), ms);
+    assert!(r.screens[0].lines().any(|l| l.trim_end().ends_with("fake-slow")), "{}", r.screens[0]);
+    // A last run: a held row keeps the mark of its warning, faint like the rest of the row.
+    let cache = d.0.join("last.json");
+    std::fs::write(&cache, r#"{"fake-major":{"Installed":"1.0","Latest":"2.0","Update":true,"Select":false,"Warning":"major version 1 → 2"}}"#).unwrap();
+    let p = Paths { cache: Some(cache), ..paths(&d) };
+    let r = drive(&fakes(&d, &["fake-major"]), vec![key('q')], &p, 0);
+    let first = r.raw.split("\x1b[H").nth(1).unwrap();
+    let row = first.lines().find(|l| l.contains("mfake-major")).unwrap();
+    assert!(crate::term::strip_ansi(row).contains("major update !") && !row.contains(&rgb(pal::AMBER, 38)), "{row:?}");
 }
 
 #[test]

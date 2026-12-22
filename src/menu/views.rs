@@ -20,6 +20,16 @@ fn version_parts(c: &Check, plain: &'static str) -> Vec<Seg> {
     }
 }
 
+/// The panel's version line: all that the list's two columns show for the row.
+pub(super) fn panel_version(c: &Check) -> Vec<Seg> {
+    let have = installed(c);
+    match (c.latest.as_deref().filter(|l| !l.is_empty()), c.state()) {
+        (Some(l), State::Update) if c.counts => vec![seg(format!("{have}, "), pal::DIM), bold(l, check_color(c))],
+        (Some(l), State::NotInstalled) => vec![seg(format!("{have} → "), pal::DIM), seg(l, pal::TEXT)],
+        _ => version_parts(c, pal::TEXT),
+    }
+}
+
 /// The version there is now, or a dash for a program that isn't installed.
 fn installed(c: &Check) -> String {
     c.installed_text().unwrap_or_else(|| "-".into())
@@ -191,10 +201,11 @@ impl Menu<'_> {
             _ if shown.is_empty() => panel.push(vec![seg(format!("  no program matches \"{}\"", self.filter), pal::DIM)]),
             Some(c) => {
                 panel.extend(panel_title(s, c.title.as_deref().unwrap_or(&cur.name), &cur.name));
-                let version = version_text(c);
+                let parts = panel_version(c);
+                let version: String = parts.iter().map(|p| p.t.as_str()).collect();
                 if crate::term::cols(&version) <= wrap_w {
                     let mut line = vec![label("Version", pal::DIM)];
-                    line.extend(version_parts(c, pal::TEXT));
+                    line.extend(parts);
                     panel.push(line);
                 } else {
                     panel.extend(labelled("Version", pal::DIM, &version, if c.update { check_color(c) } else { pal::TEXT }, wrap_words));
