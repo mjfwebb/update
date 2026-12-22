@@ -77,7 +77,7 @@ title = "Fake, waiting"
 kind = "fake"
 installed = "1.0"
 latest = "1.1"
-sleep_ms = 200
+gate = "WAIT"
 
 [[provider]]
 name = "fake-counted"
@@ -132,7 +132,7 @@ impl Drop for Dir {
 fn fakes(dir: &Dir, names: &[&str]) -> Vec<P> {
     let f = dir.0.join("providers.toml");
     let toml_path = |name: &str| dir.0.join(name).to_string_lossy().replace('\\', "\\\\");
-    std::fs::write(&f, FAKES.replace("MARKER", &toml_path("marker.txt")).replace("GATE", &toml_path("gate"))).unwrap();
+    std::fs::write(&f, FAKES.replace("MARKER", &toml_path("marker.txt")).replace("GATE", &toml_path("gate")).replace("WAIT", &toml_path("wait"))).unwrap();
     providers::load(&f).unwrap().into_iter().filter(|p| names.contains(&p.meta().name.as_str())).collect()
 }
 
@@ -187,9 +187,16 @@ fn drive_sized(ps: &[P], keys: Vec<KeyEvent>, paths: &Paths, width: usize, heigh
     let keys = RefCell::new(VecDeque::from(keys));
     let (s1, s2, o1) = (screens.clone(), screens.clone(), opened.clone());
     let start = std::time::Instant::now();
+    // fake-wait's check ends only once a screen shows every other row's result, so that screen
+    // is drawn however slow the machine.
+    let (wait_gate, all_but_one) = (paths.config.with_file_name("wait"), format!("checking {} of {}", ps.len().saturating_sub(1), ps.len()));
+    let _ = std::fs::remove_file(&wait_gate);
     let io = Io {
         next_key: Box::new(move |wait| {
             fail_if_stuck(start, &s1.borrow());
+            if s1.borrow().last().is_some_and(|s| s.contains(&all_but_one)) {
+                let _ = std::fs::write(&wait_gate, "");
+            }
             let ready = s1.borrow().last().is_some_and(|s| !s.contains("checking"));
             let k = if ready { keys.borrow_mut().pop_front() } else { None };
             if k.is_none() {
