@@ -339,7 +339,7 @@ mod tests {
         assert!(term::strip_ansi(&lines[0]).contains(&format!("100% {}/1", u64::MAX)), "{}", lines[0]);
         let p = Progress { done: Some(u64::MAX / 2), total: Some(u64::MAX), ..Progress::new() };
         let lines = format_progress("x", &p, 100, Duration::ZERO);
-        assert!(lines[0].contains(&format!("{GREEN}{}{TRACK}{}{RESET} 49% ", "━".repeat(9), "━".repeat(11))), "{}", lines[0]);
+        assert!(lines[0].contains(&format!("{GREEN}{}{TRACK}{}{RESET} 49% {DIM}", "━".repeat(9), "━".repeat(11))), "{}", lines[0]);
     }
 
     #[test]

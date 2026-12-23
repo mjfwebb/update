@@ -7,8 +7,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 pub const RESET: &str = "\x1b[0m";
-// The menu's colours (`menu::screen::pal`), each style as one code: `fit` starts a line it
-// wraps with the one code that was on.
+// The menu's colours (`menu::screen::pal`) and TRACK, each style as one code: `fit` starts a
+// line it wraps with the one code that was on.
 pub const BOLD: &str = "\x1b[1;38;2;240;246;252m";
 pub const RED: &str = "\x1b[38;2;255;123;114m";
 pub const GREEN: &str = "\x1b[38;2;126;231;135m";

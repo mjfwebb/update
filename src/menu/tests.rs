@@ -1123,9 +1123,6 @@ fn drawn_looks() -> Vec<(&'static str, String)> {
     out
 }
 
-// Every line of every screen, with its colours, bolds, marks and columns, against looks.txt.
-// After a change of the look that is meant, run this test with UPDATE_LOOKS=1: it writes the
-// file again and fails, so a variable left set never gives a green run. Read the file's diff.
 #[test]
 fn a_run_has_the_menus_colours() {
     use crate::term;
@@ -1137,6 +1134,9 @@ fn a_run_has_the_menus_colours() {
     }
 }
 
+// Every line of every screen, with its colours, bolds, marks and columns, against looks.txt.
+// After a change of the look that is meant, run this test with UPDATE_LOOKS=1: it writes the
+// file again and fails, so a variable left set never gives a green run. Read the file's diff.
 #[test]
 fn every_screen_keeps_its_look() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/menu/looks.txt");
