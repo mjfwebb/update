@@ -305,6 +305,7 @@ fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, n
     let tty = term::is_tty();
     let spawned = Command::new(exe)
         .env("UPDATE_CENTRED", if term::centred() { "1" } else { "0" })
+        .env(crate::theme::ENV, crate::theme::name())
         .args(["__install", name])
         .arg((handle as usize).to_string())
         .arg(log)

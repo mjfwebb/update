@@ -17,6 +17,7 @@ pub mod sys;
 pub mod tab;
 pub mod tasks;
 pub mod term;
+pub mod theme;
 pub mod tool;
 pub mod versions;
 pub mod winget;

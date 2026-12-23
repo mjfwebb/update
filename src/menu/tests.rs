@@ -1134,6 +1134,25 @@ fn a_run_has_the_menus_colours() {
     }
 }
 
+#[test]
+fn every_colour_has_a_light_one() {
+    let palette = [pal::WHITE, pal::TEXT, pal::DIM, pal::FAINT, pal::GREEN, pal::AMBER, pal::RED, pal::ACCENT, pal::ON_KEY, pal::ROW_BG, pal::PANEL_BG];
+    let dark: Vec<String> = palette.iter().map(|c| rgb(c, 38)).chain([crate::term::TRACK.to_string()]).collect();
+    let listed: Vec<String> = crate::theme::PAIRS.iter().map(|(d, _)| format!("\x1b[38;2;{d}m")).collect();
+    assert_eq!(dark, listed);
+    // A whole frame, with its bolds and backgrounds, keeps no dark colour.
+    let d = Dir::new("menu-light");
+    let ps = fakes(&d, &["check-throws", "fake-current", "fake-major", "fake-missing", "fake-old"]);
+    let frame = drive_sized(&ps, vec![key('q')], &paths(&d), 100, 30, &mut Session::default()).raw;
+    let light = crate::theme::to_light(&frame);
+    assert_ne!(light, frame);
+    for (was, now) in crate::theme::PAIRS {
+        assert!(!light.contains(&format!("8;2;{was}m")), "{was} is still in the light frame");
+        assert_eq!(frame.matches(&format!("8;2;{was}m")).count(), light.matches(&format!("8;2;{now}m")).count(), "{was} -> {now}");
+    }
+    assert_eq!(crate::term::strip_ansi(&light), crate::term::strip_ansi(&frame));
+}
+
 // Every line of every screen, with its colours, bolds, marks and columns, against looks.txt.
 // After a change of the look that is meant, run this test with UPDATE_LOOKS=1: it writes the
 // file again and fails, so a variable left set never gives a green run. Read the file's diff.

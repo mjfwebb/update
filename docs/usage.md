@@ -63,6 +63,8 @@ Exit codes: 1 when an install failed, a check failed under `--all`, a name is no
 
 During a run, Esc twice cancels it.
 
+The colours follow the console's background: a dark set, or a light set on a light background. `UPDATE_THEME=light` or `UPDATE_THEME=dark` picks one by hand, for a console that gets it wrong.
+
 A row with an update or a failed check has its name in bold. An amber `major update` is a new major version, which `a` leaves out. An amber `!` on a row is a warning. The details panel says what it is.
 
 ## Your list
