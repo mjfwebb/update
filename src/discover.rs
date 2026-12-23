@@ -148,6 +148,9 @@ fn quote_literal(s: &str) -> String {
     format!("'{s}'")
 }
 
+/// What a scan says when winget's own source gave no answer.
+const PARTIAL: &str = "winget couldn't reach its winget source, so some of its programs may be left out";
+
 /// What a scan found.
 pub struct Scan {
     pub table: Vec<Package>,
@@ -157,15 +160,12 @@ pub struct Scan {
 }
 
 /// winget's rows, and the line that says why all or some are missing: the scan goes on with
-/// the other tools. A program of a source winget couldn't reach comes with no source, which
-/// `candidates` passes over.
+/// the other tools. Only the source named winget counts, as `candidates` takes rows of no
+/// other: a program of a source winget couldn't reach comes with no source.
 fn or_left_out(list: Result<crate::winget::Listing>) -> (Vec<Package>, Option<String>) {
     match list {
         Ok(l) => {
-            let s = if l.failed_sources.len() == 1 { "source" } else { "sources" };
-            let why = (!l.failed_sources.is_empty()).then(|| {
-                crate::term::sanitize(&format!("winget couldn't reach its {} {s}, so some of its programs may be left out", l.failed_sources.join(", ")))
-            });
+            let why = l.failed_sources.iter().any(|s| s.eq_ignore_ascii_case("winget")).then(|| PARTIAL.to_string());
             (l.rows, why)
         }
         Err(e) => (Vec::new(), Some(format!("winget's programs are left out: {}", crate::step::reason(&e)))),
@@ -274,15 +274,14 @@ mod tests {
         };
         let (table, left_out) = or_left_out(Ok(listing(&[])));
         assert_eq!((table.len(), left_out), (1, None));
-        let (table, left_out) = or_left_out(Ok(listing(&["winget"])));
+        // Another source costs the scan nothing, as it offers only rows of the winget source.
+        assert_eq!(or_left_out(Ok(listing(&["msstore"]))).1, None);
+        let (table, left_out) = or_left_out(Ok(listing(&["msstore", "winget"])));
         assert_eq!(table.len(), 1);
-        assert_eq!(left_out.as_deref(), Some("winget couldn't reach its winget source, so some of its programs may be left out"));
+        assert_eq!(left_out.as_deref(), Some(PARTIAL));
         // The line goes to the console as it is, so nothing in it may steer the console.
-        let esc = char::from(27);
-        for l in [or_left_out(Err(anyhow::anyhow!("{esc}]0;x{}bad", char::from(7)))).1, or_left_out(Ok(listing(&[&format!("{esc}[2Jx")]))).1] {
-            let l = l.unwrap();
-            assert!(!l.chars().any(char::is_control), "{l:?}");
-        }
+        let l = or_left_out(Err(anyhow::anyhow!("{}]0;x{}bad", char::from(27), char::from(7)))).1.unwrap();
+        assert!(!l.chars().any(char::is_control), "{l:?}");
     }
 
     #[test]

@@ -39,7 +39,7 @@ update -h, --help             print this
 
 A bare word is always a program's name from your list. Everything else is a flag.
 
-`-f` alone opens the menu, and the rows you select there install even when current. With no console, `--discover` prints the rows it would add, as `--print` does. When winget gives no list (it isn't installed, or it failed) or can't reach one of its sources, `--discover` and `+` say so and offer what was found.
+`-f` alone opens the menu, and the rows you select there install even when current. With no console, `--discover` prints the rows it would add, as `--print` does. When winget gives no list (it isn't installed, or it failed) or can't reach its own source, `--discover` and `+` say so and offer what was found.
 
 Exit codes: 1 when an install failed, a check failed under `--all`, a name is not in your list, or your list doesn't load; 2 for a mistake in the command line, or when the menu has no console and no Windows Terminal to open in.
 
