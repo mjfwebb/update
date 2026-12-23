@@ -385,10 +385,23 @@ mod tests {
             assert_eq!(to_plain(same), same);
         }
         // Codes cut short, or with a part missing, stay as they are, and so does what follows.
-        for same in ["\x1b[38;2;1;2m", "\x1b[38;2;1;2;3", "\x1b[38;2;;2;3m", "\x1b[38;5;1;2;3m", "\x1b[", "\x1b[1;", "é\x1b[2Jé"] {
+        for same in [
+            "\x1b[38;2;1;2m",
+            "\x1b[38;2;1;2;3",
+            "\x1b[38;2;;2;3m",
+            "\x1b[38;5;1;2;3m",
+            "\x1b[",
+            "\x1b[1;",
+            "é\x1b[2Jé",
+            "\x1b[38;2;1m2m3m",
+            "\x1b[38;2;1 2 3m",
+            "\x1b[1;1;38;2;1;2;3m",
+        ] {
             assert_eq!((to_plain(same), to_light(same)), (same.into(), same.into()), "{same:?}");
         }
         assert_eq!(to_plain("\x1b[38;2;1;2m\x1b[38;2;126;231;135mé"), "\x1b[38;2;1;2m\x1b[32mé");
+        // Text with no code costs no new string.
+        assert!(matches!(to_plain("é\x1b[0m"), Cow::Borrowed(_)) && matches!(to_light("\x1b[38;2;1;2m"), Cow::Borrowed(_)));
     }
 
     #[test]

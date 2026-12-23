@@ -80,6 +80,8 @@ impl Provider for Fake {
                     self.mark(&format!("{}:orphan:{}", self.meta.name, out.join("").trim()))?;
                 }
                 self.mark(&format!("{}:pid:{}", self.meta.name, std::process::id()))?;
+                // And the theme it got, which only its parent could ask the console for.
+                self.mark(&format!("{}:theme:{}", self.meta.name, crate::theme::name()))?;
                 let start = std::time::Instant::now();
                 let total = Duration::from_millis(ms);
                 while start.elapsed() < total {

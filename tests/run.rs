@@ -326,6 +326,17 @@ fn one_esc_only_warns_and_the_install_goes_on() {
 }
 
 #[test]
+fn the_install_child_gets_its_parents_theme() {
+    let e = Env::new("child-theme");
+    // This process's theme, for the time of one install: the other tests here read no colour.
+    update::theme::take("light");
+    let out = run_updates(&e.providers(&["fake-slow"]), None, &e.opts(false), &mut no_keys);
+    update::theme::take("plain");
+    assert!(out.ok);
+    assert!(e.marks().iter().any(|m| m == "fake-slow:theme:light"), "{:?}", e.marks());
+}
+
+#[test]
 fn the_install_child_takes_a_parent_that_names_no_theme() {
     let e = Env::new("child-args");
     // An older parent, a newer one with a theme, and one with a word more: all get past the
