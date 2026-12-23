@@ -148,7 +148,8 @@ fn quote_literal(s: &str) -> String {
     format!("'{s}'")
 }
 
-/// What a scan says when winget's own source gave no answer.
+/// What a scan says when winget couldn't refresh or search its own source. After a failed
+/// refresh the list is from the index winget saved last, which may lack a new program.
 const PARTIAL: &str = "winget couldn't reach its winget source, so some of its programs may be left out";
 
 /// What a scan found.
