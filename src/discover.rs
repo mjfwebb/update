@@ -152,14 +152,22 @@ fn quote_literal(s: &str) -> String {
 pub struct Scan {
     pub table: Vec<Package>,
     pub tools: Tools,
-    /// Why winget's programs are missing from `table`, when winget gave no list.
+    /// Why winget's programs, or some of them, are missing from `table`.
     pub left_out: Option<String>,
 }
 
-/// winget's list, or none and the line that says why: the scan goes on with the other tools.
-fn or_left_out(table: Result<Vec<Package>>) -> (Vec<Package>, Option<String>) {
-    match table {
-        Ok(t) => (t, None),
+/// winget's rows, and the line that says why all or some are missing: the scan goes on with
+/// the other tools. A program of a source winget couldn't reach comes with no source, which
+/// `candidates` passes over.
+fn or_left_out(list: Result<crate::winget::Listing>) -> (Vec<Package>, Option<String>) {
+    match list {
+        Ok(l) => {
+            let s = if l.failed_sources.len() == 1 { "source" } else { "sources" };
+            let why = (!l.failed_sources.is_empty()).then(|| {
+                crate::term::sanitize(&format!("winget couldn't reach its {} {s}, so some of its programs may be left out", l.failed_sources.join(", ")))
+            });
+            (l.rows, why)
+        }
         Err(e) => (Vec::new(), Some(format!("winget's programs are left out: {}", crate::step::reason(&e)))),
     }
 }
@@ -172,7 +180,7 @@ pub fn scan() -> Scan {
     let (table, npm) = crate::tool::with_limit(crate::providers::CHECK_LIMIT, || {
         std::thread::scope(|s| {
             let npm = crate::tool::spawn_scoped(s, || npm_globals().unwrap_or_default());
-            (crate::winget::table(), npm.join().unwrap_or_default())
+            (crate::winget::listing(), npm.join().unwrap_or_default())
         })
     });
     let go_bin = home.join(r"go\bin");
@@ -260,8 +268,21 @@ mod tests {
         let (table, left_out) = or_left_out(Err(anyhow::anyhow!("winget isn't installed (not found on PATH)")));
         assert!(table.is_empty());
         assert_eq!(left_out.as_deref(), Some("winget's programs are left out: winget isn't installed (not found on PATH)"));
-        let (table, left_out) = or_left_out(Ok(vec![pkg("jq", "jqlang.jq", "winget")]));
+        let listing = |failed: &[&str]| crate::winget::Listing {
+            rows: vec![pkg("jq", "jqlang.jq", "winget")],
+            failed_sources: failed.iter().map(|s| s.to_string()).collect(),
+        };
+        let (table, left_out) = or_left_out(Ok(listing(&[])));
         assert_eq!((table.len(), left_out), (1, None));
+        let (table, left_out) = or_left_out(Ok(listing(&["winget"])));
+        assert_eq!(table.len(), 1);
+        assert_eq!(left_out.as_deref(), Some("winget couldn't reach its winget source, so some of its programs may be left out"));
+        // The line goes to the console as it is, so nothing in it may steer the console.
+        let esc = char::from(27);
+        for l in [or_left_out(Err(anyhow::anyhow!("{esc}]0;x{}bad", char::from(7)))).1, or_left_out(Ok(listing(&[&format!("{esc}[2Jx")]))).1] {
+            let l = l.unwrap();
+            assert!(!l.chars().any(char::is_control), "{l:?}");
+        }
     }
 
     #[test]

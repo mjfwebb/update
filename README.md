@@ -9,7 +9,7 @@ One menu to update everything on a Windows PC: package managers, developer tools
 
 ## Install
 
-Download `update.exe` from the [latest release](https://github.com/mjfwebb/update/releases/latest) into a folder on your PATH. Needs Windows 10 or 11. Rows of the `winget` kinds need winget, which Windows 11 has; the other kinds work without it.
+Download `update.exe` from the [latest release](https://github.com/mjfwebb/update/releases/latest) into a folder on your PATH. Needs Windows 10 or 11. Rows of the `winget` kinds need winget, which comes with Windows 11 and current Windows 10; the other kinds work without it.
 
 ## Use
 
