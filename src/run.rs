@@ -24,8 +24,8 @@ pub struct Outcome {
     pub results: Vec<(String, Ended)>,
     /// The run's log.
     pub log: PathBuf,
-    /// When a stop key last began its 5 s: the screen after the run drops one that comes within
-    /// them, which was meant for the run.
+    /// When the run read its last stop key: the screen after the run drops one that comes within
+    /// 5 s of it, which was meant for the run.
     pub stop_at: Option<Instant>,
 }
 

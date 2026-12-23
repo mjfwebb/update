@@ -180,6 +180,7 @@ fn an_install_that_dies_or_lost_its_row_fails_and_the_next_still_runs() {
     let e = Env::new("child");
     let out = run_updates(&e.providers(&["install-panics", "fake-old"]), None, &e.opts(false), &mut no_keys);
     assert!(!out.ok);
+    assert!(out.stop_at.is_none(), "no stop key was pressed");
     assert_eq!(e.marks(), ["fake-old@1.1"]);
     assert_eq!(out.results[0].1, Ended::Failed("the install panicked: fake panic in install".into()));
     // The list changes between the check and the install: the child doesn't find the row.
@@ -319,8 +320,26 @@ fn one_esc_only_warns_and_the_install_goes_on() {
     };
     let out = run_updates(&e.providers(&["fake-slow"]), None, &e.opts(false), &mut keys);
     assert!(out.ok && !out.cancelled);
+    assert!(out.stop_at.is_some(), "the screen after the run is told of the Esc");
     assert!(e.marks().iter().any(|m| m == "fake-slow@1.1"));
     assert!(e.log().contains("press Esc again within 5 s"));
+}
+
+#[test]
+fn the_install_child_takes_a_parent_that_names_no_theme() {
+    let e = Env::new("child-args");
+    // An older parent, a newer one with a theme, and one with a word more: all get past the
+    // count of arguments, to the handle that is no number here.
+    for args in [
+        &["__install", "x", "no-handle", "x.log"][..],
+        &["__install", "x", "no-handle", "x.log", "light"],
+        &["__install", "x", "no-handle", "x.log", "dark", "more"],
+    ] {
+        let (code, out) = e.cli(args);
+        assert!(code != 0 && out.contains("the result handle isn't a number") && !out.contains("usage"), "{args:?}: {out}");
+    }
+    let (code, out) = e.cli(&["__install", "x", "no-handle"]);
+    assert!(code != 0 && out.contains("usage"), "{out}");
 }
 
 #[test]

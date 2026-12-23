@@ -6,8 +6,8 @@
 //! whatever console wrote them.
 
 use std::borrow::Cow;
+use std::sync::Once;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Set to `light` or `dark`, it decides without asking the console.
@@ -39,7 +39,11 @@ fn set(t: Theme) {
 /// The word for this process's theme. An install's child gets it as an argument, not in its
 /// environment: a program the install starts would keep a variable, and never ask its console.
 pub fn name() -> &'static str {
-    match theme() {
+    word(theme())
+}
+
+fn word(t: Theme) -> &'static str {
+    match t {
         Theme::Plain => "plain",
         Theme::Dark => "dark",
         Theme::Light => "light",
@@ -48,11 +52,15 @@ pub fn name() -> &'static str {
 
 /// Takes the theme a parent's `name` gave.
 pub fn take(name: &str) {
-    set(match name {
+    set(named(name));
+}
+
+fn named(name: &str) -> Theme {
+    match name {
         "light" => Theme::Light,
         "dark" => Theme::Dark,
         _ => Theme::Plain,
-    });
+    }
 }
 
 /// The menu's selected row and its panel are backgrounds of their own, which the terminal's 16
@@ -80,32 +88,80 @@ pub(crate) const PAIRS: [(&str, &str); 12] = [
     ("48;54;61", "208;215;222"),
 ];
 
+/// `text` with each 24-bit colour code (`ESC[38;2;r;g;bm`, 48 for a background, `1;` before it
+/// for bold) written again by `put`, which gets the result so far, the `1;` or nothing, whether
+/// it is a background, and the `r;g;b`. One pass and at most one new string: this runs on every
+/// write to a console that isn't dark.
+fn recolour(text: &str, put: impl Fn(&mut String, &str, bool, &str)) -> Cow<'_, str> {
+    let (mut out, mut done, mut from) = (None::<String>, 0, 0);
+    while let Some(i) = text[from..].find("\x1b[") {
+        let start = from + i;
+        from = start + 2;
+        let rest = &text[from..];
+        let (bold, rest) = rest.strip_prefix("1;").map_or(("", rest), |r| ("1;", r));
+        let (background, rest) = match (rest.strip_prefix("38;2;"), rest.strip_prefix("48;2;")) {
+            (Some(r), _) => (false, r),
+            (_, Some(r)) => (true, r),
+            _ => continue,
+        };
+        let Some(len) = rgb_len(rest).filter(|&len| rest.as_bytes().get(len) == Some(&b'm')) else { continue };
+        let out = out.get_or_insert_with(|| String::with_capacity(text.len() + 16));
+        out.push_str(&text[done..start]);
+        put(out, bold, background, &rest[..len]);
+        done = text.len() - rest.len() + len + 1;
+        from = done;
+    }
+    match out {
+        Some(mut out) => {
+            out.push_str(&text[done..]);
+            Cow::Owned(out)
+        }
+        None => Cow::Borrowed(text),
+    }
+}
+
+/// The length of the `r;g;b` that `s` starts with: three numbers with a `;` between.
+fn rgb_len(s: &str) -> Option<usize> {
+    let (b, mut i) = (s.as_bytes(), 0);
+    for part in 0..3 {
+        let first = i;
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        if i == first || (part < 2 && b.get(i) != Some(&b';')) {
+            return None;
+        }
+        i += usize::from(part < 2);
+    }
+    Some(i)
+}
+
 /// `text` with each dark colour code as its light one. A code of another colour stays.
 pub fn to_light(text: &str) -> Cow<'_, str> {
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| regex::Regex::new(r"(\x1b\[(?:1;)?[34]8;2;)(\d+;\d+;\d+)m").unwrap());
-    re.replace_all(text, |c: &regex::Captures| {
-        let rgb = PAIRS.iter().find(|(dark, _)| *dark == &c[2]).map_or(&c[2], |(_, light)| light);
-        format!("{}{rgb}m", &c[1])
+    recolour(text, |out, bold, background, rgb| {
+        let rgb = PAIRS.iter().find(|(dark, _)| *dark == rgb).map_or(rgb, |(_, light)| light);
+        for part in ["\x1b[", bold, if background { "48;2;" } else { "38;2;" }, rgb, "m"] {
+            out.push_str(part);
+        }
     })
 }
 
 /// `text` with each 24-bit colour code as one of the terminal's own 16: a background as the
 /// terminal's, a text colour of no hue as the terminal's or its grey.
 pub fn to_plain(text: &str) -> Cow<'_, str> {
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| regex::Regex::new(r"\x1b\[(1;)?([34])8;2;(\d+;\d+;\d+)m").unwrap());
-    re.replace_all(text, |c: &regex::Captures| {
-        let code = match (&c[2], &c[3]) {
-            ("4", _) => "49",
-            (_, "126;231;135") => "32",
-            (_, "242;204;96") => "33",
-            (_, "255;123;114") => "31",
-            (_, "121;192;255") => "36",
-            (_, "139;148;158" | "125;133;144" | "48;54;61") => "90",
+    recolour(text, |out, bold, background, rgb| {
+        let code = match rgb {
+            _ if background => "49",
+            "126;231;135" => "32",
+            "242;204;96" => "33",
+            "255;123;114" => "31",
+            "121;192;255" => "36",
+            "139;148;158" | "125;133;144" | "48;54;61" => "90",
             _ => "39",
         };
-        format!("\x1b[{}{code}m", c.get(1).map_or("", |m| m.as_str()))
+        for part in ["\x1b[", bold, code, "m"] {
+            out.push_str(part);
+        }
     })
 }
 
@@ -261,6 +317,61 @@ mod tests {
         assert_eq!(detect(None, || Some("[?61c".into())), Theme::Plain);
     }
 
+    /// The scan against the pattern it stands for, on lines made of pieces of codes from a seed.
+    #[test]
+    fn the_scan_finds_what_the_pattern_finds() {
+        let re = regex::Regex::new(r"\x1b\[(1;)?([34])8;2;([0-9]+;[0-9]+;[0-9]+)m").unwrap();
+        let by_pattern =
+            |text: &str| re.replace_all(text, |c: &regex::Captures| format!("<{}{}{}>", c.get(1).map_or("", |m| m.as_str()), &c[2], &c[3])).into_owned();
+        let by_scan =
+            |text: &str| recolour(text, |out, bold, background, rgb| out.push_str(&format!("<{bold}{}{rgb}>", if background { 4 } else { 3 }))).into_owned();
+        let pieces = [
+            "\x1b[",
+            "\x1b",
+            "[",
+            "1;",
+            "38;2;",
+            "48;2;",
+            "38;5;",
+            "126;231;135",
+            "1;2;3",
+            "0",
+            ";",
+            "m",
+            "é",
+            " x ",
+            "\x1b[0m",
+            "\x1b[2J",
+            "\x1b[38;2;",
+            "\x1b[1;48;2;",
+            "1;2;3m",
+            "13;17;23m",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut found = 0;
+        for case in 0..4000 {
+            let text: String = (0..1 + next(12)).map(|_| pieces[next(pieces.len())]).collect();
+            assert_eq!(by_scan(&text), by_pattern(&text), "case {case}: {text:?}");
+            found += usize::from(by_scan(&text) != text);
+        }
+        assert!(found > 50, "only {found} lines held a code");
+    }
+
+    #[test]
+    fn a_child_takes_the_theme_its_parent_named() {
+        for t in [Theme::Plain, Theme::Dark, Theme::Light] {
+            assert_eq!(named(word(t)), t);
+        }
+        assert_eq!((word(Theme::Dark), word(Theme::Light)), ("dark", "light"));
+        assert_eq!(named("another word"), Theme::Plain);
+    }
+
     #[test]
     fn a_colour_becomes_one_of_the_terminals_own() {
         use crate::term::*;
@@ -273,6 +384,11 @@ mod tests {
         for same in ["\x1b[31mx\x1b[0m", "38;2;126;231;135m", "plain"] {
             assert_eq!(to_plain(same), same);
         }
+        // Codes cut short, or with a part missing, stay as they are, and so does what follows.
+        for same in ["\x1b[38;2;1;2m", "\x1b[38;2;1;2;3", "\x1b[38;2;;2;3m", "\x1b[38;5;1;2;3m", "\x1b[", "\x1b[1;", "é\x1b[2Jé"] {
+            assert_eq!((to_plain(same), to_light(same)), (same.into(), same.into()), "{same:?}");
+        }
+        assert_eq!(to_plain("\x1b[38;2;1;2m\x1b[38;2;126;231;135mé"), "\x1b[38;2;1;2m\x1b[32mé");
     }
 
     #[test]

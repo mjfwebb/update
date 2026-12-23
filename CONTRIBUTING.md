@@ -24,7 +24,8 @@ The README's `docs/demo.avif` (and `docs/demo.gif`, for a browser without AVIF) 
 - `src/main.rs`: the console set up and put back; `src/cli.rs`: reading the command line; `src/lib.rs`: running it; `src/complete.rs`: Tab completion
 - `src/check.rs`: a row's check and version comparison
 - `src/menu.rs`: the menu and its keys, with `src/menu/` holding its screens (`views.rs`), drawing (`screen.rs`) and checks (`checks.rs`); `src/run.rs`: runs and the install child process
-- `src/step.rs`: steps and progress; `src/term.rs`: output, the log, links
+- `src/step.rs`: steps and progress; `src/term.rs`: output, the log, links; `src/theme.rs`: the dark, light and 16-colour sets and which one a console gets
+- `src/menu/looks.txt`: every line of the menu's screens with its colours. A test compares it; after a change of the look that is meant, run `every_screen_keeps_its_look` with `UPDATE_LOOKS=1` and read the file's diff
 - `src/tool.rs`: programs, PATH, HTTP; `src/sys.rs`: registry, processes, signatures, UAC; `src/tasks.rs`: scheduled tasks stopped around an install
 - `src/discover.rs`: `--discover`; `src/menu/pick.rs`: its picker
 - `src/winget.rs`, `src/delivery.rs` (download progress), `src/tab.rs` (finding the menu's tab), `src/versions.rs` (saved version lists), `src/state.rs` (the files kept between runs), `src/startup.rs` (start-at-sign-in choices kept across updates)
