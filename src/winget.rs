@@ -321,8 +321,8 @@ fn retry_elevated(e: anyhow::Error, args: &[String], ok: &[i32]) -> Result<(i32,
     if ok.contains(&code) {
         return Ok((code, vec!["done as administrator".into()]));
     }
-    // No time before the retry: the first try's error is seconds old, and is not this one's.
-    let reason = msi_error(started.elapsed(), Duration::ZERO).map(|h| format!(": {h}")).unwrap_or_default();
+    // Only since the retry began: the first try's error is seconds old, and is not this one's.
+    let reason = msi_error(started.elapsed()).map(|h| format!(": {h}")).unwrap_or_default();
     bail!("winget failed as administrator too (code {code}){reason}")
 }
 
@@ -373,7 +373,7 @@ pub(crate) fn error_from(code: i32, out: &[String], started: Option<Instant>, re
         Some((what, ic)) => {
             let mut hint = log.as_deref().and_then(&read_log).and_then(|b| installer_hint(&decode(&b)));
             if hint.is_none() && ic.starts_with("16") {
-                hint = started.and_then(|s| msi_error(s.elapsed(), Duration::from_secs(5)));
+                hint = started.and_then(|s| msi_error(s.elapsed()));
             }
             let what = if what == "Uninstall" { "removing the installed version failed" } else { "the installer failed" };
             format!("{what} (exit code {ic}){}", hint.map(|h| format!(": {h}")).unwrap_or_default())
@@ -383,10 +383,11 @@ pub(crate) fn error_from(code: i32, out: &[String], started: Option<Instant>, re
     fail_detail(msg, detail)
 }
 
-/// The Windows Installer error in the Application event log from the last `within` and `slack`
-/// more: of its newest five events, the one `parse_msi_event` picks.
-fn msi_error(within: Duration, slack: Duration) -> Option<String> {
-    let ms = (within + slack).as_millis();
+/// The Windows Installer error in the Application event log from the last `within`: of its
+/// newest five events, the one `parse_msi_event` picks. No older: the install before this one
+/// logged "Installation completed successfully." moments earlier.
+fn msi_error(within: Duration) -> Option<String> {
+    let ms = within.as_millis();
     let query = format!("/q:*[System[Provider[@Name='MsiInstaller'] and EventID>=11000 and TimeCreated[timediff(@SystemTime) <= {ms}]]]");
     // Read inside an install step: under a limit, so it is captured, not shown, and can't hang it.
     let wevtutil = sys::system_exe("wevtutil.exe").to_string_lossy().into_owned();

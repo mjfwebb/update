@@ -24,6 +24,9 @@ pub struct Outcome {
     pub results: Vec<(String, Ended)>,
     /// The run's log.
     pub log: PathBuf,
+    /// When a stop key last began its 5 s: the screen after the run drops one that comes within
+    /// them, which was meant for the run.
+    pub stop_at: Option<Instant>,
 }
 
 /// How one row of a run ended.
@@ -198,7 +201,7 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
     if log_ok.is_ok() {
         prune_logs(&o.log_dir);
     }
-    Outcome { ok: !results.iter().any(|(_, r)| r.failed()), cancelled, results, log }
+    Outcome { ok: !results.iter().any(|(_, r)| r.failed()), cancelled, results, log, stop_at: arm.0 }
 }
 
 /// The line above a program's steps: its name, its place in the run, and its version with
@@ -231,6 +234,15 @@ fn is_stop(k: &KeyEvent) -> bool {
     k.code == KeyCode::Esc || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
 }
 
+/// How long after a stop key a second one cancels.
+const ARMED: Duration = Duration::from_secs(5);
+
+/// Whether `k` is a stop key within the 5 s of one pressed at `first`: after a run has ended,
+/// one that was meant to cancel it.
+pub fn late_stop(k: &KeyEvent, first: Option<Instant>, now: Instant) -> bool {
+    is_stop(k) && first.is_some_and(|t| now.duration_since(t) < ARMED)
+}
+
 /// A second stop key within 5 s of the first cancels; a later one starts the 5 s again.
 #[derive(Default)]
 struct Arm(Option<Instant>);
@@ -238,7 +250,7 @@ struct Arm(Option<Instant>);
 impl Arm {
     /// True when this press cancels.
     fn press(&mut self, now: Instant) -> bool {
-        if self.0.is_some_and(|t| now.duration_since(t) < Duration::from_secs(5)) {
+        if self.0.is_some_and(|t| now.duration_since(t) < ARMED) {
             return true;
         }
         self.0 = Some(now);
@@ -308,10 +320,10 @@ fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, a
     let tty = term::is_tty();
     let spawned = Command::new(exe)
         .env("UPDATE_CENTRED", if term::centred() { "1" } else { "0" })
-        .env(crate::theme::ENV, crate::theme::name())
         .args(["__install", name])
         .arg((handle as usize).to_string())
         .arg(log)
+        .arg(crate::theme::name())
         .env("UPDATE_CONFIG", config)
         .env("PATH", crate::tool::path())
         .stdin(Stdio::piped())
@@ -365,11 +377,13 @@ fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, a
     Ok(out)
 }
 
-/// The child's side: `update __install <name> <result handle> <log>`, with the check on stdin.
+/// The child's side: `update __install <name> <result handle> <log> <theme>`, with the check on
+/// stdin.
 pub fn install_one(args: &[String]) -> Result<()> {
     use std::io::{Read, Write};
     use std::os::windows::io::FromRawHandle;
-    let [name, handle, log] = args else { return Err(anyhow!("usage: update __install <name> <result handle> <log>")) };
+    let [name, handle, log, theme] = args else { return Err(anyhow!("usage: update __install <name> <result handle> <log> <theme>")) };
+    crate::theme::take(theme);
     // Made non-inheritable first, so nothing the install starts keeps the pipe open.
     let handle = handle.parse::<usize>().context("the result handle isn't a number")? as std::os::windows::io::RawHandle;
     if !set_inherit(handle, false) {
@@ -450,6 +464,12 @@ mod tests {
         assert!(!arm.press(t));
         assert!(!arm.press(t + s(6)), "too late: arms again");
         assert!(arm.press(t + s(10)));
+        // After the run: a stop key within the 5 s was for the run, a later one or another key not.
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert!(late_stop(&key(KeyCode::Esc), Some(t), t + s(4)));
+        assert!(!late_stop(&key(KeyCode::Esc), Some(t), t + s(5)));
+        assert!(!late_stop(&key(KeyCode::Esc), None, t));
+        assert!(!late_stop(&key(KeyCode::Enter), Some(t), t + s(1)));
         let key = |code, m| KeyEvent::new(code, m);
         assert!(is_stop(&key(KeyCode::Esc, KeyModifiers::NONE)));
         assert!(is_stop(&key(KeyCode::Char('c'), KeyModifiers::CONTROL)));

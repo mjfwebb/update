@@ -1,27 +1,65 @@
-//! The light theme: whether the console's background is light, and the colours for it.
+//! The theme: whether the console's background is dark or light, and the colours for each.
 //!
-//! Every colour in the code is the dark theme's. On a light background the writes to the console
-//! (`term::raw`, `term::say`) swap each for its light one, so the logs hold one set of colours
+//! Every colour in the code is the dark theme's. The writes to the console (`term::raw`,
+//! `term::say`) swap each for its light one on a light background, and for one of the
+//! terminal's own 16 where the background isn't known, so the logs hold one set of colours
 //! whatever console wrote them.
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Set to `light` or `dark`, it decides without asking the console. An install's child gets it
-/// from its parent, which holds the keys the console's answer would arrive on.
+/// Set to `light` or `dark`, it decides without asking the console.
 pub const ENV: &str = "UPDATE_THEME";
 
-static LIGHT: AtomicBool = AtomicBool::new(false);
-
-pub fn light() -> bool {
-    LIGHT.load(Ordering::Relaxed)
+/// The colours written to the console.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Theme {
+    /// The terminal's own 16 colours, which suit its background: that isn't known.
+    Plain,
+    Dark,
+    Light,
 }
 
-/// What `ENV` holds for this process's theme.
+static THEME: AtomicU8 = AtomicU8::new(Theme::Plain as u8);
+
+pub fn theme() -> Theme {
+    match THEME.load(Ordering::Relaxed) {
+        1 => Theme::Dark,
+        2 => Theme::Light,
+        _ => Theme::Plain,
+    }
+}
+
+fn set(t: Theme) {
+    THEME.store(t as u8, Ordering::Relaxed);
+}
+
+/// The word for this process's theme. An install's child gets it as an argument, not in its
+/// environment: a program the install starts would keep a variable, and never ask its console.
 pub fn name() -> &'static str {
-    if light() { "light" } else { "dark" }
+    match theme() {
+        Theme::Plain => "plain",
+        Theme::Dark => "dark",
+        Theme::Light => "light",
+    }
+}
+
+/// Takes the theme a parent's `name` gave.
+pub fn take(name: &str) {
+    set(match name {
+        "light" => Theme::Light,
+        "dark" => Theme::Dark,
+        _ => Theme::Plain,
+    });
+}
+
+/// The menu paints its own background, so there a background that isn't known is dark.
+pub fn for_menu() {
+    if theme() == Theme::Plain {
+        set(Theme::Dark);
+    }
 }
 
 /// Each dark colour and its light one, as the `r;g;b` of a colour code: the menu's palette
@@ -51,9 +89,32 @@ pub fn to_light(text: &str) -> Cow<'_, str> {
     })
 }
 
+/// `text` with each 24-bit colour code as one of the terminal's own 16: a background as the
+/// terminal's, a text colour of no hue as the terminal's or its grey.
+pub fn to_plain(text: &str) -> Cow<'_, str> {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"\x1b\[(1;)?([34])8;2;(\d+;\d+;\d+)m").unwrap());
+    re.replace_all(text, |c: &regex::Captures| {
+        let code = match (&c[2], &c[3]) {
+            ("4", _) => "49",
+            (_, "126;231;135") => "32",
+            (_, "242;204;96") => "33",
+            (_, "255;123;114") => "31",
+            (_, "121;192;255") => "36",
+            (_, "139;148;158" | "125;133;144" | "48;54;61") => "90",
+            _ => "39",
+        };
+        format!("\x1b[{}{code}m", c.get(1).map_or("", |m| m.as_str()))
+    })
+}
+
 /// `text` in this console's theme.
 pub fn themed(text: &str) -> Cow<'_, str> {
-    if light() { to_light(text) } else { Cow::Borrowed(text) }
+    match theme() {
+        Theme::Dark => Cow::Borrowed(text),
+        Theme::Light => to_light(text),
+        Theme::Plain => to_plain(text),
+    }
 }
 
 /// Whether a console's answer to "what is your background colour" (`rgb:RRRR/GGGG/BBBB`, each
@@ -69,32 +130,36 @@ pub fn is_light(answer: &str) -> Option<bool> {
     Some(0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5)
 }
 
-/// Whether the theme is light: what `env` says, else what the console answers, else dark.
-pub fn detect(env: Option<&str>, ask: impl FnOnce() -> Option<String>) -> bool {
+/// The theme: what `env` says, else what the console answers, else the terminal's own colours.
+pub fn detect(env: Option<&str>, ask: impl FnOnce() -> Option<String>) -> Theme {
     match env {
-        Some("light") => true,
-        Some("dark") => false,
-        _ => ask().and_then(|a| is_light(&a)).unwrap_or(false),
+        Some("light") => Theme::Light,
+        Some("dark") => Theme::Dark,
+        _ => match ask().and_then(|a| is_light(&a)) {
+            Some(true) => Theme::Light,
+            Some(false) => Theme::Dark,
+            None => Theme::Plain,
+        },
     }
 }
 
-/// Takes the theme `ENV` names, at the program's start. Anything else leaves it dark until
-/// `ask_once`.
+/// Takes the theme `ENV` names, at the program's start. Anything else leaves the terminal's
+/// own colours until `ask_once`.
 pub fn from_env() {
-    LIGHT.store(detect(std::env::var(ENV).ok().as_deref(), || None), Ordering::Relaxed);
+    set(detect(std::env::var(ENV).ok().as_deref(), || None));
 }
 
 /// Asks the console for the theme, once: as the menu opens, and at the start of a command that
 /// may read keys later (a run, the picker), before its work. The answer arrives as keys, and
 /// the keys typed until then are taken with it, so it is asked before there are any to lose. A
-/// command that prints and ends never asks. Not when `ENV` names the theme, and only on a
-/// Windows console with a keyboard.
+/// command that prints and ends never asks, and keeps the terminal's own colours, as a window
+/// that can't be asked does (Git Bash's own, or no keyboard). Not when `ENV` names the theme.
 pub fn ask_once() {
     use std::io::IsTerminal;
     static ASKED: Once = Once::new();
     ASKED.call_once(|| {
         let console = crate::term::real_console() && std::io::stdin().is_terminal();
-        LIGHT.store(detect(std::env::var(ENV).ok().as_deref(), || console.then(ask_console)), Ordering::Relaxed);
+        set(detect(std::env::var(ENV).ok().as_deref(), || console.then(ask_console)));
     });
 }
 
@@ -104,6 +169,9 @@ const WAIT: Duration = Duration::from_millis(200);
 const QUIET: Duration = Duration::from_millis(40);
 /// The most keys read for an answer, which has about 70, each pressed and let go.
 const MOST: usize = 500;
+/// The least wait for a key. With none, crossterm gives up at the first record that is no
+/// event (a Shift going down), with the rest of an answer still there.
+const MIN: Duration = Duration::from_millis(1);
 
 /// Asks the console for its background colour, and then what kind of console it is. The text
 /// of the keys that came.
@@ -115,9 +183,7 @@ fn ask_console() -> String {
     let start = Instant::now();
     let got = collect(
         |wait| {
-            // Never a wait of zero: with one, crossterm gives up at the first record that is no
-            // event (a Shift going down), with the rest of an answer still there.
-            poll(wait.max(Duration::from_millis(1))).unwrap_or(false).then(|| match read() {
+            poll(wait).unwrap_or(false).then(|| match read() {
                 Ok(Event::Key(k)) if k.kind == KeyEventKind::Press && !k.modifiers.contains(KeyModifiers::CONTROL) => match k.code {
                     KeyCode::Char(c) => Some(c),
                     _ => None,
@@ -136,9 +202,9 @@ fn ask_console() -> String {
 /// The text of an answer. `next` waits that long for a key: None when none came, Some(None) for
 /// a key that is no text. Consoles answer the second question, so that answer ends the wait
 /// where the first isn't known. Then every key that still comes within QUIET is taken too, for
-/// at most QUIET more in all: one left behind would be typed into the menu. At a limit, the
-/// keys that are ready are still taken, so an answer is never cut in two; MOST keys end it
-/// whatever comes.
+/// QUIET more in all: one left behind would be typed into the menu. Past a limit each wait is
+/// MIN, so the keys that are ready are still taken and an answer is not cut in two; MOST keys
+/// end it whatever comes.
 fn collect(mut next: impl FnMut(Duration) -> Option<Option<char>>, elapsed: impl Fn() -> Duration) -> String {
     let (mut got, mut answered_at) = (String::new(), None);
     for _ in 0..MOST {
@@ -150,7 +216,7 @@ fn collect(mut next: impl FnMut(Duration) -> Option<Option<char>>, elapsed: impl
             Some(at) => (at + QUIET).saturating_sub(now),
             None => WAIT.saturating_sub(now),
         };
-        match next(left) {
+        match next(left.max(MIN)) {
             Some(c) => got.extend(c),
             None => break,
         }
@@ -183,14 +249,29 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_wins_then_the_console_then_dark() {
+    fn the_setting_wins_then_the_console_then_the_terminals_own() {
         let never = || -> Option<String> { panic!("asked the console") };
-        assert!(detect(Some("light"), never));
-        assert!(!detect(Some("dark"), never));
-        assert!(detect(None, || Some("]11;rgb:ffff/ffff/ffff[?61c".into())));
-        assert!(detect(Some("auto"), || Some("]11;rgb:ffff/ffff/ffff[?61c".into())));
-        assert!(!detect(None, || None));
-        assert!(!detect(None, || Some("[?61c".into())));
+        assert_eq!(detect(Some("light"), never), Theme::Light);
+        assert_eq!(detect(Some("dark"), never), Theme::Dark);
+        assert_eq!(detect(None, || Some("]11;rgb:ffff/ffff/ffff[?61c".into())), Theme::Light);
+        assert_eq!(detect(Some("auto"), || Some("]11;rgb:0c0c/0c0c/0c0c[?61c".into())), Theme::Dark);
+        // Not asked, or no colour in the answer: the background isn't known.
+        assert_eq!(detect(None, || None), Theme::Plain);
+        assert_eq!(detect(None, || Some("[?61c".into())), Theme::Plain);
+    }
+
+    #[test]
+    fn a_colour_becomes_one_of_the_terminals_own() {
+        use crate::term::*;
+        let line = format!("{BOLD}git{RESET} {GREEN}ok{RESET} {YELLOW}!{RESET} {RED}x{RESET} {DIM}4s{RESET} {FAINT}-{RESET} {TRACK}━{RESET}");
+        let plain = "\x1b[1;39mgit\x1b[0m \x1b[32mok\x1b[0m \x1b[33m!\x1b[0m \x1b[31mx\x1b[0m \x1b[90m4s\x1b[0m \x1b[90m-\x1b[0m \x1b[90m━\x1b[0m";
+        assert_eq!(to_plain(&line), plain);
+        assert_eq!(to_plain(&format!("{GREEN_BOLD}1.2{RESET}{ACCENT_BOLD}update")), "\x1b[1;32m1.2\x1b[0m\x1b[1;36mupdate");
+        // A background is the terminal's, and no 24-bit code is left, whatever its colour.
+        assert_eq!(to_plain("\x1b[48;2;28;42;64m row \x1b[38;2;1;2;3mx"), "\x1b[49m row \x1b[39mx");
+        for same in ["\x1b[31mx\x1b[0m", "38;2;126;231;135m", "plain"] {
+            assert_eq!(to_plain(same), same);
+        }
     }
 
     #[test]
@@ -209,6 +290,7 @@ mod tests {
         let mut at = 0;
         let got = collect(
             |wait| {
+                assert!(!wait.is_zero(), "a wait of zero, which the console ends early");
                 let (ms, c) = *keys.get(at)?;
                 if Duration::from_millis(ms) > wait {
                     now.set(now.get() + wait);

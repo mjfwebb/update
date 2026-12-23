@@ -61,9 +61,9 @@ Exit codes: 1 when an install failed, a check failed under `--all`, a name is no
 | `+` | find installed programs your list lacks, and add them |
 | `q` or Esc | quit; Ctrl+C also quits the menu |
 
-During a run, Esc twice cancels it.
+During a run, Esc twice cancels it. Keys typed during a run are not kept for the menu.
 
-The colours follow the console's background: a dark set, or a light set on a light background. `UPDATE_THEME=light` or `UPDATE_THEME=dark` picks one by hand, for a console that gets it wrong.
+The colours follow the console's background: a dark set, or a light set on a light background. Where the program can't find out the background, as in a Git Bash window of its own, a run uses the terminal's own colours. `UPDATE_THEME=light` or `UPDATE_THEME=dark` picks a set by hand.
 
 A row with an update or a failed check has its name in bold. An amber `major update` is a new major version, which `a` leaves out. An amber `!` on a row is a warning. The details panel says what it is.
 

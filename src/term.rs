@@ -235,6 +235,7 @@ impl Console {
     pub fn alt_screen() -> Self {
         let _ = crossterm::terminal::enable_raw_mode();
         crate::theme::ask_once();
+        crate::theme::for_menu();
         raw("\x1b[?1049h");
         Console { alt: true }
     }

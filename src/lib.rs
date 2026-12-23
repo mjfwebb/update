@@ -257,8 +257,13 @@ fn menu_session(mut ps: Vec<providers::P>, opts: &run::Opts) -> Result<i32> {
     // The menu and its runs share the alternate screen, so quitting leaves the shell's history
     // as it was.
     let _console = term::Console::alt_screen();
+    let mut stop_at = None;
     loop {
-        let choice = menu::show(&ps, menu::Io::console(), &paths, &mut session);
+        let mut io = menu::Io::console();
+        let mut next = std::mem::replace(&mut io.next_key, Box::new(|_| None));
+        // An Esc meant to cancel a run that has just ended would quit the menu.
+        io.next_key = Box::new(move |wait| next(wait).filter(|k| !run::late_stop(k, stop_at, std::time::Instant::now())));
+        let choice = menu::show(&ps, io, &paths, &mut session);
         if std::mem::take(&mut session.discover) {
             session.flash = Some(discover_from_menu(config));
             // New rows show up at once; a list that no longer loads keeps the rows it had.
@@ -271,6 +276,8 @@ fn menu_session(mut ps: Vec<providers::P>, opts: &run::Opts) -> Result<i32> {
         let Some(choice) = choice else { break };
         let (picked, checks): (Vec<_>, Vec<_>) = choice.into_iter().unzip();
         let out = run::run_updates(&picked, Some(checks), &run::Opts { from_menu: true, ..opts.clone() }, &mut console_key);
+        stop_at = out.stop_at;
+        drop_keys();
         session.forget(&picked.iter().map(|p| p.meta().name.clone()).collect::<Vec<_>>());
         session.record(&out.results);
         session.last_log = Some(out.log.clone());
@@ -338,6 +345,14 @@ fn discover_from_menu(config: &std::path::Path) -> String {
             Err(e) => step::reason(&e),
         },
         Err(e) => step::reason(&e),
+    }
+}
+
+/// Drops the keys typed during a run, which the screen after it would take as its own.
+fn drop_keys() {
+    // Not a wait of zero, which ends at the first record that is no event.
+    while crossterm::event::poll(Duration::from_millis(1)).unwrap_or(false) {
+        let _ = crossterm::event::read();
     }
 }
 
