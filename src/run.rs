@@ -250,11 +250,10 @@ struct Arm(Option<Instant>);
 impl Arm {
     /// True when this press cancels.
     fn press(&mut self, now: Instant) -> bool {
-        if self.0.is_some_and(|t| now.duration_since(t) < ARMED) {
-            return true;
-        }
+        let cancels = self.0.is_some_and(|t| now.duration_since(t) < ARMED);
+        // Also for the press that cancels: one more after it is still meant for the run.
         self.0 = Some(now);
-        false
+        cancels
     }
 }
 
@@ -466,6 +465,7 @@ mod tests {
         assert!(!arm.press(t));
         assert!(!arm.press(t + s(6)), "too late: arms again");
         assert!(arm.press(t + s(10)));
+        assert_eq!(arm.0, Some(t + s(10)), "the 5 s after a run count from the press that cancelled");
         // After the run: a stop key within the 5 s was for the run, a later one or another key not.
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         assert!(late_stop(&key(KeyCode::Esc), Some(t), t + s(4)));
