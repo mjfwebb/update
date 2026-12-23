@@ -161,8 +161,8 @@ pub struct Scan {
 }
 
 /// winget's rows, and the line that says why all or some are missing: the scan goes on with
-/// the other tools. Only the source named winget counts, as `candidates` takes rows of no
-/// other: a program of a source winget couldn't reach comes with no source.
+/// the other tools. Only a failed source named winget counts, since a program of a source
+/// winget couldn't reach comes with no source, and `candidates` takes rows of no other source.
 fn or_left_out(list: Result<crate::winget::Listing>) -> (Vec<Package>, Option<String>) {
     match list {
         Ok(l) => {
