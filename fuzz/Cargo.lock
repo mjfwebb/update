@@ -1102,7 +1102,7 @@ checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "update"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "crossterm",
