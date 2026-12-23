@@ -102,7 +102,7 @@ pub fn ask_once() {
 const WAIT: Duration = Duration::from_millis(200);
 /// How long after the last key of an answer the rest of it may still come.
 const QUIET: Duration = Duration::from_millis(40);
-/// The most keys read for an answer, which has about 40.
+/// The most keys read for an answer, which has about 70, each pressed and let go.
 const MOST: usize = 500;
 
 /// Asks the console for its background colour, and then what kind of console it is. The text
@@ -115,7 +115,9 @@ fn ask_console() -> String {
     let start = Instant::now();
     let got = collect(
         |wait| {
-            poll(wait).unwrap_or(false).then(|| match read() {
+            // Never a wait of zero: with one, crossterm gives up at the first record that is no
+            // event (a Shift going down), with the rest of an answer still there.
+            poll(wait.max(Duration::from_millis(1))).unwrap_or(false).then(|| match read() {
                 Ok(Event::Key(k)) if k.kind == KeyEventKind::Press && !k.modifiers.contains(KeyModifiers::CONTROL) => match k.code {
                     KeyCode::Char(c) => Some(c),
                     _ => None,

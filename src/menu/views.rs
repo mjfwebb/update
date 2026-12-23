@@ -9,8 +9,8 @@ pub(super) fn version_text(c: &Check) -> String {
     version_parts(c, pal::DIM).iter().map(|p| p.t.as_str()).collect()
 }
 
-/// `version_text` in its colours: the version there is now dim, the newer one bold. A version
-/// with nothing newer is in `plain`.
+/// The version in its colours: the version there is dim, the newer one bold. A version with
+/// nothing newer is in `plain`.
 fn version_parts(c: &Check, plain: &'static str) -> Vec<Seg> {
     let have = installed(c);
     match (&c.latest, c.update) {
@@ -43,7 +43,7 @@ fn available(c: &Check) -> &str {
     }
 }
 
-/// Whether the a key leaves this row's update out: a new major version.
+/// Whether the `a` key leaves this row's update out: a new major version.
 fn held(c: &Check) -> bool {
     c.state() == State::Update && !c.select
 }
