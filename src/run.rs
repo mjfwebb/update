@@ -6,7 +6,7 @@ use crate::providers::{self, P};
 use crate::state;
 use crate::step;
 use crate::sys;
-use crate::term::{self, BOLD, DIM, GREEN, RED, RESET, YELLOW};
+use crate::term::{self, ACCENT_BOLD, BOLD, DIM, FAINT, GREEN, GREEN_BOLD, RED, RESET, YELLOW};
 use anyhow::{Context, Result, anyhow};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::{Path, PathBuf};
@@ -60,7 +60,7 @@ impl Ended {
             Ended::Updated | Ended::Uninstalled => GREEN,
             Ended::Failed(_) | Ended::CheckFailed => RED,
             Ended::Cancelled | Ended::Skipped => YELLOW,
-            Ended::UpToDate | Ended::NotInstalled => "",
+            Ended::UpToDate | Ended::NotInstalled => FAINT,
         }
     }
 }
@@ -131,7 +131,7 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
     // Once for the run, not under each program: it holds for every install.
     if term::is_tty() {
         let back = if o.from_menu { " and goes back to the menu" } else { "" };
-        term::say(&format!("{YELLOW}Esc twice cancels the install that is running{back}{RESET}"));
+        term::say(&format!("{ACCENT_BOLD}update{RESET}  {DIM}Esc twice cancels the install that is running{back}{RESET}"));
     }
     let mut results: Vec<(String, Ended)> = Vec::new();
     let mut cancelled = false;
@@ -145,16 +145,8 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
             results.push((name, Ended::Skipped));
             continue;
         }
-        let to = if c.uninstalling() {
-            " → uninstall".to_string()
-        } else if let Some(v) = &c.version {
-            format!(" → {v} (picked)")
-        } else {
-            // A current program shows its one version, not "1.8.2 → 1.8.2".
-            c.latest.as_deref().filter(|_| c.update || c.installed.is_none()).map(|l| format!(" → {l}")).unwrap_or_default()
-        };
         term::say("");
-        term::say(&format!("{BOLD}{name}{RESET} {DIM}· {} of {n} · {}{to}{RESET}", i + 1, c.installed_text().unwrap_or_else(|| "not installed".into())));
+        term::say(&heading(&name, i + 1, n, &c));
         if let Some(e) = &c.error {
             term::say(&format!("  {RED}✗ check failed: {e}{RESET}")); // allowed: a Check's error, sanitized by run_check
             results.push((name, Ended::CheckFailed));
@@ -204,6 +196,20 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
         prune_logs(&o.log_dir);
     }
     Outcome { ok: !results.iter().any(|(_, r)| r.failed()), cancelled, results, log }
+}
+
+/// The line above a program's steps: its name, its place in the run, and its version with
+/// what the run brings in the colour of that.
+fn heading(name: &str, i: usize, n: usize, c: &Check) -> String {
+    let to = if c.uninstalling() {
+        format!(" → {RESET}{YELLOW}uninstall")
+    } else if let Some(v) = &c.version {
+        format!(" → {RESET}{GREEN_BOLD}{v}{RESET}{DIM} (picked)")
+    } else {
+        // A current program shows its one version, not "1.8.2 → 1.8.2".
+        c.latest.as_deref().filter(|_| c.update || c.installed.is_none()).map(|l| format!(" → {RESET}{GREEN_BOLD}{l}")).unwrap_or_default()
+    };
+    format!("{BOLD}{name}{RESET} {DIM}· {i} of {n} · {}{to}{RESET}", c.installed_text().unwrap_or_else(|| "not installed".into()))
 }
 
 fn prune_logs(dir: &Path) {
@@ -404,6 +410,34 @@ pub fn install_one(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_heading_names_the_program_and_colours_what_the_run_brings() {
+        let c = |installed: Option<&str>, latest: Option<&str>, update| Check {
+            installed: installed.map(Into::into),
+            latest: latest.map(Into::into),
+            update,
+            ..Default::default()
+        };
+        let old = heading("fake-old", 2, 3, &c(Some("1.0"), Some("1.1"), true));
+        assert_eq!(old, format!("{BOLD}fake-old{RESET} {DIM}· 2 of 3 · 1.0 → {RESET}{GREEN_BOLD}1.1{RESET}"));
+        // A current program shows its one version.
+        assert_eq!(term::strip_ansi(&heading("fake-current", 1, 1, &c(Some("2.0"), Some("2.0"), false))), "fake-current · 1 of 1 · 2.0");
+        assert_eq!(term::strip_ansi(&heading("fake-missing", 1, 1, &c(None, Some("3.0"), false))), "fake-missing · 1 of 1 · not installed → 3.0");
+        let picked = heading("fake-old", 1, 1, &Check { version: Some("0.9".into()), ..c(Some("1.0"), Some("1.1"), true) });
+        assert!(picked.ends_with(&format!(" → {RESET}{GREEN_BOLD}0.9{RESET}{DIM} (picked){RESET}")), "{picked:?}");
+        let gone = heading("fake-old", 1, 1, &Check { action: Some(crate::check::Action::Uninstall), ..c(Some("1.0"), Some("1.1"), true) });
+        assert!(gone.ends_with(&format!(" → {RESET}{YELLOW}uninstall{RESET}")), "{gone:?}");
+        // One code is on at a time, which is all `fit` carries over a line break.
+        let codes = regex::Regex::new("\x1b\\[[0-9;]*m").unwrap();
+        for h in [old, picked, gone] {
+            let mut on = false;
+            for code in codes.find_iter(&h) {
+                assert!(code.as_str() == RESET || !on, "a second code without a reset between: {h:?}");
+                on = code.as_str() != RESET;
+            }
+        }
+    }
 
     #[test]
     fn a_second_stop_within_5_s_cancels_and_a_late_one_rearms() {

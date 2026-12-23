@@ -1127,6 +1127,17 @@ fn drawn_looks() -> Vec<(&'static str, String)> {
 // After a change of the look that is meant, run this test with UPDATE_LOOKS=1: it writes the
 // file again and fails, so a variable left set never gives a green run. Read the file's diff.
 #[test]
+fn a_run_has_the_menus_colours() {
+    use crate::term;
+    for (run, menu) in [(term::RED, pal::RED), (term::GREEN, pal::GREEN), (term::YELLOW, pal::AMBER), (term::DIM, pal::DIM), (term::FAINT, pal::FAINT)] {
+        assert_eq!(run, rgb(menu, 38));
+    }
+    for (run, menu) in [(term::BOLD, pal::WHITE), (term::GREEN_BOLD, pal::GREEN), (term::ACCENT_BOLD, pal::ACCENT)] {
+        assert_eq!(run, rgb(menu, 38).replace("[38;", "[1;38;"));
+    }
+}
+
+#[test]
 fn every_screen_keeps_its_look() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/menu/looks.txt");
     let got: String = drawn_looks().iter().map(|(name, frame)| format!("=== {name}\n{frame}\n\n")).collect();

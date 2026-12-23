@@ -7,11 +7,18 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 pub const RESET: &str = "\x1b[0m";
-pub const BOLD: &str = "\x1b[1m";
-pub const RED: &str = "\x1b[31m";
-pub const GREEN: &str = "\x1b[32m";
-pub const YELLOW: &str = "\x1b[33m";
-pub const DIM: &str = "\x1b[90m";
+// The menu's colours (`menu::screen::pal`), each style as one code: `fit` starts a line it
+// wraps with the one code that was on.
+pub const BOLD: &str = "\x1b[1;38;2;240;246;252m";
+pub const RED: &str = "\x1b[38;2;255;123;114m";
+pub const GREEN: &str = "\x1b[38;2;126;231;135m";
+pub const GREEN_BOLD: &str = "\x1b[1;38;2;126;231;135m";
+pub const YELLOW: &str = "\x1b[38;2;242;204;96m";
+pub const DIM: &str = "\x1b[38;2;139;148;158m";
+pub const FAINT: &str = "\x1b[38;2;125;133;144m";
+pub const ACCENT_BOLD: &str = "\x1b[1;38;2;121;192;255m";
+/// The part of a bar not done yet.
+pub const TRACK: &str = "\x1b[38;2;48;54;61m";
 
 /// The console's settings before `setup_console`, which the shell gets back at exit. Only what
 /// this process changed: a child of it finds the settings made and so puts nothing back.
