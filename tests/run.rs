@@ -461,6 +461,25 @@ fn a_first_run_makes_the_users_list_from_the_example() {
 }
 
 #[test]
+fn discover_goes_on_where_winget_is_not_installed() {
+    let e = Env::new("nowinget");
+    // A PATH and a home folder that hold no tool at all.
+    let out = Command::new(EXE)
+        .args(["--discover", "--print"])
+        .env("UPDATE_CONFIG", e.config())
+        .env("LOCALAPPDATA", &e.dir)
+        .env("APPDATA", &e.dir)
+        .env("USERPROFILE", &e.dir)
+        .env("PATH", &e.dir)
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(stderr.contains("winget's programs are left out: winget isn't installed"), "{stderr}");
+    assert!(stdout.contains("Your list already covers every program found."), "{stdout}");
+}
+
+#[test]
 fn a_version_is_listed_and_picked_from_the_command_line() {
     let e = Env::new("cli-pick");
     let (code, out) = e.cli(&["--versions", "fake-current"]);

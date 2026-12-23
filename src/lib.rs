@@ -300,8 +300,11 @@ fn menu_session(mut ps: Vec<providers::P>, opts: &run::Opts) -> Result<i32> {
 /// `print`, or no console: prints the rows instead.
 fn discover(config: &std::path::Path, print: bool) -> Result<i32> {
     term::say("Looking for installed programs...");
-    let (table, tools) = discover::scan()?;
-    let cands = discover::candidates(&providers::entries(config)?, &table, &tools);
+    let scan = discover::scan();
+    if let Some(why) = &scan.left_out {
+        eprintln!("{why}");
+    }
+    let cands = discover::candidates(&providers::entries(config)?, &scan.table, &scan.tools);
     if cands.is_empty() {
         println!("Your list already covers every program found.");
         return Ok(0);
@@ -336,8 +339,8 @@ fn pick_and_add(config: &std::path::Path, cands: &[discover::Candidate]) -> Resu
 fn discover_from_menu(config: &std::path::Path) -> String {
     term::raw("\x1b[2J\x1b[H");
     term::say("  Looking for installed programs...");
-    let found = discover::scan().and_then(|(table, tools)| Ok(discover::candidates(&providers::entries(config)?, &table, &tools)));
-    match found {
+    let scan = discover::scan();
+    let line = match providers::entries(config).map(|e| discover::candidates(&e, &scan.table, &scan.tools)) {
         Ok(c) if c.is_empty() => "your list already covers every program found".into(),
         Ok(c) => match pick_and_add(config, &c) {
             Ok(Some(names)) => format!("added {names}"),
@@ -345,6 +348,10 @@ fn discover_from_menu(config: &std::path::Path) -> String {
             Err(e) => step::reason(&e),
         },
         Err(e) => step::reason(&e),
+    };
+    match scan.left_out {
+        Some(why) => format!("{line}; {why}"),
+        None => line,
     }
 }
 
