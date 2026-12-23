@@ -18,7 +18,7 @@ Rule: a program is never started by a bare name, and only `tool.rs` runs one, wi
 
 Rule: tool output, web text, saved state and errors are printed only after `term::sanitize`.
 
-- Sinks, counted 20 December 2026: `println!|eprintln!|print!|eprint!|term::say|term::raw|write!|writeln!|write_all` outside tests, 65 hits; error interpolations `{e}`, `{e:#}`, `{err}`, 26 hits.
+- Sinks, counted 23 December 2026: `println!|eprintln!|print!|eprint!|term::say|term::raw|write!|writeln!|write_all` outside tests, 68 hits; error interpolations `{e}`, `{e:#}`, `{err}`, 26 hits.
 - Shared places: `step::reason` for errors, `term::sanitize` where text enters (`run_check` for every check, winget's table, npm's lists, discover's candidates, `Ended::from_child`), and `Screen::line`, which sanitizes every segment the menu draws.
 - Guard: `errors_reach_the_user_only_through_reason` flags an error put into `format!`, `println!`, `eprintln!`, `say(` or `write!` on a line without `sanitize` (making a new error with `bail!`, `anyhow!`, `with_context` or `map_err` is fine).
 - Open: plain `println!` of other outside text has no guard; the entry points above are the rule.
@@ -62,7 +62,7 @@ Rule: each field a kind reads is documented in its section of `providers.example
 
 Rule: text for the user (step names, tool output, reasons, menu messages) wraps and is never cut; only a menu table cell is cut, and the details panel shows it whole. Every width is measured in console columns, where a wide East Asian character takes two.
 
-- Sinks, counted 20 December 2026: `term::cut\(|chars\(\)\.take\(|chars\(\)\.count\(\)` outside term.rs, 7 hits, all marked: two menu cells (`menu/screen.rs`), the child's 8 KB result cap (`run.rs`), the live output's line cap (`step.rs`, so the redraw can reach the frame), and three lengths that are not on screen (`sys.rs`, `providers/zip.rs`).
+- Sinks, counted 22 December 2026: `term::cut\(|chars\(\)\.take\(|chars\(\)\.count\(\)` outside term.rs, 8 hits, all marked: two menu cells and a count of characters that hands a cut cell back to its coloured parts (`menu/screen.rs`), the child's 8 KB result cap (`run.rs`), the live output's line cap (`step.rs`, so the redraw can reach the frame), and three lengths that are not on screen (`sys.rs`, `providers/zip.rs`).
 - Shared places: `term::fit` (wrap, colour-aware), `term::cols` and `term::col_width` (width), `term::cut` (a cut by columns), and `Screen::head` in the menu, which puts a message too long for the title on wrapped lines below it.
 - Guard: `text_is_cut_only_where_marked` in `guards.rs`, over every program file under `src`. A planted unmarked `term::cut(` fails it with file and line.
 - Open: `col_width` knows the common wide blocks, not the whole Unicode width table; a rare wide character outside them counts as one column.

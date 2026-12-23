@@ -53,7 +53,7 @@ The row runs a download only when its signature checks against a public key buil
 
 ## The screen
 
-The layout is at most 100 columns, centred in a wider window; below 60 columns the version column goes. Without a console (from a pipe, or a tool that captures output), `update` opens the menu in a new Windows Terminal tab, or switches to the open one, and exits 2 when there is no Windows Terminal. Output that isn't a console gets no colours.
+The colours are for a dark background. As the menu opens, and at the start of a command that runs installs or opens the picker, the program asks the console for its background colour, and on a light one every colour is swapped for its light-theme one as it is written (`src/theme.rs`). Where the background isn't known (a console that doesn't answer, a Git Bash window of its own), a run from the command line is written in the terminal's own 16 colours. The menu and a run it starts stay dark there: the selected row and the panel need a background of their own. The layout is at most 100 columns, centred in a wider window. Versions show in two columns, INSTALLED and AVAILABLE; when the two don't fit they become one `a → b` column, and below 60 columns they go. The key bar puts each key on the line where it fits whole, so a narrower window gives it more lines. Without a console (from a pipe, or a tool that captures output), `update` opens the menu in a new Windows Terminal tab, or switches to the open one, and exits 2 when there is no Windows Terminal. Output that isn't a console gets no colours.
 
 ## Files
 

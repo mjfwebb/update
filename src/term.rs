@@ -7,11 +7,18 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 pub const RESET: &str = "\x1b[0m";
-pub const BOLD: &str = "\x1b[1m";
-pub const RED: &str = "\x1b[31m";
-pub const GREEN: &str = "\x1b[32m";
-pub const YELLOW: &str = "\x1b[33m";
-pub const DIM: &str = "\x1b[90m";
+// The menu's colours (`menu::screen::pal`) and TRACK, each style as one code: `fit` starts a
+// line it wraps with the one code that was on.
+pub const BOLD: &str = "\x1b[1;38;2;240;246;252m";
+pub const RED: &str = "\x1b[38;2;255;123;114m";
+pub const GREEN: &str = "\x1b[38;2;126;231;135m";
+pub const GREEN_BOLD: &str = "\x1b[1;38;2;126;231;135m";
+pub const YELLOW: &str = "\x1b[38;2;242;204;96m";
+pub const DIM: &str = "\x1b[38;2;139;148;158m";
+pub const FAINT: &str = "\x1b[38;2;125;133;144m";
+pub const ACCENT_BOLD: &str = "\x1b[1;38;2;121;192;255m";
+/// The part of a bar not done yet.
+pub const TRACK: &str = "\x1b[38;2;48;54;61m";
 
 /// The console's settings before `setup_console`, which the shell gets back at exit. Only what
 /// this process changed: a child of it finds the settings made and so puts nothing back.
@@ -67,6 +74,17 @@ pub fn restore_console() {
         if let Some(m) = b.mode {
             SetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), m);
         }
+    }
+}
+
+/// Whether stdout is a Windows console. `is_tty` is also true for a Git Bash window's pipe,
+/// where what the terminal answers to a question goes to the shell and not to this program.
+pub fn real_console() -> bool {
+    // SAFETY: a console call on this process's own std handle; `mode` is a local it writes.
+    unsafe {
+        use windows_sys::Win32::System::Console::*;
+        let mut mode = 0;
+        GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mut mode) != 0
     }
 }
 
@@ -151,7 +169,7 @@ pub fn say_hanging(line: &str, hang: Option<usize>) {
     if is_tty() {
         let room = width().saturating_sub(1).max(20);
         let lines: Vec<String> = line.split('\n').flat_map(|l| fit(l, room, hang)).collect();
-        let _ = writeln!(out, "{wipe}{pad}{}", lines.join(&format!("\n{pad}")));
+        let _ = writeln!(out, "{wipe}{pad}{}", crate::theme::themed(&lines.join(&format!("\n{pad}"))));
     } else {
         // A pipe or a file: colours and links would arrive as stray text.
         let _ = writeln!(out, "{}", strip_ansi(line));
@@ -192,10 +210,10 @@ pub fn tilde(text: &str, home: &str) -> String {
     out
 }
 
-/// Writes straight to the console, past the log (progress frames).
+/// Writes straight to the console, past the log (progress frames), in the console's theme.
 pub fn raw(text: &str) {
     let mut out = std::io::stdout().lock();
-    let _ = out.write_all(text.as_bytes());
+    let _ = out.write_all(crate::theme::themed(text).as_bytes());
     let _ = out.flush();
 }
 
@@ -209,12 +227,15 @@ impl Console {
     /// Raw keys only (a run reads Esc while the screen scrolls on).
     pub fn raw_keys() -> Self {
         let _ = crossterm::terminal::enable_raw_mode();
+        crate::theme::ask_once();
         Console { alt: false }
     }
 
     /// Raw keys on the alternate screen, so the shell's history is untouched after.
     pub fn alt_screen() -> Self {
         let _ = crossterm::terminal::enable_raw_mode();
+        crate::theme::ask_once();
+        crate::theme::for_menu();
         raw("\x1b[?1049h");
         Console { alt: true }
     }
@@ -365,6 +386,7 @@ pub fn cols(s: &str) -> usize {
 
 /// `line` broken at spaces into lines of at most `room` visible columns. Colour codes take no
 /// room, and a colour still on at a break is ended there and started again on the next line.
+/// So is a link, or the next line's indent would be part of it and underlined.
 /// The next lines are indented by `hang`, or by the line's own indent plus two.
 pub fn fit(line: &str, room: usize, hang: Option<usize>) -> Vec<String> {
     if cols(line) <= room {
@@ -375,13 +397,17 @@ pub fn fit(line: &str, room: usize, hang: Option<usize>) -> Vec<String> {
     let body = line.trim_start_matches(' ');
     let lead = line.len() - body.len();
     let hang = hang.unwrap_or(lead + 2).min(room / 2);
-    let (mut lines, mut cur, mut col, mut colour) = (Vec::new(), " ".repeat(lead), lead, String::new());
-    let mut brk = |cur: &mut String, col: &mut usize, colour: &str| {
+    const LINK_END: &str = "\x1b]8;;\x1b\\";
+    let (mut lines, mut cur, mut col, mut colour, mut link) = (Vec::new(), " ".repeat(lead), lead, String::new(), String::new());
+    let mut brk = |cur: &mut String, col: &mut usize, colour: &str, link: &str| {
+        if !link.is_empty() {
+            cur.push_str(LINK_END);
+        }
         if !colour.is_empty() {
             cur.push_str("\x1b[0m");
         }
         lines.push(std::mem::take(cur));
-        *cur = format!("{}{colour}", " ".repeat(hang));
+        *cur = format!("{}{colour}{link}", " ".repeat(hang));
         *col = hang;
     };
     for (i, word) in body.split(' ').enumerate() {
@@ -389,7 +415,7 @@ pub fn fit(line: &str, room: usize, hang: Option<usize>) -> Vec<String> {
         if i > 0 {
             // A space never passes the room: a line the console wraps itself breaks a redraw.
             if col + 1 + wlen > room && col > hang {
-                brk(&mut cur, &mut col, &colour);
+                brk(&mut cur, &mut col, &colour, &link);
             } else {
                 cur.push(' ');
                 col += 1;
@@ -399,7 +425,7 @@ pub fn fit(line: &str, room: usize, hang: Option<usize>) -> Vec<String> {
         for m in re.find_iter(word).map(|m| (m.start(), m.end())).chain([(word.len(), word.len())]) {
             for ch in word[at..m.0].chars() {
                 if col + col_width(ch) > room {
-                    brk(&mut cur, &mut col, &colour);
+                    brk(&mut cur, &mut col, &colour, &link);
                 }
                 cur.push(ch);
                 col += col_width(ch);
@@ -407,6 +433,8 @@ pub fn fit(line: &str, room: usize, hang: Option<usize>) -> Vec<String> {
             let code = &word[m.0..m.1];
             if code.ends_with('m') && code.starts_with("\x1b[") {
                 colour = if code == "\x1b[0m" { String::new() } else { code.to_string() };
+            } else if code.starts_with("\x1b]8;;") {
+                link = if code == LINK_END { String::new() } else { code.to_string() };
             }
             cur.push_str(code);
             at = m.1;
@@ -474,6 +502,21 @@ mod tests {
         assert_eq!(sanitize("\x1b[31mred\x1b[0m\tok\u{9b}2J"), "red\tok2J");
         assert!(!sanitize("a\x1b]0;t\x07\x1bP\r\n\u{85}b").chars().any(|c| c.is_control()));
         assert_eq!(sanitize("1.0\u{202E}2\u{200B}\u{2066}\u{FEFF}"), "1.02");
+    }
+
+    #[test]
+    fn a_wrapped_link_ends_at_each_lines_end_and_starts_again_after_the_indent() {
+        let path = format!("C:\\logs\\{}.log", "x".repeat(60));
+        let lines = fit(&format!("    {DIM}{}{RESET}", path_links(&path)), 40, None);
+        assert!(lines.len() > 1, "{lines:?}");
+        let start = format!("\x1b]8;;{}\x1b\\", file_uri(&path));
+        for (i, l) in lines.iter().enumerate() {
+            let text = l.trim_start_matches(' ');
+            assert!(text.starts_with(&format!("{DIM}{start}")), "line {i} starts its colour, then the link: {l:?}");
+            assert_eq!(l.matches(&start).count(), 1, "{l:?}");
+            assert!(l.ends_with(&format!("\x1b]8;;\x1b\\{RESET}")), "line {i} ends the link: {l:?}");
+        }
+        assert_eq!(lines.iter().map(|l| strip_ansi(l).trim().to_string()).collect::<String>(), path);
     }
 
     #[test]

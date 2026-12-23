@@ -3,6 +3,7 @@ fn main() {
     update::providers::pin_config_path();
     update::sys::leave_current_folder();
     update::term::setup_console();
+    update::theme::from_env();
     update::term::restore_on_panic();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match update::main(args) {

@@ -324,7 +324,7 @@ impl Menu<'_> {
         let last = body.len().saturating_sub(room);
         let top = top.unwrap_or(last).min(last);
         let hint = if last > 0 { "↑↓ PgUp PgDn scroll · any other key goes back" } else { "any key goes back" };
-        let mut lines = s.head(" · last run", hint);
+        let mut lines = s.head("  last run", &[seg(hint, pal::DIM)]);
         lines.extend(body[top..(top + room).min(body.len())].iter().map(|l| format!("  {l}")));
         (self.io.write)(&format!("\x1b[H{}\x1b[J", lines.iter().map(|l| format!("{pad}{l}\x1b[K")).collect::<Vec<_>>().join("\n")));
         (top, last)

@@ -1,7 +1,7 @@
 //! Steps of an install: `step` prints ● while one runs, then ✓ or ✗. Inside a step, a tool's
 //! output, a download's megabytes and the elapsed time redraw under the step's name.
 
-use crate::term::{self, DIM, GREEN, RED, RESET, YELLOW};
+use crate::term::{self, DIM, GREEN, RED, RESET, TRACK, YELLOW};
 use anyhow::Result;
 use std::fmt;
 use std::sync::{Mutex, OnceLock};
@@ -220,7 +220,7 @@ pub fn format_progress(name: &str, p: &Progress, width: usize, elapsed: Duration
         let part = |of: u64| (u128::from(of) * u128::from(done.min(total)) / u128::from(total)) as u64;
         let (fill, pct) = (part(n) as usize, part(100));
         let unit = p.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default();
-        tail += &format!("{GREEN}{}{DIM}{}{RESET} {pct}% {done}/{total}{unit}  ", "█".repeat(fill), "░".repeat(n as usize - fill));
+        tail += &format!("{GREEN}{}{TRACK}{}{RESET} {pct}% {DIM}{done}/{total}{unit}{RESET}  ", "━".repeat(fill), "━".repeat(n as usize - fill));
     }
     tail += &format!("{DIM}{}{RESET}", term::elapsed(elapsed));
     // The bar and time first, so they stay in one place whatever the name's length.
@@ -339,7 +339,7 @@ mod tests {
         assert!(term::strip_ansi(&lines[0]).contains(&format!("100% {}/1", u64::MAX)), "{}", lines[0]);
         let p = Progress { done: Some(u64::MAX / 2), total: Some(u64::MAX), ..Progress::new() };
         let lines = format_progress("x", &p, 100, Duration::ZERO);
-        assert!(term::strip_ansi(&lines[0]).contains(&format!("{}{} 49% ", "█".repeat(9), "░".repeat(11))), "{}", lines[0]);
+        assert!(lines[0].contains(&format!("{GREEN}{}{TRACK}{}{RESET} 49% {DIM}", "━".repeat(9), "━".repeat(11))), "{}", lines[0]);
     }
 
     #[test]

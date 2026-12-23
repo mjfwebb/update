@@ -17,6 +17,7 @@ pub mod sys;
 pub mod tab;
 pub mod tasks;
 pub mod term;
+pub mod theme;
 pub mod tool;
 pub mod versions;
 pub mod winget;
@@ -82,6 +83,11 @@ pub fn main(args: Vec<String>) -> Result<i32> {
             });
         }
         _ => {}
+    }
+    // Before the command's own work, which takes seconds: the keys typed meanwhile (Esc twice,
+    // a q for the picker) then stay for the screen that reads them. The menu asks as it opens.
+    if matches!(cmd, Cmd::Install { .. } | Cmd::All | Cmd::Discover { print: false }) {
+        theme::ask_once();
     }
     let config = providers::config_path();
     if providers::make_config(&config)? {
@@ -251,8 +257,13 @@ fn menu_session(mut ps: Vec<providers::P>, opts: &run::Opts) -> Result<i32> {
     // The menu and its runs share the alternate screen, so quitting leaves the shell's history
     // as it was.
     let _console = term::Console::alt_screen();
+    let mut stop_at = None;
     loop {
-        let choice = menu::show(&ps, menu::Io::console(), &paths, &mut session);
+        let mut io = menu::Io::console();
+        let mut next = std::mem::replace(&mut io.next_key, Box::new(|_| None));
+        // An Esc meant to cancel a run that has just ended would quit the menu.
+        io.next_key = Box::new(move |wait| next(wait).filter(|k| !run::late_stop(k, stop_at, std::time::Instant::now())));
+        let choice = menu::show(&ps, io, &paths, &mut session);
         if std::mem::take(&mut session.discover) {
             session.flash = Some(discover_from_menu(config));
             // New rows show up at once; a list that no longer loads keeps the rows it had.
@@ -265,6 +276,8 @@ fn menu_session(mut ps: Vec<providers::P>, opts: &run::Opts) -> Result<i32> {
         let Some(choice) = choice else { break };
         let (picked, checks): (Vec<_>, Vec<_>) = choice.into_iter().unzip();
         let out = run::run_updates(&picked, Some(checks), &run::Opts { from_menu: true, ..opts.clone() }, &mut console_key);
+        // A stop key the run didn't read in time counts as one it did.
+        stop_at = if drop_keys() { Some(std::time::Instant::now()) } else { out.stop_at };
         session.forget(&picked.iter().map(|p| p.meta().name.clone()).collect::<Vec<_>>());
         session.record(&out.results);
         session.last_log = Some(out.log.clone());
@@ -278,7 +291,7 @@ fn menu_session(mut ps: Vec<providers::P>, opts: &run::Opts) -> Result<i32> {
             continue;
         }
         term::say("\nPress any key to go back to the menu (l there shows this again, and scrolls).");
-        wait_key();
+        wait_key(stop_at);
     }
     Ok(0)
 }
@@ -335,6 +348,22 @@ fn discover_from_menu(config: &std::path::Path) -> String {
     }
 }
 
+/// Drops the keys typed during a run, which the screen after it would take as its own. True
+/// when a stop key was one of them. At most 500 events, whatever comes.
+fn drop_keys() -> bool {
+    let mut stop = false;
+    for _ in 0..500 {
+        // Not a wait of zero, which ends at the first record that is no event.
+        if !crossterm::event::poll(Duration::from_millis(1)).unwrap_or(false) {
+            break;
+        }
+        if let Ok(Event::Key(k)) = crossterm::event::read() {
+            stop |= k.kind == KeyEventKind::Press && run::is_stop(&k);
+        }
+    }
+    stop
+}
+
 /// A key pressed on the console, or None.
 pub fn console_key() -> Option<KeyEvent> {
     if !term::is_tty() {
@@ -352,12 +381,13 @@ pub fn console_key() -> Option<KeyEvent> {
 
 /// Waits for a key. The mouse wheel comes as Up and Down on the alternate screen, so a try to
 /// scroll doesn't count.
-fn wait_key() {
+fn wait_key(stop_at: Option<std::time::Instant>) {
     use crossterm::event::KeyCode::{Down, End, Home, PageDown, PageUp, Up};
     loop {
         if let Ok(Event::Key(k)) = crossterm::event::read()
             && k.kind == KeyEventKind::Press
             && !matches!(k.code, Up | Down | PageUp | PageDown | Home | End)
+            && !run::late_stop(&k, stop_at, std::time::Instant::now())
         {
             return;
         }

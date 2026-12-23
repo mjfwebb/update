@@ -180,6 +180,7 @@ fn an_install_that_dies_or_lost_its_row_fails_and_the_next_still_runs() {
     let e = Env::new("child");
     let out = run_updates(&e.providers(&["install-panics", "fake-old"]), None, &e.opts(false), &mut no_keys);
     assert!(!out.ok);
+    assert!(out.stop_at.is_none(), "no stop key was pressed");
     assert_eq!(e.marks(), ["fake-old@1.1"]);
     assert_eq!(out.results[0].1, Ended::Failed("the install panicked: fake panic in install".into()));
     // The list changes between the check and the install: the child doesn't find the row.
@@ -288,6 +289,24 @@ fn a_cancel_also_ends_what_the_install_started_after_its_parent_exited() {
 }
 
 #[test]
+fn a_second_esc_cancels_the_next_program_when_the_first_one_ended_between() {
+    let e = Env::new("esc-across");
+    let marks = e.dir.join("marker.txt");
+    let mut sent = 0;
+    let mut keys = || {
+        let seen = |name: &str| std::fs::read_to_string(&marks).is_ok_and(|m| m.contains(&format!("{name}:pid:")));
+        if (sent == 0 && seen("fake-slow")) || (sent == 1 && seen("fake-hang")) {
+            sent += 1;
+            return Some(esc());
+        }
+        None
+    };
+    let out = run_updates(&e.providers(&["fake-slow", "fake-hang"]), None, &e.opts(false), &mut keys);
+    assert!(out.cancelled);
+    assert_eq!(out.results, [("fake-slow".to_string(), Ended::Updated), ("fake-hang".to_string(), Ended::Cancelled)]);
+}
+
+#[test]
 fn one_esc_only_warns_and_the_install_goes_on() {
     let e = Env::new("one-esc");
     let marks = e.dir.join("marker.txt");
@@ -301,8 +320,37 @@ fn one_esc_only_warns_and_the_install_goes_on() {
     };
     let out = run_updates(&e.providers(&["fake-slow"]), None, &e.opts(false), &mut keys);
     assert!(out.ok && !out.cancelled);
+    assert!(out.stop_at.is_some(), "the screen after the run is told of the Esc");
     assert!(e.marks().iter().any(|m| m == "fake-slow@1.1"));
     assert!(e.log().contains("press Esc again within 5 s"));
+}
+
+#[test]
+fn the_install_child_gets_its_parents_theme() {
+    let e = Env::new("child-theme");
+    // This process's theme, for the time of one install: the other tests here read no colour.
+    update::theme::take("light");
+    let out = run_updates(&e.providers(&["fake-slow"]), None, &e.opts(false), &mut no_keys);
+    update::theme::take("plain");
+    assert!(out.ok);
+    assert!(e.marks().iter().any(|m| m == "fake-slow:theme:light"), "{:?}", e.marks());
+}
+
+#[test]
+fn the_install_child_takes_a_parent_that_names_no_theme() {
+    let e = Env::new("child-args");
+    // An older parent, a newer one with a theme, and one with a word more: all get past the
+    // count of arguments, to the handle that is no number here.
+    for args in [
+        &["__install", "x", "no-handle", "x.log"][..],
+        &["__install", "x", "no-handle", "x.log", "light"],
+        &["__install", "x", "no-handle", "x.log", "dark", "more"],
+    ] {
+        let (code, out) = e.cli(args);
+        assert!(code != 0 && out.contains("the result handle isn't a number") && !out.contains("usage"), "{args:?}: {out}");
+    }
+    let (code, out) = e.cli(&["__install", "x", "no-handle"]);
+    assert!(code != 0 && out.contains("usage"), "{out}");
 }
 
 #[test]

@@ -21,6 +21,8 @@ update -a           update everything but new major versions
 
 The first run makes your list of programs. Press `+` in the menu to find the programs you have installed and add them to it.
 
+The colours follow your terminal: a dark theme, and a light theme on a light background.
+
 ## More
 
 - [Usage](docs/usage.md): every command, key and list setting
