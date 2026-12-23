@@ -288,6 +288,24 @@ fn a_cancel_also_ends_what_the_install_started_after_its_parent_exited() {
 }
 
 #[test]
+fn a_second_esc_cancels_the_next_program_when_the_first_one_ended_between() {
+    let e = Env::new("esc-across");
+    let marks = e.dir.join("marker.txt");
+    let mut sent = 0;
+    let mut keys = || {
+        let seen = |name: &str| std::fs::read_to_string(&marks).is_ok_and(|m| m.contains(&format!("{name}:pid:")));
+        if (sent == 0 && seen("fake-slow")) || (sent == 1 && seen("fake-hang")) {
+            sent += 1;
+            return Some(esc());
+        }
+        None
+    };
+    let out = run_updates(&e.providers(&["fake-slow", "fake-hang"]), None, &e.opts(false), &mut keys);
+    assert!(out.cancelled);
+    assert_eq!(out.results, [("fake-slow".to_string(), Ended::Updated), ("fake-hang".to_string(), Ended::Cancelled)]);
+}
+
+#[test]
 fn one_esc_only_warns_and_the_install_goes_on() {
     let e = Env::new("one-esc");
     let marks = e.dir.join("marker.txt");

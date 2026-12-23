@@ -135,6 +135,9 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
     }
     let mut results: Vec<(String, Ended)> = Vec::new();
     let mut cancelled = false;
+    // One for the run: a second Esc cancels the install that runs then, also when the first
+    // came during the program before it.
+    let mut arm = Arm::default();
     let n = ps.len();
     let mut order: Vec<_> = ps.iter().zip(checks).collect();
     // The self-update swaps the exe that every later install's child runs from, so it goes last.
@@ -167,7 +170,7 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
         }
         // An update keeps the user's start-at-sign-in choices; a first install keeps its own.
         let startup = (o.keep_startup && c.installed.is_some() && !c.uninstalling()).then(crate::startup::snapshot);
-        let r = install_child(&name, &c, &log, &o.exe, &o.config, next_key).unwrap_or_else(|e| Ended::Failed(step::reason(&e)));
+        let r = install_child(&name, &c, &log, &o.exe, &o.config, &mut arm, next_key).unwrap_or_else(|e| Ended::Failed(step::reason(&e)));
         if let Some(before) = startup {
             let (off, failed) = crate::startup::keep_choices(&before);
             if !off.is_empty() {
@@ -294,7 +297,7 @@ impl ResultPipe {
 /// Runs one install in a child process. The check goes to the child's stdin and the result comes
 /// back on a pipe whose handle number is the child's argument; nothing is written to a file that
 /// another process of the user could change.
-fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, next_key: &mut dyn FnMut() -> Option<KeyEvent>) -> Result<Ended> {
+fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, arm: &mut Arm, next_key: &mut dyn FnMut() -> Option<KeyEvent>) -> Result<Ended> {
     use std::os::windows::io::AsRawHandle;
     let check = serde_json::to_vec(c)?;
     let (reader, writer) = std::io::pipe().context("couldn't make a pipe for the install's result")?;
@@ -326,7 +329,6 @@ fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, n
     let result = ResultPipe::new(reader);
     // Not ended when it closes: an installer may start the program it installed, and that stays.
     let job = sys::Job::new(false).filter(|j| j.add(&child));
-    let mut arm = Arm::default();
     let out = loop {
         if let Some(status) = child.try_wait()? {
             let r = result.text();
