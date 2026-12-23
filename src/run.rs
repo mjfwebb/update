@@ -230,7 +230,7 @@ fn prune_logs(dir: &Path) {
 }
 
 /// Esc and Ctrl+C both stop an install.
-fn is_stop(k: &KeyEvent) -> bool {
+pub fn is_stop(k: &KeyEvent) -> bool {
     k.code == KeyCode::Esc || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
 }
 
@@ -377,13 +377,15 @@ fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, a
     Ok(out)
 }
 
-/// The child's side: `update __install <name> <result handle> <log> <theme>`, with the check on
-/// stdin.
+/// The child's side: `update __install <name> <result handle> <log> [theme]`, with the check on
+/// stdin. A parent from before a self-update, still running, names no theme.
 pub fn install_one(args: &[String]) -> Result<()> {
     use std::io::{Read, Write};
     use std::os::windows::io::FromRawHandle;
-    let [name, handle, log, theme] = args else { return Err(anyhow!("usage: update __install <name> <result handle> <log> <theme>")) };
-    crate::theme::take(theme);
+    let [name, handle, log, theme @ ..] = args else { return Err(anyhow!("usage: update __install <name> <result handle> <log> [theme]")) };
+    if let Some(theme) = theme.first() {
+        crate::theme::take(theme);
+    }
     // Made non-inheritable first, so nothing the install starts keeps the pipe open.
     let handle = handle.parse::<usize>().context("the result handle isn't a number")? as std::os::windows::io::RawHandle;
     if !set_inherit(handle, false) {

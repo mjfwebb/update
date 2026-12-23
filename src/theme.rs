@@ -55,7 +55,8 @@ pub fn take(name: &str) {
     });
 }
 
-/// The menu paints its own background, so there a background that isn't known is dark.
+/// The menu's selected row and its panel are backgrounds of their own, which the terminal's 16
+/// colours can't give: there, and in a run it starts, a background that isn't known is dark.
 pub fn for_menu() {
     if theme() == Theme::Plain {
         set(Theme::Dark);
