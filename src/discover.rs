@@ -148,9 +148,25 @@ fn quote_literal(s: &str) -> String {
     format!("'{s}'")
 }
 
+/// What a scan found.
+pub struct Scan {
+    pub table: Vec<Package>,
+    pub tools: Tools,
+    /// Why winget's programs are missing from `table`, when winget gave no list.
+    pub left_out: Option<String>,
+}
+
+/// winget's list, or none and the line that says why: the scan goes on with the other tools.
+fn or_left_out(table: Result<Vec<Package>>) -> (Vec<Package>, Option<String>) {
+    match table {
+        Ok(t) => (t, None),
+        Err(e) => (Vec::new(), Some(format!("winget's programs are left out: {}", crate::step::reason(&e)))),
+    }
+}
+
 /// What is installed here: winget's list (fresh) and the tools. Each program it runs has a
 /// check's time limit, as it does a check's work: a hung winget or npm can't hold the scan.
-pub fn scan() -> Result<(Vec<Package>, Tools)> {
+pub fn scan() -> Scan {
     crate::winget::clear_cache();
     let home = std::path::PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default());
     let (table, npm) = crate::tool::with_limit(crate::providers::CHECK_LIMIT, || {
@@ -173,7 +189,8 @@ pub fn scan() -> Result<(Vec<Package>, Tools)> {
             && std::fs::read_dir(gh_extension_dir()).is_ok_and(|mut d| d.any(|f| f.is_ok_and(|f| f.path().is_dir()))),
         npm,
     };
-    Ok((table?, tools))
+    let (table, left_out) = or_left_out(table);
+    Scan { table, tools, left_out }
 }
 
 /// Where `uv tool install` puts its tools: UV_TOOL_DIR, else %APPDATA%\uv\tools.
@@ -236,6 +253,15 @@ mod tests {
         let e = crate::providers::entries(&f).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         e
+    }
+
+    #[test]
+    fn a_scan_goes_on_without_wingets_list() {
+        let (table, left_out) = or_left_out(Err(anyhow::anyhow!("winget isn't installed (not found on PATH)")));
+        assert!(table.is_empty());
+        assert_eq!(left_out.as_deref(), Some("winget's programs are left out: winget isn't installed (not found on PATH)"));
+        let (table, left_out) = or_left_out(Ok(vec![pkg("jq", "jqlang.jq", "winget")]));
+        assert_eq!((table.len(), left_out), (1, None));
     }
 
     #[test]
