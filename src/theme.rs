@@ -84,9 +84,10 @@ pub fn from_env() {
     LIGHT.store(detect(std::env::var(ENV).ok().as_deref(), || None), Ordering::Relaxed);
 }
 
-/// Asks the console for the theme, the first time a screen that reads keys opens (the menu, a
-/// run, the picker): the answer arrives as keys, so nothing else may ask. Not when `ENV` names
-/// the theme, and only on a Windows console with a keyboard.
+/// Asks the console for the theme, once: when the menu or the picker opens, and before a
+/// command's checks, so that the keys typed while they run (Esc twice) are still there for the
+/// run. The answer arrives as keys, so nothing that reads none may ask. Not when `ENV` names the
+/// theme, and only on a Windows console with a keyboard.
 pub fn ask_once() {
     use std::io::IsTerminal;
     static ASKED: Once = Once::new();
@@ -101,33 +102,55 @@ const WAIT: Duration = Duration::from_millis(200);
 /// How long after the last key of an answer the rest of it may still come.
 const QUIET: Duration = Duration::from_millis(40);
 
-/// Asks the console for its background colour, and then what kind of console it is. Consoles
-/// answer the second, so that answer ends the wait where the first isn't known. Then every key
-/// that still comes within QUIET is taken too: one left behind would be typed into the menu.
-/// The text of the keys that came.
+/// Asks the console for its background colour, and then what kind of console it is. The text
+/// of the keys that came.
 fn ask_console() -> String {
     use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, poll, read};
     let was_raw = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
     let _ = crossterm::terminal::enable_raw_mode();
     crate::term::raw("\x1b]11;?\x1b\\\x1b[c");
-    let (end, mut got) = (Instant::now() + WAIT, String::new());
-    loop {
-        let left = if answered(&got) { QUIET } else { end.saturating_duration_since(Instant::now()) };
-        if !poll(left).unwrap_or(false) {
-            break;
-        }
-        if let Ok(Event::Key(k)) = read()
-            && k.kind == KeyEventKind::Press
-            && !k.modifiers.contains(KeyModifiers::CONTROL)
-            && let KeyCode::Char(c) = k.code
-        {
-            got.push(c);
-        }
-    }
+    let start = Instant::now();
+    let got = collect(
+        |wait| {
+            poll(wait).unwrap_or(false).then(|| match read() {
+                Ok(Event::Key(k)) if k.kind == KeyEventKind::Press && !k.modifiers.contains(KeyModifiers::CONTROL) => match k.code {
+                    KeyCode::Char(c) => Some(c),
+                    _ => None,
+                },
+                _ => None,
+            })
+        },
+        || start.elapsed(),
+    );
     if !was_raw {
         let _ = crossterm::terminal::disable_raw_mode();
     }
     got
+}
+
+/// The text of an answer. `next` waits that long for a key: None when none came, Some(None) for
+/// a key that is no text. Consoles answer the second question, so that answer ends the wait
+/// where the first isn't known. Then every key that still comes within QUIET is taken too, for
+/// at most QUIET more in all: one left behind would be typed into the menu.
+fn collect(mut next: impl FnMut(Duration) -> Option<Option<char>>, elapsed: impl Fn() -> Duration) -> String {
+    let (mut got, mut answered_at) = (String::new(), None);
+    loop {
+        let now = elapsed();
+        if answered_at.is_none() && answered(&got) {
+            answered_at = Some(now);
+        }
+        let left = match answered_at {
+            Some(at) => QUIET.min((at + QUIET).saturating_sub(now)),
+            None => WAIT.saturating_sub(now),
+        };
+        match next(left) {
+            Some(c) => got.extend(c),
+            None => return got,
+        }
+        if left.is_zero() {
+            return got;
+        }
+    }
 }
 
 /// Whether `got` holds the whole answer to "what kind of console are you": `[?`, numbers, `c`.
@@ -172,6 +195,50 @@ mod tests {
         // A colour's own c is not the end.
         assert!(!answered("]11;rgb:0c0c/0c0c/0c0c"));
         assert!(!answered("]11;rgb:0c0c/0c0c/0c0c\\[?61;4"));
+    }
+
+    /// `collect` over `keys`, each with the time it takes to come; None is a key that is no
+    /// text. What it took, and what was left in the console.
+    fn collected(keys: &[(u64, Option<char>)]) -> (String, usize) {
+        let now = std::cell::Cell::new(Duration::ZERO);
+        let mut at = 0;
+        let got = collect(
+            |wait| {
+                let (ms, c) = *keys.get(at)?;
+                if Duration::from_millis(ms) > wait {
+                    now.set(now.get() + wait);
+                    return None;
+                }
+                now.set(now.get() + Duration::from_millis(ms));
+                at += 1;
+                Some(c)
+            },
+            || now.get(),
+        );
+        (got, keys.len() - at)
+    }
+
+    fn typed(text: &str, first: u64) -> Vec<(u64, Option<char>)> {
+        text.chars().enumerate().map(|(i, c)| (if i == 0 { first } else { 0 }, Some(c))).collect()
+    }
+
+    #[test]
+    fn the_wait_takes_a_late_colour_and_leaves_nothing_behind() {
+        let (colour, kind) = ("]11;rgb:ffff/ffff/ffff", "[?61;4c");
+        // In order, at once.
+        assert_eq!(collected(&typed(&format!("{colour}{kind}"), 5)), (format!("{colour}{kind}"), 0));
+        // The kind first, the colour 30 ms after it: still taken, and still read as light.
+        let late: Vec<_> = typed(kind, 5).into_iter().chain(typed(colour, 30)).collect();
+        let (got, left) = collected(&late);
+        assert_eq!((is_light(&got), left), (Some(true), 0));
+        // A console that knows only the second question costs no more than QUIET after it.
+        assert_eq!(collected(&typed(kind, 5)), (kind.to_string(), 0));
+        // One that answers nothing: the wait ends, and a key typed after it is not taken.
+        assert_eq!(collected(&[]), (String::new(), 0));
+        assert_eq!(collected(&[(WAIT.as_millis() as u64 + 1, Some('q'))]), (String::new(), 1));
+        // Keys that are no text, one every 30 ms after the answer, don't hold the wait open.
+        let held: Vec<_> = typed(kind, 5).into_iter().chain((0..10).map(|_| (30, None))).collect();
+        assert!(collected(&held).1 >= 8, "{:?}", collected(&held));
     }
 
     #[test]
