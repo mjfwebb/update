@@ -5,8 +5,8 @@
 //! whatever console wrote them.
 
 use std::borrow::Cow;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Set to `light` or `dark`, it decides without asking the console. An install's child gets it
@@ -30,7 +30,7 @@ pub(crate) const PAIRS: [(&str, &str); 12] = [
     ("240;246;252", "31;35;40"),
     ("201;209;217", "50;56;63"),
     ("139;148;158", "87;96;106"),
-    ("125;133;144", "110;119;129"),
+    ("125;133;144", "101;109;118"),
     ("126;231;135", "26;127;55"),
     ("242;204;96", "154;103;0"),
     ("255;123;114", "207;34;46"),
@@ -78,28 +78,41 @@ pub fn detect(env: Option<&str>, ask: impl FnOnce() -> Option<String>) -> bool {
     }
 }
 
-/// Sets the theme for this process. Asks the console only when both ends are one: the answer
-/// arrives as keys.
-pub fn setup() {
+/// Takes the theme `ENV` names, at the program's start. Anything else leaves it dark until
+/// `ask_once`.
+pub fn from_env() {
+    LIGHT.store(detect(std::env::var(ENV).ok().as_deref(), || None), Ordering::Relaxed);
+}
+
+/// Asks the console for the theme, the first time a screen that reads keys opens (the menu, a
+/// run, the picker): the answer arrives as keys, so nothing else may ask. Not when `ENV` names
+/// the theme, and only on a Windows console with a keyboard.
+pub fn ask_once() {
     use std::io::IsTerminal;
-    let env = std::env::var(ENV).ok();
-    let console = crate::term::is_tty() && std::io::stdin().is_terminal();
-    LIGHT.store(detect(env.as_deref(), || console.then(ask_console).flatten()), Ordering::Relaxed);
+    static ASKED: Once = Once::new();
+    ASKED.call_once(|| {
+        let console = crate::term::real_console() && std::io::stdin().is_terminal();
+        LIGHT.store(detect(std::env::var(ENV).ok().as_deref(), || console.then(ask_console)), Ordering::Relaxed);
+    });
 }
 
 /// How long the console gets to answer. One that knows neither question costs this once.
 const WAIT: Duration = Duration::from_millis(200);
+/// How long after the last key of an answer the rest of it may still come.
+const QUIET: Duration = Duration::from_millis(40);
 
-/// Asks the console for its background colour, and then what kind of console it is. Every
-/// console answers the second, so its answer ends the wait and a console that doesn't know the
-/// first leaves no late keys behind. The text of the keys that came, if the second was answered.
-fn ask_console() -> Option<String> {
+/// Asks the console for its background colour, and then what kind of console it is. Consoles
+/// answer the second, so that answer ends the wait where the first isn't known. Then every key
+/// that still comes within QUIET is taken too: one left behind would be typed into the menu.
+/// The text of the keys that came.
+fn ask_console() -> String {
     use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, poll, read};
-    crossterm::terminal::enable_raw_mode().ok()?;
+    let was_raw = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
+    let _ = crossterm::terminal::enable_raw_mode();
     crate::term::raw("\x1b]11;?\x1b\\\x1b[c");
     let (end, mut got) = (Instant::now() + WAIT, String::new());
-    let mut whole = false;
-    while !whole && let Some(left) = end.checked_duration_since(Instant::now()) {
+    loop {
+        let left = if answered(&got) { QUIET } else { end.saturating_duration_since(Instant::now()) };
         if !poll(left).unwrap_or(false) {
             break;
         }
@@ -109,11 +122,12 @@ fn ask_console() -> Option<String> {
             && let KeyCode::Char(c) = k.code
         {
             got.push(c);
-            whole = answered(&got);
         }
     }
-    let _ = crossterm::terminal::disable_raw_mode();
-    whole.then_some(got)
+    if !was_raw {
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+    got
 }
 
 /// Whether `got` holds the whole answer to "what kind of console are you": `[?`, numbers, `c`.

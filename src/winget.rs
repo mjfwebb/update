@@ -321,7 +321,8 @@ fn retry_elevated(e: anyhow::Error, args: &[String], ok: &[i32]) -> Result<(i32,
     if ok.contains(&code) {
         return Ok((code, vec!["done as administrator".into()]));
     }
-    let reason = msi_error(started.elapsed()).map(|h| format!(": {h}")).unwrap_or_default();
+    // No time before the retry: the first try's error is seconds old, and is not this one's.
+    let reason = msi_error(started.elapsed(), Duration::ZERO).map(|h| format!(": {h}")).unwrap_or_default();
     bail!("winget failed as administrator too (code {code}){reason}")
 }
 
@@ -372,7 +373,7 @@ pub(crate) fn error_from(code: i32, out: &[String], started: Option<Instant>, re
         Some((what, ic)) => {
             let mut hint = log.as_deref().and_then(&read_log).and_then(|b| installer_hint(&decode(&b)));
             if hint.is_none() && ic.starts_with("16") {
-                hint = started.and_then(|s| msi_error(s.elapsed()));
+                hint = started.and_then(|s| msi_error(s.elapsed(), Duration::from_secs(5)));
             }
             let what = if what == "Uninstall" { "removing the installed version failed" } else { "the installer failed" };
             format!("{what} (exit code {ic}){}", hint.map(|h| format!(": {h}")).unwrap_or_default())
@@ -382,10 +383,10 @@ pub(crate) fn error_from(code: i32, out: &[String], started: Option<Instant>, re
     fail_detail(msg, detail)
 }
 
-/// The Windows Installer error in the Application event log from the last `within`: of its
-/// newest five events, the one `parse_msi_event` picks.
-fn msi_error(within: Duration) -> Option<String> {
-    let ms = within.as_millis() + 5000;
+/// The Windows Installer error in the Application event log from the last `within` and `slack`
+/// more: of its newest five events, the one `parse_msi_event` picks.
+fn msi_error(within: Duration, slack: Duration) -> Option<String> {
+    let ms = (within + slack).as_millis();
     let query = format!("/q:*[System[Provider[@Name='MsiInstaller'] and EventID>=11000 and TimeCreated[timediff(@SystemTime) <= {ms}]]]");
     // Read inside an install step: under a limit, so it is captured, not shown, and can't hang it.
     let wevtutil = sys::system_exe("wevtutil.exe").to_string_lossy().into_owned();
@@ -396,14 +397,16 @@ fn msi_error(within: Duration) -> Option<String> {
 
 /// "Error 1730. You must be an Administrator to remove this application." from wevtutil's text
 /// form of MsiInstaller events, newest first: the first two sentences after the product name.
-/// The newest numbered error wins over the newest event, because a failed install ends with
-/// "Installation operation failed.", logged after the error that says why.
+/// The newest event's product is the one that failed. Its newest numbered error wins over its
+/// newest event, because a failed install ends with "Installation operation failed.", logged
+/// after the error that says why.
 pub fn parse_msi_event(out: &[String]) -> Option<String> {
     let numbered = regex::Regex::new(r"^Error \d+\.").unwrap();
     let after = |i: usize| out[i + 1..].iter().map(|l| l.trim()).find(|l| !l.is_empty());
-    let found: Vec<&str> =
-        (0..out.len()).filter(|&i| out[i].trim() == "Description:").filter_map(after).map(|d| d.split_once(" -- ").map_or(d, |(_, r)| r)).collect();
-    let d = *found.iter().find(|d| numbered.is_match(d)).or(found.first())?;
+    let found: Vec<(&str, &str)> =
+        (0..out.len()).filter(|&i| out[i].trim() == "Description:").filter_map(after).map(|d| d.split_once(" -- ").unwrap_or(("", d))).collect();
+    let product = found.first()?.0;
+    let d = found.iter().find(|(p, d)| *p == product && numbered.is_match(d)).unwrap_or(&found[0]).1;
     let two: Vec<&str> = d.splitn(3, ". ").take(2).collect();
     let s = two.join(". ");
     Some(if s.ends_with('.') { s } else { format!("{s}.") })
@@ -736,6 +739,11 @@ Alternatively, cancel to abandon.
         assert_eq!(parse_msi_event(&two).unwrap(), "Error 1730. You must be an Administrator to remove this application.");
         assert!(needs_admin(&parse_msi_event(&two).unwrap()));
         assert_eq!(parse_msi_event(&lines(summary)).unwrap(), "Installation operation failed.");
+        // Another product's error, from an install just before, is not this one's reason.
+        let other = lines(&format!(
+            "{summary}Event[1]\n  Event ID: 11730\n  Description: \nProduct: Contoso Tool -- Error 1730. You must be an Administrator to remove this application."
+        ));
+        assert_eq!(parse_msi_event(&other).unwrap(), "Installation operation failed.");
     }
 
     #[test]

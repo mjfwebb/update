@@ -77,6 +77,17 @@ pub fn restore_console() {
     }
 }
 
+/// Whether stdout is a Windows console. `is_tty` is also true for a Git Bash window's pipe,
+/// where what the terminal answers to a question goes to the shell and not to this program.
+pub fn real_console() -> bool {
+    // SAFETY: a console call on this process's own std handle; `mode` is a local it writes.
+    unsafe {
+        use windows_sys::Win32::System::Console::*;
+        let mut mode = 0;
+        GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mut mode) != 0
+    }
+}
+
 pub fn is_tty() -> bool {
     std::io::stdout().is_terminal()
 }
@@ -216,12 +227,14 @@ impl Console {
     /// Raw keys only (a run reads Esc while the screen scrolls on).
     pub fn raw_keys() -> Self {
         let _ = crossterm::terminal::enable_raw_mode();
+        crate::theme::ask_once();
         Console { alt: false }
     }
 
     /// Raw keys on the alternate screen, so the shell's history is untouched after.
     pub fn alt_screen() -> Self {
         let _ = crossterm::terminal::enable_raw_mode();
+        crate::theme::ask_once();
         raw("\x1b[?1049h");
         Console { alt: true }
     }

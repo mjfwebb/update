@@ -18,7 +18,7 @@ Rule: a program is never started by a bare name, and only `tool.rs` runs one, wi
 
 Rule: tool output, web text, saved state and errors are printed only after `term::sanitize`.
 
-- Sinks, counted 20 December 2026: `println!|eprintln!|print!|eprint!|term::say|term::raw|write!|writeln!|write_all` outside tests, 65 hits; error interpolations `{e}`, `{e:#}`, `{err}`, 26 hits.
+- Sinks, counted 23 December 2026: `println!|eprintln!|print!|eprint!|term::say|term::raw|write!|writeln!|write_all` outside tests, 68 hits; error interpolations `{e}`, `{e:#}`, `{err}`, 26 hits.
 - Shared places: `step::reason` for errors, `term::sanitize` where text enters (`run_check` for every check, winget's table, npm's lists, discover's candidates, `Ended::from_child`), and `Screen::line`, which sanitizes every segment the menu draws.
 - Guard: `errors_reach_the_user_only_through_reason` flags an error put into `format!`, `println!`, `eprintln!`, `say(` or `write!` on a line without `sanitize` (making a new error with `bail!`, `anyhow!`, `with_context` or `map_err` is fine).
 - Open: plain `println!` of other outside text has no guard; the entry points above are the rule.
