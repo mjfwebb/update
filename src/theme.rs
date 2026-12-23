@@ -84,10 +84,11 @@ pub fn from_env() {
     LIGHT.store(detect(std::env::var(ENV).ok().as_deref(), || None), Ordering::Relaxed);
 }
 
-/// Asks the console for the theme, once: when the menu or the picker opens, and before a
-/// command's checks, so that the keys typed while they run (Esc twice) are still there for the
-/// run. The answer arrives as keys, so nothing that reads none may ask. Not when `ENV` names the
-/// theme, and only on a Windows console with a keyboard.
+/// Asks the console for the theme, once: as the menu opens, and at the start of a command that
+/// may read keys later (a run, the picker), before its work. The answer arrives as keys, and
+/// the keys typed until then are taken with it, so it is asked before there are any to lose. A
+/// command that prints and ends never asks. Not when `ENV` names the theme, and only on a
+/// Windows console with a keyboard.
 pub fn ask_once() {
     use std::io::IsTerminal;
     static ASKED: Once = Once::new();
@@ -101,6 +102,8 @@ pub fn ask_once() {
 const WAIT: Duration = Duration::from_millis(200);
 /// How long after the last key of an answer the rest of it may still come.
 const QUIET: Duration = Duration::from_millis(40);
+/// The most keys read for an answer, which has about 40.
+const MOST: usize = 500;
 
 /// Asks the console for its background colour, and then what kind of console it is. The text
 /// of the keys that came.
@@ -131,26 +134,26 @@ fn ask_console() -> String {
 /// The text of an answer. `next` waits that long for a key: None when none came, Some(None) for
 /// a key that is no text. Consoles answer the second question, so that answer ends the wait
 /// where the first isn't known. Then every key that still comes within QUIET is taken too, for
-/// at most QUIET more in all: one left behind would be typed into the menu.
+/// at most QUIET more in all: one left behind would be typed into the menu. At a limit, the
+/// keys that are ready are still taken, so an answer is never cut in two; MOST keys end it
+/// whatever comes.
 fn collect(mut next: impl FnMut(Duration) -> Option<Option<char>>, elapsed: impl Fn() -> Duration) -> String {
     let (mut got, mut answered_at) = (String::new(), None);
-    loop {
+    for _ in 0..MOST {
         let now = elapsed();
         if answered_at.is_none() && answered(&got) {
             answered_at = Some(now);
         }
         let left = match answered_at {
-            Some(at) => QUIET.min((at + QUIET).saturating_sub(now)),
+            Some(at) => (at + QUIET).saturating_sub(now),
             None => WAIT.saturating_sub(now),
         };
         match next(left) {
             Some(c) => got.extend(c),
-            None => return got,
-        }
-        if left.is_zero() {
-            return got;
+            None => break,
         }
     }
+    got
 }
 
 /// Whether `got` holds the whole answer to "what kind of console are you": `[?`, numbers, `c`.
@@ -239,6 +242,14 @@ mod tests {
         // Keys that are no text, one every 30 ms after the answer, don't hold the wait open.
         let held: Vec<_> = typed(kind, 5).into_iter().chain((0..10).map(|_| (30, None))).collect();
         assert!(collected(&held).1 >= 8, "{:?}", collected(&held));
+        // An answer that starts as a limit passes is still read whole: its keys are all ready.
+        let whole = format!("{colour}{kind}");
+        assert_eq!(collected(&typed(&whole, WAIT.as_millis() as u64)), (whole.clone(), 0));
+        let at_quiet: Vec<_> = typed(kind, 5).into_iter().chain(typed(colour, QUIET.as_millis() as u64)).collect();
+        assert_eq!(collected(&at_quiet), (format!("{kind}{colour}"), 0));
+        // Keys that never stop coming end it all the same.
+        let flood: Vec<_> = (0..MOST * 2).map(|_| (0, Some('x'))).collect();
+        assert_eq!(collected(&flood).1, MOST);
     }
 
     #[test]

@@ -84,6 +84,11 @@ pub fn main(args: Vec<String>) -> Result<i32> {
         }
         _ => {}
     }
+    // Before the command's own work, which takes seconds: the keys typed meanwhile (Esc twice,
+    // a q for the picker) then stay for the screen that reads them. The menu asks as it opens.
+    if matches!(cmd, Cmd::Install { .. } | Cmd::All | Cmd::Discover { print: false }) {
+        theme::ask_once();
+    }
     let config = providers::config_path();
     if providers::make_config(&config)? {
         eprintln!("Made {} from the example list. Edit it, or run update --discover to add programs found here.", config.display());
@@ -157,7 +162,6 @@ fn cli_list(ps: &[providers::P]) -> Result<i32> {
 /// `update --all`: checks every row not disabled and installs what the menu's a key would pick,
 /// so a new major version waits for a choice made by name. Exit 1 when an install failed.
 fn cli_all(ps: &[providers::P], opts: &run::Opts) -> Result<i32> {
-    theme::ask_once();
     term::say("Checking...");
     let on = enabled(ps)?;
     let checks = providers::run_checks(&on);
@@ -200,7 +204,6 @@ fn cli_versions(ps: &[providers::P], name: &str) -> Result<i32> {
 fn cli_run(ps: &[providers::P], words: &[&str], opts: &run::Opts) -> Result<i32> {
     let wanted: Vec<(&str, Option<&str>)> = words.iter().map(|w| w.split_once('@').map_or((*w, None), |(n, v)| (n, Some(v)))).collect();
     let picked = find(ps, &wanted.iter().map(|w| w.0).collect::<Vec<_>>())?;
-    theme::ask_once();
     term::say("Checking...");
     // The version lists come beside the checks, not after them.
     let (mut checks, lists) = std::thread::scope(|s| {
