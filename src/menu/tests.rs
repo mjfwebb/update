@@ -240,7 +240,7 @@ fn every_row_fills_in_and_none_is_selected() {
     assert!(!s.contains("Keys"), "{s}");
     assert!(s.contains(" update") && s.contains(" current"), "{s}");
     assert!(!s.contains("✓"), "{s}");
-    assert!(s.contains("+ adds programs found here · list:"), "{s}");
+    assert!(s.contains("list:") && !s.contains("+ adds"), "{s}");
 }
 
 #[test]
@@ -381,7 +381,7 @@ fn a_filter_with_no_match_keeps_the_keys_safe_and_esc_clears_it() {
     // Enter does nothing here, so its key is filled in the faint colour, never the accent.
     let none = r.raw.split("\x1b[H").filter(|f| f.contains("nothing matches")).collect::<Vec<_>>().join("");
     assert!(none.contains(&format!("{} enter ", rgb(pal::FAINT, 48))) && !none.contains(&format!("{} enter ", rgb(pal::ACCENT, 48))), "{none:?}");
-    assert!(r.last().contains("+ adds programs found here"), "Esc cleared the filter: {}", r.last());
+    assert!(r.last().contains("list:"), "Esc cleared the filter: {}", r.last());
 }
 
 #[test]

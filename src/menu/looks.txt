@@ -10,7 +10,7 @@ faint[      NAME          INSTALLED  AVAILABLE  STATUS]
    faint[·]  white*[fake-major    ]dim[1.0        ]amber*[2.0        ]amber[major update]amber*[ !]
    faint[·]  text[fake-missing  ]dim[-          ]text[3.0        ]dim[not installed]
    faint[·]  white*[fake-old      ]dim[1.0        ]green*[1.1        ]green[update]
-      faint[+ adds programs found here · list: PATH]
+      faint[list: PATH]
 
 ~panel
     white*/panel[check-throws]~panel
@@ -31,7 +31,7 @@ faint[      NAME          INSTALLED  AVAILABLE  STATUS]
    faint[·]  white*[fake-major    ]dim[1.0        ]amber*[2.0        ]amber[major update]amber*[ !]
  accent*/row[❯] faint/row[·]  text/row[fake-missing  ]dim/row[-          ]text/row[3.0        ]dim/row[not installed]~row
    faint[·]  white*[fake-old      ]dim[1.0        ]green*[1.1        ]green[update]
-      faint[+ adds programs found here · list: PATH]
+      faint[list: PATH]
 
 ~panel
     white*/panel[fake-missing]~panel
@@ -50,7 +50,7 @@ faint[      NAME          VERSION                         STATUS]
    faint[·]  text[fake-current  ]dim[2.0]                             faint[current]
    faint[·]  white*[fake-long     ]dim[3.21.0.65535 or older → ]amber*[4.0.3.… ]amber[major update]amber*[ !]
  accent*/row[❯] faint/row[·]  white*/row[fake-major    ]dim/row[1.0 → ]amber*/row[2.0]                       amber/row[major update]amber*/row[ !]~row
-      faint[+ adds programs found here · list: PATH]
+      faint[list: PATH]
 
 ~panel
     white*/panel[Fake, new major version]                          faint/panel[fake-major]~panel
@@ -72,7 +72,7 @@ faint[      NAME          VERSION                         STATUS]
 faint[      NAME          STATUS]
    faint[·]  text[fake-current  ]faint[current]
  accent*/row[❯] faint/row[·]  white*/row[fake-major    ]amber/row[major update]amber*/row[ !]~row
-      faint[+ adds programs found here · list: PATH]
+      faint[list: PATH]
 
 ~panel
     white*/panel[Fake, new major version]~panel
@@ -99,7 +99,7 @@ faint[      NAME          STATUS]
 
 faint[      NAME          INSTALLED  AVAILABLE  STATUS]
  accent*/row[❯] faint/row[·]  text/row[fake-current  ]dim/row[2.0        ]           faint/row[current]~row
-      faint[+ adds programs found here · list: PATH]
+      faint[list: PATH]
 
 ~panel
     white*/panel[Fake, current]                                                                   faint/panel[fake-current]~panel
@@ -150,7 +150,7 @@ faint[      NAME          INSTALLED  AVAILABLE  STATUS]
  accent*/row[❯] faint/row[·]  white*/row[fake-major    ]dim/row[1.0        ]amber*/row[2.0        ]amber/row[major update]amber*/row[ !]~row
    faint[·]  text[fake-missing  ]dim[-          ]text[3.0        ]dim[not installed]
    faint[·]  white*[fake-old      ]dim[1.0        ]green*[1.1        ]green[update]
-      faint[+ adds programs found here · list: PATH]
+      faint[list: PATH]
 
 ~panel
     white*/panel[Fake, new major version]                                                           faint/panel[fake-major]~panel
@@ -202,7 +202,7 @@ faint[      NAME          INSTALLED  AVAILABLE  STATUS]
    faint[·]  white*[fake-major    ]dim[1.0        ]amber*[2.0        ]amber[major update]amber*[ !]
  accent*/row[❯] faint/row[·]  text/row[fake-missing  ]dim/row[-          ]text/row[3.0        ]dim/row[not installed]~row
    faint[·]  white*[fake-old      ]dim[1.0        ]green*[1.1        ]green[update]
-      faint[+ adds programs found here · list: PATH]
+      faint[list: PATH]
 
 ~panel
     white*/panel[fake-missing]~panel
@@ -223,7 +223,7 @@ faint[      NAME          INSTALLED  AVAILABLE  STATUS]
    faint[·]  white*[fake-major    ]dim[1.0        ]amber*[2.0        ]amber[major update]amber*[ !]
    faint[·]  text[fake-missing  ]dim[-          ]text[3.0        ]dim[not installed]
    faint[·]  white*[fake-old      ]dim[1.0        ]green*[1.1        ]green[update]
-      faint[+ adds programs found here · list: PATH]
+      faint[list: PATH]
 
 ~panel
     white*/panel[Fake, current]                                                                   faint/panel[fake-current]~panel
@@ -245,7 +245,7 @@ faint[      NAME          STATUS]
    faint[·]  white*[fake-major    ]amber[major upd…]
    faint[·]  text[fake-missing  ]dim[not insta…]
    faint[·]  white*[fake-old      ]green[update]
-      faint[+ adds programs found h…]
+      faint[list: PATH]
 
 ~panel
     white*/panel[Fake, current]~panel
@@ -301,7 +301,7 @@ faint[      NAME          INSTALLED  AVAILABLE  STATUS]
 faint[      NAME        INSTALLED  AVAILABLE  STATUS]
    faint[·]  white*[fake-major  ]dim[1.0        ]amber*[2.0        ]amber[major update]amber*[ !]
  accent*/row[❯] faint/row[·]  white*/row[fake-old    ]dim/row[1.0        ]green*/row[1.1        ]green/row[update]amber*/row[ !]~row
-      faint[+ adds programs found here · list: PATH]
+      faint[list: PATH]
 
 ~panel
     white*/panel[Fake, out of date]                                                                   faint/panel[fake-old]~panel
@@ -322,7 +322,7 @@ faint[      NAME        INSTALLED  AVAILABLE  STATUS]
 faint[      NAME        STATUS]
  accent*/row[❯] faint/row[·]  white*/row[fake-major  ]amber/row[major…]~row
    faint[·]  white*[fake-old    ]green[update]
-      faint[+ adds programs f…]
+      faint[list: PATH]
 
 ~panel
     white*/panel[Fake, new major]~panel
@@ -381,7 +381,7 @@ faint[      NAME        STATUS]
 faint[      NAME        STATUS]
    faint[·]  white*[fake-major  ]amber[major…]
  accent*/row[❯] faint/row[·]  white*/row[fake-old    ]green/row[update]~row
-      faint[+ adds programs f…]
+      faint[list: PATH]
 
 ~panel
     white*/panel[Fake, out of]~panel
@@ -422,7 +422,7 @@ faint[      NAME        STATUS]
 
 faint[      NAME         …]
  accent*/row[❯] faint/row[·]  text/row[fake-current]~row
-      faint[+ adds progra…]
+      faint[list: PATH]
 
 ~panel
     white*/panel[Fake,]~panel
@@ -462,7 +462,7 @@ faint[      NAME         …]
 
 faint[      NAME          INSTALLED  AVAILABLE  STATUS]
  accent*/row[❯] faint/row[·]  text/row[fake-unknown  ]dim/row[1.0        ]           dim/row[unknown]~row
-      faint[+ adds programs found here · list: PATH]
+      faint[list: PATH]
 
 ~panel
     white*/panel[fake-unknown]~panel
@@ -496,7 +496,7 @@ faint[      NAME          INSTALLED  AVAILABLE  STATUS]
 
 faint[      NAME        STATUS]
  accent*/row[❯] faint/row[·]  white*/row[fake-major  ]amber/row[major up…]~row
-      faint[+ adds programs foun…]
+      faint[list: PATH]
 
 ~panel
     white*/panel[Fake, new major]~panel
@@ -537,7 +537,7 @@ faint[      NAME        STATUS]
 faint[      NAME       VERSION                            STATUS]
  accent*/row[❯] faint/row[·]  white*/row[fake-long  ]dim/row[3.21.0.65535 or older → ]amber*/row[4.0.3.655… ]amber/row[major update]amber*/row[ !]~row
    faint[·]  faint[fake-wait  ]faint[…                                  ]faint[⠋ checking…]
-      faint[+ adds programs found here · list: PATH]
+      faint[list: PATH]
 
 ~panel
     white*/panel[fake-long]~panel
@@ -557,7 +557,7 @@ faint[      NAME       VERSION                            STATUS]
 
           faint[      NAME       INSTALLED  AVAILABLE  STATUS]
            accent*/row[❯] faint/row[·]  faint/row[fake-wait  ]faint/row[…                     ]faint/row[⠋ checking…]~row
-                faint[+ adds programs found here · list: PATH]
+                faint[list: PATH]
 
 ~panel
               white*/panel[fake-wait]~panel
@@ -571,7 +571,7 @@ faint[      NAME       VERSION                            STATUS]
 
           faint[      NAME       INSTALLED    AVAILABLE  STATUS]
            accent*/row[❯] faint/row[·]  faint/row[fake-wait  ]faint/row[16 packages  ]faint/row[10 newer   ]faint/row[⠋ update]faint/row[ !]~row
-                faint[+ adds programs found here · list: PATH]
+                faint[list: PATH]
 
 ~panel
               white*/panel[Fake, waiting]                                                                      faint/panel[fake-wait]~panel
