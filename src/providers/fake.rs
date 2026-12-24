@@ -82,8 +82,9 @@ impl Provider for Fake {
                 self.mark(&format!("{}:pid:{}", self.meta.name, std::process::id()))?;
                 // And the theme it got, which only its parent could ask the console for.
                 self.mark(&format!("{}:theme:{}", self.meta.name, crate::theme::name()))?;
-                // And whether its environment names a list, which what it starts would inherit.
-                self.mark(&format!("{}:list-in-env:{}", self.meta.name, std::env::var_os("UPDATE_CONFIG").is_some()))?;
+                // And the list its environment names, which what it starts would inherit.
+                let list = std::env::var_os("UPDATE_CONFIG").unwrap_or_default();
+                self.mark(&format!("{}:list-in-env:{}", self.meta.name, list.to_string_lossy()))?;
                 let start = std::time::Instant::now();
                 let total = Duration::from_millis(ms);
                 while start.elapsed() < total {

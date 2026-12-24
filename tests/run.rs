@@ -345,7 +345,7 @@ fn the_install_child_gets_its_parents_theme() {
 #[test]
 fn the_install_child_takes_a_parent_that_names_no_theme() {
     let e = Env::new("child-args");
-    // An older parent, a newer one with a theme, and one with a word more: all get past the
+    // An older parent, a newer one with a theme, and one with a list after it: all get past the
     // count of arguments, to the handle that is no number here.
     for args in [
         &["__install", "x", "no-handle", "x.log"][..],
@@ -549,8 +549,10 @@ fn the_list_changes_only_after_the_install_worked() {
     assert_eq!(install_offer(&e, &offer(&e, "fake-long", Some("latest = \"1.0\"\nsleep_ms = 30000\n")), &mut keys).0, 1);
     assert!(seen_running);
     unchanged();
-    // The list in temp is gone after the install, so nothing the install starts may inherit its path.
-    assert!(e.marks().iter().any(|m| m == "fake-long:list-in-env:false"), "{:?}", e.marks());
+    // The list in temp is gone after the install, so nothing the install starts may inherit its
+    // path: the install's environment names the list this process's own does, or none.
+    let mine = std::env::var_os("UPDATE_CONFIG").unwrap_or_default();
+    assert!(e.marks().iter().any(|m| *m == format!("fake-long:list-in-env:{}", mine.to_string_lossy())), "{:?}", e.marks());
     assert!(!e.marks().iter().any(|m| m.contains('@')), "{:?}", e.marks());
 
     // A row that doesn't load is never added, and nothing runs.

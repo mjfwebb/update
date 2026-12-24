@@ -378,8 +378,15 @@ fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, a
     Ok(out)
 }
 
-/// The child's side: `update __install <name> <result handle> <log> [theme]`, with the check on
-/// stdin. A parent from before a self-update, still running, names no theme.
+/// The list an install's child reads its row from: the one its parent names after the theme, or
+/// the one the environment names. A parent from before a self-update, still running (a menu left
+/// open), names it only there.
+fn child_list(more: &[String], from_env: impl FnOnce() -> PathBuf) -> PathBuf {
+    more.get(1).map_or_else(from_env, PathBuf::from)
+}
+
+/// The child's side: `update __install <name> <result handle> <log> [theme] [list]`, with the
+/// check on stdin. A parent from before a self-update, still running, names no theme or no list.
 pub fn install_one(args: &[String]) -> Result<()> {
     use std::io::{Read, Write};
     use std::os::windows::io::FromRawHandle;
@@ -387,8 +394,7 @@ pub fn install_one(args: &[String]) -> Result<()> {
     if let Some(theme) = more.first() {
         crate::theme::take(theme);
     }
-    // A parent from before the list was an argument names it in the environment.
-    let config = more.get(1).map_or_else(providers::config_path, PathBuf::from);
+    let config = child_list(more, providers::config_path);
     // Made non-inheritable first, so nothing the install starts keeps the pipe open.
     let handle = handle.parse::<usize>().context("the result handle isn't a number")? as std::os::windows::io::RawHandle;
     if !set_inherit(handle, false) {
@@ -459,6 +465,16 @@ mod tests {
                 on = code.as_str() != RESET;
             }
         }
+    }
+
+    #[test]
+    fn the_child_reads_the_list_its_parent_names_or_the_environments() {
+        let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let env = || PathBuf::from(r"C:\env\providers.toml");
+        assert_eq!(child_list(&args(&["dark", r"C:\a list\providers.toml"]), env), PathBuf::from(r"C:\a list\providers.toml"));
+        // An older parent: a theme alone, or nothing.
+        assert_eq!(child_list(&args(&["dark"]), env), env());
+        assert_eq!(child_list(&[], env), env());
     }
 
     #[test]
