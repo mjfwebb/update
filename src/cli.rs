@@ -1,5 +1,6 @@
-//! The command line. A bare word is always a program from the list (`name` or `name@version`),
-//! and everything else this program does is a flag, so no name in a list can clash with a command.
+//! The command line. A bare word is always a program (`name` or `name@version` from the list, or
+//! with `--install` one the list lacks), and everything else this program does is a flag, so no
+//! name in a list can clash with a command.
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -121,7 +122,7 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
     }
     if cmd == Flag::Install {
         return match (&names[..], force) {
-            ([n], false) => Ok(Cmd::InstallNew(n.clone())),
+            ([n], false) if !n.is_empty() => Ok(Cmd::InstallNew(n.clone())),
             _ => Err("usage: update --install <program>".into()),
         };
     }
@@ -181,6 +182,7 @@ mod tests {
         assert_eq!(err("--versions a b"), "usage: update --versions <name>");
         assert_eq!(err("--install"), "usage: update --install <program>");
         assert_eq!(err("--install a b"), "usage: update --install <program>");
+        assert_eq!(parse(&["--install".to_string(), String::new()]), Err("usage: update --install <program>".into()));
         assert_eq!(err("--install a -f"), "usage: update --install <program>");
         assert_eq!(err("--install a --list"), "--install and --list don't go together");
         assert_eq!(err("--print"), "--print goes with --discover");

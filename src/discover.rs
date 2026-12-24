@@ -49,7 +49,7 @@ pub fn candidates(entries: &[Entry], table: &[Package], tools: &Tools) -> Vec<Ca
     let has_kind = |k: &str| entries.iter().any(|e| e.kind == k);
     let runtimes = Regex::new(RUNTIMES).unwrap();
     let skip = Regex::new(SKIP).unwrap();
-    let mut names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    let mut names = taken_names(entries);
     let mut out = Vec::new();
     let add = |out: &mut Vec<Candidate>, names: &mut Vec<String>, base: String, title: String, detail: String, body: String| {
         let c = row(names, &base, &title, &detail, &body);
@@ -79,7 +79,7 @@ pub fn candidates(entries: &[Entry], table: &[Package], tools: &Tools) -> Vec<Ca
         add(&mut out, &mut names, "runtimes".into(), "Runtimes (VC++ redistributables, .NET)".into(), format!("{} winget packages", group.len()), body);
     }
     for (pkg, version) in &tools.npm {
-        if NPM_SKIP.contains(&pkg.as_str()) || entries.iter().any(|e| e.kind == "npm" && e.package.as_deref() == Some(pkg)) {
+        if NPM_SKIP.contains(&pkg.as_str()) || npm_row_of(entries, pkg).is_some() {
             continue;
         }
         let c = npm_row(&names, pkg, version);
@@ -105,15 +105,21 @@ pub fn candidates(entries: &[Entry], table: &[Package], tools: &Tools) -> Vec<Ca
     out
 }
 
+/// The names a new row can't have: those of `entries`, and the built-in row's, whose place a row
+/// of that name would take.
+pub(crate) fn taken_names(entries: &[Entry]) -> Vec<String> {
+    entries.iter().map(|e| e.name.clone()).chain([crate::providers::self_update::NAME.to_string()]).collect()
+}
+
 /// A lookup of the row in `entries` that covers a winget package id: by its id, or as one of a
-/// group's ids or patterns. It gives the row's name.
-pub(crate) fn winget_rows<'a>(entries: &'a [Entry]) -> impl Fn(&str) -> Option<&'a str> + 'a {
+/// group's ids or patterns.
+pub(crate) fn winget_rows<'a>(entries: &'a [Entry]) -> impl Fn(&str) -> Option<&'a Entry> + 'a {
     let patterns: Vec<Vec<Regex>> = entries.iter().map(|e| e.id_patterns.iter().filter_map(|p| Regex::new(p).ok()).collect()).collect();
     move |id| {
         let covers = |e: &Entry, p: &[Regex]| {
             e.id.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(id)) || e.ids.iter().any(|x| x.eq_ignore_ascii_case(id)) || p.iter().any(|p| p.is_match(id))
         };
-        entries.iter().zip(&patterns).find(|(e, p)| covers(e, p)).map(|(e, _)| e.name.as_str())
+        entries.iter().zip(&patterns).find(|(e, p)| covers(e, p)).map(|(e, _)| e)
     }
 }
 
@@ -194,6 +200,11 @@ pub struct Scan {
     pub left_out: Option<String>,
 }
 
+/// The line that says winget's programs are missing, and why.
+pub(crate) fn left_out(e: &anyhow::Error) -> String {
+    format!("winget's programs are left out: {}", crate::step::reason(e))
+}
+
 /// winget's rows, and the line that says why all or some are missing: the scan goes on with
 /// the other tools. Only a failed source named winget counts, since a program of a source
 /// winget couldn't reach comes with no source, and `candidates` takes rows of no other source.
@@ -203,7 +214,7 @@ fn or_left_out(list: Result<crate::winget::Listing>) -> (Vec<Package>, Option<St
             let why = l.failed_sources.iter().any(|s| s.eq_ignore_ascii_case("winget")).then(|| PARTIAL.to_string());
             (l.rows, why)
         }
-        Err(e) => (Vec::new(), Some(format!("winget's programs are left out: {}", crate::step::reason(&e)))),
+        Err(e) => (Vec::new(), Some(left_out(&e))),
     }
 }
 

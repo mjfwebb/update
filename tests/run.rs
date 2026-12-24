@@ -491,7 +491,8 @@ fn offer(e: &Env, name: &str, settings: Option<&str>) -> update::install_new::Of
     let marker = e.dir.join("marker.txt").to_string_lossy().replace('\\', "\\\\");
     let toml = settings.map(|s| format!("[[provider]]\nname = \"{name}\"\nkind = \"fake\"\nmarker = \"{marker}\"\n{s}")).unwrap_or_default();
     let row = update::discover::Candidate { name: name.into(), title: name.into(), detail: String::new(), toml };
-    update::install_new::Offer { row, listed: settings.is_none(), word: format!("Acme.{name}") }
+    let listed = if settings.is_none() { update::install_new::Listed::Row } else { update::install_new::Listed::No };
+    update::install_new::Offer { row, listed, word: format!("Acme.{name}") }
 }
 
 fn install_offer(e: &Env, o: &update::install_new::Offer, keys: &mut dyn FnMut() -> Option<KeyEvent>) -> i32 {
@@ -555,6 +556,26 @@ fn a_program_the_list_has_is_installed_only_when_it_is_not() {
     assert_eq!(e.marks(), ["fake-absent@1.0"]);
     // A listed row stays when its install fails: it was there before.
     assert_eq!(install_offer(&e, &offer(&e, "fake-absent-broken", None), &mut no_keys), 1);
+    assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
+}
+
+#[test]
+fn a_program_a_group_row_covers_is_installed_by_a_row_that_goes_again() {
+    let e = Env::new("install-group");
+    let before = std::fs::read_to_string(e.config()).unwrap();
+    // The picker shows the covering row; the row of its own is what installs.
+    let covered = |own: update::install_new::Offer| update::install_new::Offer {
+        row: update::discover::Candidate { toml: String::new(), ..offer(&e, "fake-current", None).row },
+        listed: update::install_new::Listed::Group(own.row),
+        ..own
+    };
+    assert_eq!(install_offer(&e, &covered(offer(&e, "fake-member", Some("latest = \"1.0\"\n"))), &mut no_keys), 0);
+    assert_eq!(e.marks(), ["fake-member@1.0"]);
+    assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
+    // Installed already: nothing runs, and the list is as it was.
+    assert_eq!(install_offer(&e, &covered(offer(&e, "fake-there", Some("installed = \"1.0\"\nlatest = \"2.0\"\n"))), &mut no_keys), 0);
+    assert_eq!(install_offer(&e, &covered(offer(&e, "fake-broken", Some("latest = \"1.0\"\nfail_install = \"exit code 1603\"\n"))), &mut no_keys), 1);
+    assert_eq!(e.marks(), ["fake-member@1.0"]);
     assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
 }
 

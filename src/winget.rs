@@ -169,7 +169,11 @@ pub fn search(word: &str) -> Result<Vec<Package>> {
     args.extend(COMMON);
     let (code, out) = tool::run_code("winget", &args)?;
     match code {
-        0 => Ok(parse_search(&out)),
+        0 => match parse_search(&out) {
+            // winget says when it found nothing, so no rows is a table that can't be read.
+            rows if rows.is_empty() => bail!("winget search printed no table"),
+            rows => Ok(rows),
+        },
         // winget's "No package found matching input criteria."
         NOT_FOUND => Ok(vec![]),
         _ => Err(ToolError { exe: "winget".into(), code, output: out }.into()),
@@ -672,7 +676,7 @@ Some ARP thing       ARP-Machine-X64-x     Unknown
         let names = ["Bitwarden", "Bitwarden Directory Connector (CLI)", "鬼谷八荒 Tale", "a", "Übersicht – tool", "jq", "Tag: not a match", "Version 2"];
         // A line with no id is no package (a note winget prints under the table), and is left out.
         let ids = ["Bitwarden.Bitwarden", "Bitwarden.DirectoryConnector.CLI", "jqlang.jq", "X.Y", "9PJSDV0VPK04", "Match.Source", ""];
-        let versions = ["2026.11.2", "1.0", "Unknown", "< 3.21", "1.7.1-beta", "2.1.0"];
+        let versions = ["2026.11.2", "1.0", "Unknown", "< 3.21", "1.7.1-beta", "2.1.0", "10.0.26100.9626 (WinBuild.160101.0800)"];
         let matched = ["", "", "Tag: bitwarden", "Moniker: jq", "Command: bw", "Tag: 鬼谷"];
         let mut seed = 0x2545_f491_4f6c_dd1du64;
         let mut next = |n: usize| {

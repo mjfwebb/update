@@ -38,13 +38,13 @@ update --version              print this program's version
 update -h, --help             print this
 ```
 
-A bare word is always a program's name from your list. Everything else is a flag.
+A bare word is always a program: its name from your list, or with `--install` one your list lacks. Everything else is a flag.
 
 `-f` alone opens the menu, and the rows you select there install even when current. With no console, `--discover` prints the rows it would add, as `--print` does. When winget gives no list (it isn't installed, or it failed) or can't reach its own source, `--discover` and `+` say so and offer what was found.
 
-`--install` takes one word. A winget id (`Bitwarden.Bitwarden`, in any case) or `npm:<package>` installs that program and adds its row to the end of your list. Any other word is searched for in winget's own source, and in the npm registry for a package of exactly that name, and you pick one of what was found; with no console, the matches are printed with the word that installs each. An install that fails or is cancelled leaves your list as it was. A program already installed only gets its row, and one your list already has is installed when it isn't.
+`--install` takes one word. A winget id (`Bitwarden.Bitwarden`, in any case) or `npm:<package>` installs that program and adds its row to the end of your list. Any other word is searched for in winget's own source, and in the npm registry for a package of exactly that name, and you pick one of what was found; with no console, the matches are printed with the word that installs each. An install that fails or is cancelled leaves your list as it was. A program already installed only gets its row. One your list already has is installed when it isn't, and gets no second row; that holds for a package a `winget-group` row covers too.
 
-Exit codes: 1 when an install failed, a check failed under `--all`, a name is not in your list, `--install` found no program, or your list doesn't load; 2 for a mistake in the command line, when `--install` found several programs and has no console to ask on, or when the menu has no console and no Windows Terminal to open in.
+Exit codes: 1 when an install failed, a check failed under `--all`, a name is not in your list, `--install` found no program, or your list doesn't load; 2 for a mistake in the command line, when `--install` needs you to pick a program and has no console to ask on, or when the menu has no console and no Windows Terminal to open in.
 
 ## Keys
 

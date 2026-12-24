@@ -28,12 +28,14 @@ impl Npm {
 }
 
 /// Whether `name` is a package name as the npm registry takes one (`tool` or `@scope/tool`).
-/// Anything else `npm i -g` would install from where it points: a URL, a folder, a tarball, a
-/// git repo, or `name@version`; and a word starting with - would be a flag.
+/// Anything else `npm i -g` would install from where it points: a URL, a folder, a git repo, or
+/// `name@version`; a word starting with - would be a flag; and npm reads a name ending in .tgz,
+/// .tar or .tar.gz as a file in the current folder.
 pub fn is_package_name(name: &str) -> bool {
     static NAME: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^(@[A-Za-z0-9~][A-Za-z0-9._~-]*/)?[A-Za-z0-9~][A-Za-z0-9._~-]*$").unwrap());
-    name.len() <= 214 && NAME.is_match(name)
+    let lower = name.to_ascii_lowercase();
+    name.len() <= 214 && NAME.is_match(name) && ![".tgz", ".tar", ".tar.gz"].iter().any(|end| lower.ends_with(end))
 }
 
 /// The registry's package of exactly this name, as (name, latest version). None when it has none,
@@ -42,7 +44,8 @@ pub fn exact(name: &str) -> Result<Option<(String, String)>> {
     if !is_package_name(name) {
         return Ok(None);
     }
-    exact_from(&tool::run_stdout("npm", &["view", name, "name", "version", "--json"], &[0, 1])?)
+    // Another name in the answer is another package, which nobody asked for.
+    Ok(exact_from(&tool::run_stdout("npm", &["view", name, "name", "version", "--json"], &[0, 1])?)?.filter(|(found, _)| found == name))
 }
 
 /// `exact` from what `npm view <name> name version --json` printed.
@@ -169,7 +172,11 @@ mod tests {
             ".hidden",
             r"C:\tool",
             "file:tool",
-            "tool.tgz ",
+            "tool.tgz",
+            "Tool.TGZ",
+            "tool.tar",
+            "tool.tar.gz",
+            "tool ",
             "a b",
             "@scope/",
             "@/tool",

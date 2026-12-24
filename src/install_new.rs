@@ -30,12 +30,24 @@ pub type Choose<'f> = dyn FnMut(&[Candidate]) -> Option<usize> + 'f;
 /// One program the word could mean.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offer {
-    /// The row it adds. When `listed`, the row the list has: its name, and no text to add.
+    /// The row it adds, as the picker shows it. When the list covers the program, the row that
+    /// does: its name, and no text to add.
     pub row: Candidate,
-    /// The list already has a row for it.
-    pub listed: bool,
+    pub listed: Listed,
     /// The word that picks it without a choice: its winget id, or `npm:<package>`.
     pub word: String,
+}
+
+/// How the list stands to a program.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Listed {
+    /// No row covers it: its row is added, and stays.
+    No,
+    /// It has a row of its own, which installs it.
+    Row,
+    /// A group row covers it once it is installed, but a group only updates what is installed.
+    /// This row of its own is added for the install and taken out again after.
+    Group(Candidate),
 }
 
 #[derive(Debug, PartialEq)]
@@ -66,25 +78,27 @@ pub fn search(word: &str) -> Result<Matches> {
     });
     match (winget, npm) {
         (Ok(winget), npm) => Ok(Matches { winget, npm, left_out: None }),
-        (Err(e), Some(npm)) => {
-            Ok(Matches { winget: vec![], npm: Some(npm), left_out: Some(format!("winget's programs are left out: {}", crate::step::reason(&e))) })
-        }
+        (Err(e), Some(npm)) => Ok(Matches { winget: vec![], npm: Some(npm), left_out: Some(discover::left_out(&e)) }),
         (Err(e), None) => Err(e),
     }
 }
 
 /// What `word` means, from what the search found and the rows the list has.
 pub fn resolve(word: &str, entries: &[Entry], m: &Matches) -> Found {
-    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    let names = discover::taken_names(entries);
     let listed = |name: &str, detail: String| Candidate { name: name.to_string(), title: name.to_string(), detail, toml: String::new() };
     let row_of = discover::winget_rows(entries);
-    let winget = |p: &Package| match row_of(&p.id) {
-        Some(name) => Offer { row: listed(name, format!("{} · in your list", p.id)), listed: true, word: p.id.clone() },
-        None => Offer { row: discover::winget_row(&names, p), listed: false, word: p.id.clone() },
+    let winget = |p: &Package| {
+        let how = match row_of(&p.id) {
+            None => return Offer { row: discover::winget_row(&names, p), listed: Listed::No, word: p.id.clone() },
+            Some(e) if e.id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(&p.id)) => (e, Listed::Row),
+            Some(e) => (e, Listed::Group(discover::winget_row(&names, p))),
+        };
+        Offer { row: listed(&how.0.name, format!("{} · in your list", p.id)), listed: how.1, word: p.id.clone() }
     };
     let npm = |(pkg, version): &(String, String)| match discover::npm_row_of(entries, pkg) {
-        Some(name) => Offer { row: listed(name, format!("npm {pkg} · in your list")), listed: true, word: format!("{NPM}{pkg}") },
-        None => Offer { row: discover::npm_row(&names, pkg, version), listed: false, word: format!("{NPM}{pkg}") },
+        Some(name) => Offer { row: listed(name, format!("npm {pkg} · in your list")), listed: Listed::Row, word: format!("{NPM}{pkg}") },
+        None => Offer { row: discover::npm_row(&names, pkg, version), listed: Listed::No, word: format!("{NPM}{pkg}") },
     };
     if word.starts_with(NPM) {
         return m.npm.as_ref().map_or(Found::Nothing, |n| Found::Exact(npm(n)));
@@ -93,18 +107,22 @@ pub fn resolve(word: &str, entries: &[Entry], m: &Matches) -> Found {
     if let Some(p) = m.winget.iter().find(|p| p.id.eq_ignore_ascii_case(word)) {
         return Found::Exact(winget(p));
     }
-    // A package called what the word says comes first, then the npm package of that name, then
+    // The packages called what the word says come first, then the npm package of that name, then
     // the rest in winget's order: a word matches many packages by a tag alone (typescript, 79).
     let named = |p: &&Package| p.name.eq_ignore_ascii_case(word) || p.id.rsplit('.').next().is_some_and(|last| last.eq_ignore_ascii_case(word));
     let mut offers: Vec<Offer> = Vec::new();
-    for p in m.winget.iter().filter(named).chain(m.winget.iter().filter(|p| !named(p))) {
+    let mut first = 0;
+    for (p, is_named) in m.winget.iter().filter(named).map(|p| (p, true)).chain(m.winget.iter().filter(|p| !named(p)).map(|p| (p, false))) {
         // winget lists a package once; a second line of one id would be a second row of one name.
         if !offers.iter().any(|o| o.word.eq_ignore_ascii_case(&p.id)) {
             offers.push(winget(p));
+            first += usize::from(is_named);
         }
     }
-    let first = m.winget.iter().filter(named).count().min(offers.len());
-    offers.splice(first..first, m.npm.as_ref().map(npm));
+    // The picker starts on the first row, and anyone can publish an npm package under the usual
+    // word for another program: the npm package is never the first row beside a winget package.
+    let at = first.max(1).min(offers.len());
+    offers.splice(at..at, m.npm.as_ref().map(npm));
     if offers.is_empty() { Found::Nothing } else { Found::Choose(offers) }
 }
 
@@ -118,8 +136,8 @@ pub struct Io<'a, 'f> {
 }
 
 /// Finds `word`, installs it and adds its row to the list at `config`. A program the list
-/// already has is installed when it isn't; one that is installed only gets its row. A failed or
-/// cancelled install leaves the list as it was. Returns the exit code.
+/// already has is installed when it isn't, and gets no second row; one that is installed only
+/// gets its row. A failed or cancelled install leaves the list as it was. Returns the exit code.
 pub fn run(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<i32> {
     let shown = term::sanitize(word);
     term::say(&format!("Looking for {shown}..."));
@@ -158,32 +176,52 @@ pub fn run(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<i32> {
 
 /// Installs the program of `offer` and adds its row to the list at `config`, as `run` says.
 pub fn install_offer(config: &Path, offer: &Offer, opts: &run::Opts, next_key: &mut dyn FnMut() -> Option<KeyEvent>) -> Result<i32> {
-    let name = offer.row.name.clone();
+    // The row the install runs, and whether this call adds it.
+    let (row, added) = match &offer.listed {
+        Listed::No => (&offer.row, true),
+        Listed::Row => (&offer.row, false),
+        Listed::Group(own) => (own, true),
+    };
+    let (name, word, covering) = (&row.name, &offer.word, &offer.row.name);
     let before = std::fs::read_to_string(config).with_context(|| format!("couldn't read {}", config.display()))?;
-    if !offer.listed {
-        discover::append(config, &[&offer.row])?;
+    if added {
+        discover::append(config, &[row])?;
     }
     // The install's own process reads the row from the list, so the row is there first.
-    let installed = install_row(config, &name, opts, next_key);
+    let installed = install_row(config, name, opts, next_key);
     let take_back = |why: &str| {
-        if !offer.listed {
-            match discover::take_back(config, &before, &offer.row) {
+        if added {
+            match discover::take_back(config, &before, row) {
                 Ok(true) => println!("{why}, so {name} was not added to your list."),
                 Ok(false) => println!("{why}. Your list changed meanwhile, so the row {name} stays in it."),
                 Err(e) => println!("{why}, and the row {name} couldn't be taken out of your list: {}", crate::step::reason(&e)),
             }
         }
     };
-    match installed {
-        Ok(Ran::AlreadyInstalled) if offer.listed => println!("{} is already installed, and in your list as {name}.", offer.word),
-        Ok(Ran::AlreadyInstalled) => println!("{} is already installed. Added it to {} as {name}.", offer.word, config.display()),
-        Ok(Ran::Installed) if offer.listed => println!("Installed {name}, which your list already had."),
-        Ok(Ran::Installed) => println!("Added {name} to {}", config.display()),
-        Ok(Ran::Failed) => {
+    // The group row covers the program from here on, so the row made for the install goes.
+    let drop_own = || match discover::take_back(config, &before, row) {
+        Ok(true) => {}
+        Ok(false) => println!("Your list changed meanwhile, so the row {name}, added for the install, stays in it beside {covering}."),
+        Err(e) => println!("The row {name}, added for the install, couldn't be taken out of your list: {}", crate::step::reason(&e)),
+    };
+    match (installed, &offer.listed) {
+        (Ok(Ran::AlreadyInstalled), Listed::Row) => println!("{word} is already installed, and in your list as {name}."),
+        (Ok(Ran::AlreadyInstalled), Listed::No) => println!("{word} is already installed. Added it to {} as {name}.", config.display()),
+        (Ok(Ran::AlreadyInstalled), Listed::Group(_)) => {
+            drop_own();
+            println!("{word} is already installed, and your row {covering} covers it.");
+        }
+        (Ok(Ran::Installed), Listed::Row) => println!("Installed {name}, which your list already had."),
+        (Ok(Ran::Installed), Listed::No) => println!("Added {name} to {}", config.display()),
+        (Ok(Ran::Installed), Listed::Group(_)) => {
+            drop_own();
+            println!("Installed {word}, which your row {covering} covers.");
+        }
+        (Ok(Ran::Failed), _) => {
             take_back("The install didn't finish");
             return Ok(1);
         }
-        Err(e) => {
+        (Err(e), _) => {
             take_back("The install couldn't start");
             return Err(e);
         }
@@ -260,18 +298,25 @@ mod tests {
         assert_eq!(o.iter().map(|o| o.row.name.as_str()).collect::<Vec<_>>(), ["tool-2", "tool-2", "tool-cli"]);
         assert_eq!(o[0].row.toml, "[[provider]]\nname = \"tool-2\"\ntitle = \"Acme Tool\"\nkind = \"winget\"\nid = \"Acme.Tool\"\n");
         assert_eq!(o[1].row.toml, "[[provider]]\nname = \"tool-2\"\ntitle = \"tool\"\nkind = \"npm\"\npackage = \"tool\"\n");
-        assert!(o.iter().all(|o| !o.listed));
+        assert!(o.iter().all(|o| o.listed == Listed::No));
 
         // Covered by an id in another case, by a group's ids, by a group's pattern, and as npm.
         let by_id = Entry { id: Some("acme.TOOL".into()), ..entry("mine", "winget") };
         let by_ids = Entry { ids: vec!["Acme.Tool.CLI".into()], ..entry("group", "winget-group") };
         let by_npm = Entry { package: Some("tool".into()), ..entry("npm-tool", "npm") };
         let Found::Choose(o) = resolve("tool", &[by_id, by_ids, by_npm], &m) else { panic!() };
-        assert_eq!(o.iter().map(|o| (o.row.name.as_str(), o.listed)).collect::<Vec<_>>(), [("mine", true), ("npm-tool", true), ("group", true)]);
+        assert_eq!(o.iter().map(|o| o.row.name.as_str()).collect::<Vec<_>>(), ["mine", "npm-tool", "group"]);
         assert!(o.iter().all(|o| o.row.toml.is_empty()));
+        assert_eq!((&o[0].listed, &o[1].listed), (&Listed::Row, &Listed::Row));
+        // A group only updates what is installed, so the package gets a row of its own to install by.
+        let Listed::Group(own) = &o[2].listed else { panic!("{:?}", o[2].listed) };
+        assert_eq!(own.toml, "[[provider]]\nname = \"tool-cli\"\ntitle = \"Acme Tool CLI\"\nkind = \"winget\"\nid = \"Acme.Tool.CLI\"\n");
         let by_pattern = Entry { id_patterns: vec![r"^Acme\.".into()], ..entry("all-acme", "winget-group") };
         let Found::Exact(o) = resolve("Acme.Tool", &[by_pattern], &m) else { panic!() };
-        assert_eq!((o.row.name.as_str(), o.listed), ("all-acme", true));
+        assert!(o.row.name == "all-acme" && matches!(&o.listed, Listed::Group(own) if own.name == "tool"), "{o:?}");
+        // The built-in row is called update, and a row of that name would take its place.
+        let Found::Exact(o) = resolve("Acme.Update", &[], &Matches { winget: vec![pkg("Acme Update", "Acme.Update")], ..Default::default() }) else { panic!() };
+        assert_eq!(o.row.name, "update-2");
     }
 
     #[test]
@@ -286,8 +331,12 @@ mod tests {
             _ => vec![],
         };
         assert_eq!(words(&m), ["Acme.Suite", "Fabrikam.TOOL", "npm:tool", "Zed.Editor", "Zed.Last"]);
-        // With no package of that name, the npm package is first.
-        assert_eq!(words(&Matches { winget: vec![pkg("Editor", "Zed.Editor")], ..m.clone() }), ["npm:tool", "Zed.Editor"]);
+        // The picker starts on the first row, which is never the npm package beside a winget one.
+        let none_named = Matches { winget: vec![pkg("Editor", "Zed.Editor"), pkg("Last", "Zed.Last")], ..m.clone() };
+        assert_eq!(words(&none_named), ["Zed.Editor", "npm:tool", "Zed.Last"]);
+        // A named package winget lists twice is one row, and the npm package comes right after it.
+        let twice = Matches { winget: vec![pkg("Tool", "Acme.Tool"), pkg("Tool", "acme.tool"), pkg("Last", "Zed.Last")], ..m.clone() };
+        assert_eq!(words(&twice), ["Acme.Tool", "npm:tool", "Zed.Last"]);
         assert_eq!(words(&Matches { npm: None, ..m }), ["Acme.Suite", "Fabrikam.TOOL", "Zed.Editor", "Zed.Last"]);
     }
 
