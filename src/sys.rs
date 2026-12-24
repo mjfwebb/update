@@ -68,43 +68,6 @@ pub fn remove_temp_dirs_of(pid: u32) {
     }
 }
 
-/// Deletes the `update-<label>-<pid>-<random>` folders in temp whose process no longer runs: a
-/// process that was killed could not delete its own. A folder of a running process stays, and
-/// so does one whose process id a new process took over.
-pub fn remove_stale_temp_dirs(label: &str) {
-    // The folders first: a process that starts after the list of processes is read is not in
-    // it, and its folder must not be seen.
-    let found = temp_dirs_of_label(label);
-    let running: std::collections::HashSet<u32> = processes().iter().map(|p| p.pid).collect();
-    // Without the list of processes nothing is known to be stale.
-    if running.is_empty() {
-        return;
-    }
-    for (pid, dir) in found {
-        if !running.contains(&pid) {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-}
-
-/// The folders `new_temp_dir(label)` made, each with the id of its process. The name is that
-/// shape whole, so a folder of a longer label that begins the same (`install-2`) is not one.
-fn temp_dirs_of_label(label: &str) -> Vec<(u32, PathBuf)> {
-    let Ok(all) = std::fs::read_dir(temp()) else { return Vec::new() };
-    let prefix = format!("update-{label}-");
-    let mut found = Vec::new();
-    for e in all.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let Some((pid, random)) = name.strip_prefix(&prefix).and_then(|rest| rest.split_once('-')) else { continue };
-        let whole = !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) && random.len() == 16 && random.bytes().all(|b| b.is_ascii_hexdigit());
-        // A link is never followed: it is no folder.
-        if let (true, Ok(pid), true) = (whole, pid.parse::<u32>(), e.file_type().is_ok_and(|t| t.is_dir())) {
-            found.push((pid, e.path()));
-        }
-    }
-    found
-}
-
 /// A new, empty folder in temp named `update-<label>-<pid>-<random>`. It is never one that
 /// already exists, so nothing another user or an earlier run put in temp is used.
 pub fn new_temp_dir(label: &str) -> Result<PathBuf> {
@@ -734,42 +697,6 @@ mod tests {
         remove_temp_dirs_of(u32::MAX);
         assert!(!other.exists() && kept.exists());
         std::fs::remove_dir_all(&kept).unwrap();
-    }
-
-    #[test]
-    fn only_the_temp_folders_of_a_process_that_is_gone_are_deleted() {
-        // A label of this test process alone, and an id no process has (Windows gives out
-        // multiples of four) that no other test names.
-        let label = format!("test-stale-p{}", std::process::id());
-        let gone_pid = u32::MAX - 1;
-        let made = |name: String| {
-            let p = temp().join(name);
-            std::fs::create_dir_all(p.join("sub")).unwrap();
-            p
-        };
-        let mine = TempDir::new(&label).unwrap();
-        let gone = made(format!("update-{label}-{gone_pid}-00000000000000ff"));
-        // Not that shape: a longer label that begins the same (a row named `<label>-2`, whose
-        // install runs now), no id, a random part of another length.
-        let kept = [
-            made(format!("update-{label}-2-{gone_pid}-00000000000000ff")),
-            made(format!("update-{label}x-{gone_pid}-00000000000000ff")),
-            made(format!("update-{label}-x-00000000000000ff")),
-            made(format!("update-{label}-{gone_pid}-ff")),
-            made(format!("update-{label}-{gone_pid}-00000000000000zz")),
-        ];
-        let mut found = temp_dirs_of_label(&label);
-        found.sort();
-        let mut both = vec![(std::process::id(), mine.path().to_path_buf()), (gone_pid, gone.clone())];
-        both.sort();
-        assert_eq!(found, both);
-        remove_stale_temp_dirs(&label);
-        assert!(!gone.exists(), "the folder of a process that is gone stayed");
-        assert!(mine.path().exists(), "the folder of this running process went");
-        for p in kept {
-            assert!(p.exists(), "{} went", p.display());
-            std::fs::remove_dir_all(p).unwrap();
-        }
     }
 
     #[test]

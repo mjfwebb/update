@@ -356,6 +356,8 @@ fn the_install_child_is_told_whether_the_run_is_centred() {
     assert!(e.marks().iter().filter(|m| m.contains(":centred-in-env:")).all(|m| *m == in_env), "{:?}", e.marks());
 
     // A run from the command line with that variable left in its environment is not centred.
+    let centred_marks = || e.marks().into_iter().filter(|m| m.contains(":centred:")).collect::<Vec<_>>();
+    let before = centred_marks().len();
     let out = Command::new(EXE)
         .args(["fake-slow", "--force"])
         .env("UPDATE_CENTRED", "1")
@@ -365,7 +367,7 @@ fn the_install_child_is_told_whether_the_run_is_centred() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(e.marks().iter().rfind(|m| m.contains(":centred:")).map(String::as_str), Some("fake-slow:centred:false"), "{:?}", e.marks());
+    assert_eq!(centred_marks()[before..], ["fake-slow:centred:false"], "{:?}", e.marks());
 }
 
 #[test]

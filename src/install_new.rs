@@ -224,8 +224,6 @@ pub fn install_offer(
             });
         }
     };
-    // An earlier --install that was killed left its folder behind.
-    crate::sys::remove_stale_temp_dirs("install");
     let dir = crate::sys::TempDir::new("install")?;
     let alone = dir.join("providers.toml");
     // No built-in row beside it: this list is one program.
