@@ -583,7 +583,7 @@ fn a_new_program_is_installed_at_the_version_asked_for() {
     let (end, said) = at(&new, "2.0").unwrap();
     assert_eq!((end.code, said), (0, format!("Installed Acme.fake-v. Added it to {} as fake-v.", e.config().display())));
     assert_eq!(e.marks(), ["fake-v@2.0"]);
-    // With no version it is the latest, as before.
+    // With no version it is the latest.
     let (code, _) = install_offer(&e, &offer(&e, "fake-w", Some(versions)), &mut no_keys);
     assert_eq!((code, e.marks().last().map(String::as_str)), (0, Some("fake-w@3.0")));
 
