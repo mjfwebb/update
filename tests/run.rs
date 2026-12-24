@@ -724,7 +724,7 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
         ) && said.ends_with("  Acme.Tool.CLI  Acme Tool CLI"),
         "{said}"
     );
-    // One word alone: its error is the caller's, as before.
+    // One word alone: its error is the caller's.
     let one =
         update::install_new::run_all(&e.config(), &words[1..2], &e.opts(false), Io { search: &by_word, choose: None, next_key: &mut keys, say: &mut say });
     assert_eq!(one.unwrap_err().to_string(), "winget isn't installed");
