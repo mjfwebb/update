@@ -67,7 +67,12 @@ fn frame(s: &Screen, cands: &[Candidate], sel: &[bool], cursor: usize, top: &mut
     panel.extend(c.toml.lines().map(|l| vec![seg(format!("  {l}"), pal::TEXT)]));
     panel.push(vec![seg("", pal::TEXT)]);
 
-    let enter = if picked > 0 { format!("add {picked} selected") } else { format!("{} {}", if many { "add" } else { "install" }, c.name) };
+    // The name of a row the list has is not the program's, so installing names no row.
+    let enter = match (many, picked) {
+        (false, _) => "install".to_string(),
+        (true, 0) => format!("add {}", c.name),
+        (true, n) => format!("add {n} selected"),
+    };
     let mut keys = vec![(Key::Main, "enter", enter)];
     if many {
         keys.extend([(Key::Strong, "space", "select".into()), (Key::Strong, "a", "all".into()), (Key::Strong, "n", "none".into())]);
@@ -94,6 +99,7 @@ fn frame(s: &Screen, cands: &[Candidate], sel: &[bool], cursor: usize, top: &mut
     let below = n.saturating_sub(*top + visible);
     let more = match (*top, below) {
         (0, 0) if many => format!("added to the end of {}", config.display()),
+        (0, 0) if c.toml.is_empty() => "installed; your list has it already".to_string(),
         (0, 0) => format!("installed, and added to the end of {}", config.display()),
         (0, b) => format!("↓ {b} more"),
         (a, 0) => format!("↑ {a} more"),

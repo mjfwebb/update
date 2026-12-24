@@ -588,6 +588,10 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
     let nothing = |_: &str| Ok(Matches::default());
     let two = |_: &str| Ok(Matches { winget: vec![pkg("Acme.Tool"), pkg("Acme.Tool.CLI")], ..Default::default() });
     let down = |_: &str| Err(anyhow::anyhow!("winget isn't installed"));
+    // An npm package alone, with winget searched or not: never put under the picker's cursor.
+    let npm_alone = |_: &str| Ok(Matches { npm: Some(("tool".into(), "1.0".into())), ..Default::default() });
+    let npm_without_winget =
+        |_: &str| Ok(Matches { npm: Some(("tool".into(), "1.0".into())), left_out: Some("winget's programs are left out".into()), ..Default::default() });
     let go = |search: &dyn Fn(&str) -> anyhow::Result<Matches>, choose: Option<&mut update::install_new::Choose>| {
         let mut keys = no_keys;
         run(&e.config(), "tool", &e.opts(false), Io { search, choose: choose.map(|c| &mut *c), next_key: &mut keys })
@@ -603,6 +607,14 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
     };
     assert_eq!(go(&two, Some(&mut none)).unwrap(), 0);
     assert_eq!(seen, 2);
+    let mut asked = false;
+    let mut first_row = |_: &[update::discover::Candidate]| {
+        asked = true;
+        Some(0)
+    };
+    assert_eq!(go(&npm_alone, Some(&mut first_row)).unwrap(), 2);
+    assert_eq!(go(&npm_without_winget, Some(&mut first_row)).unwrap(), 2);
+    assert!(!asked, "the picker opened on an npm package alone");
     assert!(go(&down, None).is_err());
     assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
     assert!(e.marks().is_empty());

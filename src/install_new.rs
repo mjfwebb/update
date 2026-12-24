@@ -63,6 +63,9 @@ pub enum Found {
 /// registry for a package of exactly that name. One of the two may fail when the other found
 /// something; the line that says so is returned with the matches.
 pub fn search(word: &str) -> Result<Matches> {
+    // What is installed decides below, so it is read afresh: a list saved before a program was
+    // removed would say the program is still there.
+    crate::winget::clear_cache();
     if let Some(pkg) = word.strip_prefix(NPM) {
         if !providers::npm::is_package_name(pkg) {
             bail!("{pkg} is no npm package name");
@@ -86,7 +89,9 @@ pub fn search(word: &str) -> Result<Matches> {
 /// What `word` means, from what the search found and the rows the list has.
 pub fn resolve(word: &str, entries: &[Entry], m: &Matches) -> Found {
     let names = discover::taken_names(entries);
-    let listed = |name: &str, detail: String| Candidate { name: name.to_string(), title: name.to_string(), detail, toml: String::new() };
+    // A row the list has is shown under its own name, with the program's title: one group row
+    // can cover several of the packages found.
+    let listed = |name: &str, title: &str, detail: String| Candidate { name: name.to_string(), title: term::sanitize(title), detail, toml: String::new() };
     let row_of = discover::winget_rows(entries);
     let winget = |p: &Package| {
         let how = match row_of(&p.id) {
@@ -94,10 +99,11 @@ pub fn resolve(word: &str, entries: &[Entry], m: &Matches) -> Found {
             Some(e) if e.id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(&p.id)) => (e, Listed::Row),
             Some(e) => (e, Listed::Group(discover::winget_row(&names, p))),
         };
-        Offer { row: listed(&how.0.name, format!("{} · in your list", p.id)), listed: how.1, word: p.id.clone() }
+        let title = if p.name.is_empty() { &p.id } else { &p.name };
+        Offer { row: listed(&how.0.name, title, format!("{} · in your list", p.id)), listed: how.1, word: p.id.clone() }
     };
     let npm = |(pkg, version): &(String, String)| match discover::npm_row_of(entries, pkg) {
-        Some(name) => Offer { row: listed(name, format!("npm {pkg} · in your list")), listed: Listed::Row, word: format!("{NPM}{pkg}") },
+        Some(name) => Offer { row: listed(name, pkg, format!("npm {pkg} · in your list")), listed: Listed::Row, word: format!("{NPM}{pkg}") },
         None => Offer { row: discover::npm_row(&names, pkg, version), listed: Listed::No, word: format!("{NPM}{pkg}") },
     };
     if word.starts_with(NPM) {
@@ -153,7 +159,11 @@ pub fn run(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<i32> {
         }
         Found::Exact(o) => o,
         Found::Choose(mut offers) => {
-            let Some(choose) = io.choose else {
+            // An npm package alone is never picked on the picker: its first row is under the cursor,
+            // and anyone can publish a package under a word that winget has nothing for, or that
+            // winget couldn't be asked about. Its npm: word installs it.
+            let beside_winget = offers.iter().any(|o| !o.word.starts_with(NPM));
+            let Some(choose) = io.choose.filter(|_| beside_winget) else {
                 println!("{shown} could be any of these. Run update --install with one of the words on the left:");
                 let w = offers.iter().map(|o| term::chars(&o.word)).max().unwrap_or(0);
                 for o in &offers {
@@ -338,6 +348,27 @@ mod tests {
         let twice = Matches { winget: vec![pkg("Tool", "Acme.Tool"), pkg("Tool", "acme.tool"), pkg("Last", "Zed.Last")], ..m.clone() };
         assert_eq!(words(&twice), ["Acme.Tool", "npm:tool", "Zed.Last"]);
         assert_eq!(words(&Matches { npm: None, ..m }), ["Acme.Suite", "Fabrikam.TOOL", "Zed.Editor", "Zed.Last"]);
+    }
+
+    /// Every package the list covers is shown as itself, whatever row covers it, and is installed
+    /// by a row for its own id.
+    #[test]
+    fn packages_one_row_covers_are_shown_and_installed_each_as_itself() {
+        let m = Matches { winget: vec![pkg("Acme Tool", "Acme.Tool"), pkg("Acme Tool CLI", "Acme.Tool.CLI"), pkg("", "Acme.Bare")], ..Default::default() };
+        let group = Entry { id_patterns: vec![r"^Acme\.".into()], ..entry("all-acme", "winget-group") };
+        let own = Entry { id: Some("Acme.Tool".into()), extra: vec!["--scope".into(), "machine".into()], ..entry("mine", "winget") };
+        // The row of its own comes after the group that also covers it, and still wins.
+        let Found::Choose(o) = resolve("acme", &[group, own], &m) else { panic!() };
+        assert_eq!(
+            o.iter().map(|o| (o.row.name.as_str(), o.row.title.as_str())).collect::<Vec<_>>(),
+            [("mine", "Acme Tool"), ("all-acme", "Acme Tool CLI"), ("all-acme", "Acme.Bare")]
+        );
+        assert_eq!(o[0].listed, Listed::Row);
+        for o in &o[1..] {
+            let Listed::Group(own) = &o.listed else { panic!("{o:?}") };
+            assert!(own.toml.ends_with(&format!("kind = \"winget\"\nid = \"{}\"\n", o.word)), "{own:?}");
+            assert!(o.row.detail.starts_with(&o.word), "{o:?}");
+        }
     }
 
     #[test]

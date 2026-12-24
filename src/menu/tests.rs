@@ -984,7 +984,7 @@ fn the_install_picker_gives_the_one_row_under_the_cursor() {
     };
     let (out, screen) = one(&[KeyCode::Down, KeyCode::Enter]);
     assert_eq!(out, Some(vec![1]));
-    assert!(screen.contains("install a program") && screen.contains("enter  install fabrikam") && screen.contains("INSTALLS AND ADDS · fabrikam"), "{screen}");
+    assert!(screen.contains("install a program") && screen.contains("enter  install ") && screen.contains("INSTALLS AND ADDS · fabrikam"), "{screen}");
     // Nothing selects here: space, a and n change nothing, and no key for them is shown.
     let (out, screen) = one(&[KeyCode::Char(' '), KeyCode::Char('a'), KeyCode::Down, KeyCode::Down, KeyCode::Char('n'), KeyCode::Enter]);
     assert_eq!(out, Some(vec![2]));

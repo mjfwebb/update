@@ -168,6 +168,11 @@ pub fn search(word: &str) -> Result<Vec<Package>> {
     let mut args = vec!["search", "--query", word, "--source", "winget"];
     args.extend(COMMON);
     let (code, out) = tool::run_code("winget", &args)?;
+    searched(code, out)
+}
+
+/// The packages a `winget search` found, from its exit code and output.
+fn searched(code: i32, out: Vec<String>) -> Result<Vec<Package>> {
     match code {
         0 => match parse_search(&out) {
             // winget says when it found nothing, so no rows is a table that can't be read.
@@ -666,6 +671,11 @@ Some ARP thing       ARP-Machine-X64-x     Unknown
         assert_eq!(rows[1], bws);
         assert_eq!((rows[4].name.as_str(), rows[4].version.as_str()), ("Bitwarden Directory Connector (CLI)", "2026.11.0"));
         assert!(parse_search(&lines("No package found matching input criteria.")).is_empty());
+        // Nothing found is no error; a table that can't be read is, and so is any other code.
+        assert!(searched(NOT_FOUND, lines("No package found matching input criteria.")).unwrap().is_empty());
+        assert_eq!(searched(0, lines(include_str!("../tests/fixtures/winget-search.txt"))).unwrap().len(), 5);
+        assert_eq!(searched(0, lines("Nome  ID  Versione")).unwrap_err().to_string(), "winget search printed no table");
+        assert!(searched(1, lines("An unexpected error occurred")).is_err());
     }
 
     /// Search tables built from a seed, laid out as winget lays them out (padded by console

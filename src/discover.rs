@@ -1,6 +1,7 @@
 //! `update --discover`: rows for the programs installed here that the list doesn't cover yet,
 //! for the user to pick from. Picked rows are added to the end of the list; nothing in it is
-//! changed or removed.
+//! changed or removed. `update --install` builds its rows here too, and takes one it added back
+//! out when the install fails.
 
 use crate::providers::Entry;
 use crate::winget::Package;
@@ -111,15 +112,15 @@ pub(crate) fn taken_names(entries: &[Entry]) -> Vec<String> {
     entries.iter().map(|e| e.name.clone()).chain([crate::providers::self_update::NAME.to_string()]).collect()
 }
 
-/// A lookup of the row in `entries` that covers a winget package id: by its id, or as one of a
-/// group's ids or patterns.
+/// A lookup of the row in `entries` that covers a winget package id: the row of that id, or else
+/// a group with it among its ids or patterns. A package's own row wins wherever it stands, since
+/// it has the package's settings.
 pub(crate) fn winget_rows<'a>(entries: &'a [Entry]) -> impl Fn(&str) -> Option<&'a Entry> + 'a {
     let patterns: Vec<Vec<Regex>> = entries.iter().map(|e| e.id_patterns.iter().filter_map(|p| Regex::new(p).ok()).collect()).collect();
     move |id| {
-        let covers = |e: &Entry, p: &[Regex]| {
-            e.id.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(id)) || e.ids.iter().any(|x| x.eq_ignore_ascii_case(id)) || p.iter().any(|p| p.is_match(id))
-        };
-        entries.iter().zip(&patterns).find(|(e, p)| covers(e, p)).map(|(e, _)| e)
+        let own = |e: &&Entry| e.id.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(id));
+        let group = |e: &Entry, p: &[Regex]| e.ids.iter().any(|x| x.eq_ignore_ascii_case(id)) || p.iter().any(|p| p.is_match(id));
+        entries.iter().find(own).or_else(|| entries.iter().zip(&patterns).find(|(e, p)| group(e, p)).map(|(e, _)| e))
     }
 }
 

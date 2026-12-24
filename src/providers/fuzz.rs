@@ -29,7 +29,7 @@ pub fn tool_output(data: &[u8]) {
     super::installers::decode_entities(&text);
     super::installers::join_link(PAGE, a);
     let _ = super::npm::json(&lines);
-    let _ = super::npm::exact_from(&lines);
+    let _ = super::npm::exact_from(a, &lines);
     super::npm::is_package_name(a);
 
     crate::winget::parse_list(&lines);
