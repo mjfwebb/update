@@ -523,12 +523,19 @@ fn offer(e: &Env, name: &str, settings: Option<&str>) -> update::install_new::Of
     update::install_new::Offer { row, listed, word: format!("Acme.{name}") }
 }
 
-/// Installs an offer: the exit code, and what it said.
-fn install_offer(e: &Env, o: &update::install_new::Offer, keys: &mut dyn FnMut() -> Option<KeyEvent>) -> (i32, String) {
+/// Installs an offer: how it ended, and what it said.
+fn install_offer_ended(e: &Env, o: &update::install_new::Offer, keys: &mut dyn FnMut() -> Option<KeyEvent>) -> (update::install_new::End, String) {
     let _g = ONE_RUN.lock().unwrap_or_else(|e| e.into_inner());
     let mut said = Vec::new();
-    let code = update::install_new::install_offer(&e.config(), o, &e.opts(false), keys, &mut |l| said.push(l)).unwrap();
-    (code, said.join("\n"))
+    let end = update::install_new::install_offer(&e.config(), o, &e.opts(false), keys, &mut |l| said.push(l)).unwrap();
+    (end, said.join("\n"))
+}
+
+/// Installs an offer that nobody cancels: the exit code, and what it said.
+fn install_offer(e: &Env, o: &update::install_new::Offer, keys: &mut dyn FnMut() -> Option<KeyEvent>) -> (i32, String) {
+    let (end, said) = install_offer_ended(e, o, keys);
+    assert!(!end.cancelled, "{said}");
+    (end.code, said)
 }
 
 #[test]
@@ -574,7 +581,9 @@ fn the_list_changes_only_after_the_install_worked() {
         }
         None
     };
-    assert_eq!(install_offer(&e, &offer(&e, "fake-long", Some("latest = \"1.0\"\nsleep_ms = 30000\n")), &mut keys).0, 1);
+    // A cancelled install is told apart from a failed one: the words after it are then left.
+    let (end, _) = install_offer_ended(&e, &offer(&e, "fake-long", Some("latest = \"1.0\"\nsleep_ms = 30000\n")), &mut keys);
+    assert_eq!(end, update::install_new::End { code: 1, cancelled: true });
     assert!(seen_running);
     unchanged();
     // The list in temp is gone after the install, so nothing the install starts may inherit its
@@ -695,8 +704,36 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
     assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
     assert!(e.marks().is_empty());
 
+    // Several words: each gets its turn, and an error is said with its word.
+    let words = ["a".to_string(), "b".to_string(), "c".to_string()];
+    let by_word = |w: &str| match w {
+        "a" => Ok(Matches::default()),
+        "b" => Err(anyhow::anyhow!("winget isn't installed")),
+        _ => two(w),
+    };
+    let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (mut keys, lines) = (no_keys, said.clone());
+    let mut say = move |l: String| lines.borrow_mut().push(l);
+    let code =
+        update::install_new::run_all(&e.config(), &words, &e.opts(false), Io { search: &by_word, choose: None, next_key: &mut keys, say: &mut say }).unwrap();
+    let said = said.borrow().join("\n");
+    assert_eq!(code, 1, "{said}");
+    assert!(
+        said.starts_with(
+            "Looking for a...\nFound no program for a.\n\nLooking for b...\nb: winget isn't installed\n\nLooking for c...\nc could be any of these."
+        ) && said.ends_with("  Acme.Tool.CLI  Acme Tool CLI"),
+        "{said}"
+    );
+    // One word alone: its error is the caller's, as before.
+    let one =
+        update::install_new::run_all(&e.config(), &words[1..2], &e.opts(false), Io { search: &by_word, choose: None, next_key: &mut keys, say: &mut say });
+    assert_eq!(one.unwrap_err().to_string(), "winget isn't installed");
+
     let (code, out) = e.cli(&["--install"]);
-    assert!(code == 2 && out.contains("usage: update --install <word>"), "{out}");
+    assert!(code == 2 && out.contains("usage: update --install <word>..."), "{out}");
+    // Through the program: a word that is no npm package name, then one more that is none.
+    let (code, out) = e.cli(&["--install", "npm:../a", "npm:../b"]);
+    assert!(code == 1 && out.contains("npm:../a: ../a is no npm package name") && out.contains("npm:../b: ../b is no npm package name"), "{out}");
     // A word npm would install from a folder or a URL never reaches it.
     let (code, out) = e.cli(&["--install", "npm:../tool"]);
     assert!(code == 1 && out.contains("../tool is no npm package name"), "{out}");
