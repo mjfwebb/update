@@ -19,8 +19,8 @@ pub struct Tool {
     /// Whether a word is a package name of the tool. Anything else could be a flag, a file, a
     /// folder or a URL that the tool would install from.
     named: fn(&str) -> bool,
-    /// What follows the name in the tool's command.
-    after: &'static str,
+    /// What ends the tool's command: the package, at the version when one is asked for.
+    spec: fn(&str, Option<&str>) -> Vec<String>,
     /// What a run that exited with one of `ok` did with the package, from what it printed.
     done: fn(&str, &[String]) -> Did,
     /// The exit codes of a run that worked. Chocolatey passes on 1641 and 3010, with which an
@@ -98,15 +98,51 @@ fn gh_repo(name: &str) -> bool {
     matches(&NAME, name)
 }
 
+/// `name@version`, as scoop and pnpm take it.
+fn joined_at(pkg: &str, version: Option<&str>) -> Vec<String> {
+    vec![version.map_or(pkg.to_string(), |v| format!("{pkg}@{v}"))]
+}
+
+/// go takes no package without a version.
+fn go_at(pkg: &str, version: Option<&str>) -> Vec<String> {
+    vec![format!("{pkg}@{}", version.unwrap_or("latest"))]
+}
+
+/// `name==version`, a Python requirement.
+fn pinned(pkg: &str, version: Option<&str>) -> Vec<String> {
+    vec![version.map_or(pkg.to_string(), |v| format!("{pkg}=={v}"))]
+}
+
+/// `name --version <version>`, as cargo and Chocolatey take it.
+fn version_flag(pkg: &str, version: Option<&str>) -> Vec<String> {
+    let mut args = vec![pkg.to_string()];
+    args.extend(version.iter().flat_map(|v| ["--version".to_string(), v.to_string()]));
+    args
+}
+
+/// gh keeps an extension at a tag or commit with `--pin`.
+fn gh_pin(pkg: &str, version: Option<&str>) -> Vec<String> {
+    let mut args = vec![pkg.to_string()];
+    args.extend(version.iter().flat_map(|v| ["--pin".to_string(), v.to_string()]));
+    args
+}
+
+/// Whether `version` is one a tool takes as a version: it begins with a letter or a digit, so
+/// it is no flag, and holds nothing a tool reads as a path, a range or a second requirement.
+fn is_version(version: &str) -> bool {
+    static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$").unwrap());
+    version.len() <= 64 && VERSION.is_match(version) && !version.contains("..")
+}
+
 pub const TOOLS: [Tool; 8] = [
-    Tool { prefix: "scoop:", kind: "scoop", exe: "scoop.cmd", args: &["install"], named: scoop_app, after: "", done: scoop_done, ok: &[0] },
-    Tool { prefix: "cargo:", kind: "cargo-tools", exe: "cargo", args: &["install", "--locked"], named: plain, after: "", done: by_code, ok: &[0] },
-    Tool { prefix: "pipx:", kind: "pipx", exe: "pipx", args: &["install"], named: plain, after: "", done: by_code, ok: &[0] },
-    Tool { prefix: "uv:", kind: "uv-tools", exe: "uv", args: &["tool", "install"], named: plain, after: "", done: by_code, ok: &[0] },
-    Tool { prefix: "pnpm:", kind: "pnpm", exe: "pnpm", args: &["add", "-g"], named: npm::is_package_name, after: "", done: by_code, ok: &[0] },
-    Tool { prefix: "choco:", kind: "choco", exe: "choco", args: &["install", "-y"], named: choco_id, after: "", done: by_code, ok: &[0, 1641, 3010] },
-    Tool { prefix: "go:", kind: "go-tools", exe: "go", args: &["install"], named: go_package, after: "@latest", done: by_code, ok: &[0] },
-    Tool { prefix: "gh:", kind: "gh-extensions", exe: "gh", args: &["extension", "install"], named: gh_repo, after: "", done: by_code, ok: &[0] },
+    Tool { prefix: "scoop:", kind: "scoop", exe: "scoop.cmd", args: &["install"], named: scoop_app, spec: joined_at, done: scoop_done, ok: &[0] },
+    Tool { prefix: "cargo:", kind: "cargo-tools", exe: "cargo", args: &["install", "--locked"], named: plain, spec: version_flag, done: by_code, ok: &[0] },
+    Tool { prefix: "pipx:", kind: "pipx", exe: "pipx", args: &["install"], named: plain, spec: pinned, done: by_code, ok: &[0] },
+    Tool { prefix: "uv:", kind: "uv-tools", exe: "uv", args: &["tool", "install"], named: plain, spec: pinned, done: by_code, ok: &[0] },
+    Tool { prefix: "pnpm:", kind: "pnpm", exe: "pnpm", args: &["add", "-g"], named: npm::is_package_name, spec: joined_at, done: by_code, ok: &[0] },
+    Tool { prefix: "choco:", kind: "choco", exe: "choco", args: &["install", "-y"], named: choco_id, spec: version_flag, done: by_code, ok: &[0, 1641, 3010] },
+    Tool { prefix: "go:", kind: "go-tools", exe: "go", args: &["install"], named: go_package, spec: go_at, done: by_code, ok: &[0] },
+    Tool { prefix: "gh:", kind: "gh-extensions", exe: "gh", args: &["extension", "install"], named: gh_repo, spec: gh_pin, done: by_code, ok: &[0] },
 ];
 
 /// The tool a word names by its prefix, and the rest of the word.
@@ -123,19 +159,20 @@ pub fn run_tool(exe: &str, args: &[String]) -> Result<(i32, Vec<String>)> {
 }
 
 /// Installs `pkg` with `tool`, then adds the tool's row to the list at `config` when no row
-/// there has its kind. Returns the exit code. A word that is no package name of the tool, a
-/// version, and a list that doesn't load are errors, and run nothing.
+/// there has its kind, at `version` when one is asked for. Returns the exit code. A word that
+/// is no package name of the tool, a version that is none, and a list that doesn't load are
+/// errors, and run nothing.
 pub fn install(config: &Path, tool: &Tool, pkg: &str, version: Option<&str>, elevated: bool, run: Run, say: &mut dyn FnMut(String)) -> Result<i32> {
     let name = tool.prefix.trim_end_matches(':');
     if !(tool.named)(pkg) {
         bail!("{} is no {name} package name", term::sanitize(pkg));
     }
-    if version.is_some() {
-        bail!("{name} installs the latest version: a word with {} takes no @<version>", tool.prefix);
+    if let Some(v) = version.filter(|v| !is_version(v)) {
+        bail!("{} is no version {name} can be asked for", term::sanitize(v));
     }
     let entries = providers::entries(config)?;
     let mut args: Vec<String> = tool.args.iter().map(|a| a.to_string()).collect();
-    args.push(format!("{pkg}{}", tool.after));
+    args.extend((tool.spec)(pkg, version));
     let command = format!("{name} {}", args.join(" "));
     say(format!("Running {command}..."));
     let (code, output) = run(tool.exe, &args)?;
@@ -338,6 +375,20 @@ mod tests {
         );
         let kinds: Vec<_> = providers::entries(&config).unwrap().into_iter().map(|e| e.kind).collect();
         assert_eq!(kinds, ["scoop", "cargo-tools", "pipx", "uv-tools", "pnpm", "choco", "go-tools", "gh-extensions"]);
+        // Each tool's own way to ask for a version.
+        let at = |word: &str, version: &str| {
+            let (tool, pkg) = of(word).unwrap();
+            install(&config, tool, pkg, Some(version), false, &ok, &mut |_| ()).unwrap();
+            ran.borrow_mut().pop().unwrap()
+        };
+        assert_eq!(at("scoop:extras/vlc", "3.0.20"), "scoop.cmd install extras/vlc@3.0.20");
+        assert_eq!(at("cargo:bat", "0.24.0"), "cargo install --locked bat --version 0.24.0");
+        assert_eq!(at("pipx:ruff", "0.6.0"), "pipx install ruff==0.6.0");
+        assert_eq!(at("uv:ruff", "0.6.0+local"), "uv tool install ruff==0.6.0+local");
+        assert_eq!(at("pnpm:@acme/tool", "1.2.3-beta.1"), "pnpm add -g @acme/tool@1.2.3-beta.1");
+        assert_eq!(at("choco:git", "2.47.0"), "choco install -y git --version 2.47.0");
+        assert_eq!(at("go:golang.org/x/tools/cmd/stringer", "v0.1.0"), "go install golang.org/x/tools/cmd/stringer@v0.1.0");
+        assert_eq!(at("gh:dlvhdr/gh-dash", "v4.0.0"), "gh extension install dlvhdr/gh-dash --pin v4.0.0");
         let _ = std::fs::remove_dir_all(config.parent().unwrap());
     }
 
@@ -401,10 +452,10 @@ mod tests {
         assert_eq!(*ran.borrow(), 3);
         // Refused before the tool runs: no package name, a version, and a list that doesn't load.
         assert_eq!(go(&config, "scoop:../x\u{1b}[2J", None, false, &fails), Err("../x is no scoop package name".into()));
-        assert_eq!(
-            go(&config, "go:golang.org/x/tools", Some("v0.1.0"), false, &fails),
-            Err("go installs the latest version: a word with go: takes no @<version>".into())
-        );
+        for version in ["", "-g", "--global", "1.0 x", "1.0;x", ">=1.0", "1.0,<2", "../x", "1..2", "a/b", "1.0\u{1b}[2J", &"1".repeat(65)] {
+            let said = go(&config, "uv:ruff", Some(version), false, &fails).unwrap_err();
+            assert!(said.ends_with(" is no version uv can be asked for") && !said.contains('\u{1b}'), "{version:?}: {said}");
+        }
         let broken = list("broken", "[[provider]\n");
         assert!(go(&broken, "scoop:ripgrep", None, false, &fails).is_err());
         assert_eq!(*ran.borrow(), 3);
