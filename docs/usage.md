@@ -64,7 +64,7 @@ Exit codes: 1 when an install failed, a check failed under `--all`, a name is no
 | `+` | find installed programs your list lacks, and add them |
 | `q` or Esc | quit; Ctrl+C also quits the menu |
 
-During a run, Esc twice cancels it. Keys typed during a run are not kept for the menu, and for 5 s after an Esc there the menu ignores Esc, so one meant for the run doesn't quit.
+During a run, Esc twice cancels it. Keys typed while `--discover`, `+` or `--install` looks for programs are dropped before the picker opens. Keys typed during a run are not kept for the menu, and for 5 s after an Esc there the menu ignores Esc, so one meant for the run doesn't quit.
 
 The colours follow the console's background: a dark set, or a light set on a light background. Where the program can't find out the background, as in a Git Bash window of its own, a run from the command line uses the terminal's own colours, and the menu is dark. `UPDATE_THEME=light` or `UPDATE_THEME=dark` picks a set by hand.
 
