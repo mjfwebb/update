@@ -127,8 +127,8 @@ fn gh_pin(pkg: &str, version: Option<&str>) -> Vec<String> {
     args
 }
 
-/// Whether `version` is one a tool takes as a version: it begins with a letter or a digit, so
-/// it is no flag, and holds nothing a tool reads as a path, a range or a second requirement.
+/// Whether `version` is one a tool takes as a version or a tag: it begins with a letter or a
+/// digit, so it is no flag, and holds nothing a tool reads as a path or a second requirement.
 fn is_version(version: &str) -> bool {
     static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$").unwrap());
     version.len() <= 64 && VERSION.is_match(version) && !version.contains("..")
@@ -158,8 +158,8 @@ pub fn run_tool(exe: &str, args: &[String]) -> Result<(i32, Vec<String>)> {
     tool::run_code(exe, &args.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-/// Installs `pkg` with `tool`, then adds the tool's row to the list at `config` when no row
-/// there has its kind, at `version` when one is asked for. Returns the exit code. A word that
+/// Installs `pkg` with `tool`, at `version` when one is asked for, then adds the tool's row to
+/// the list at `config` when no row there has its kind. Returns the exit code. A word that
 /// is no package name of the tool, a version that is none, and a list that doesn't load are
 /// errors, and run nothing.
 pub fn install(config: &Path, tool: &Tool, pkg: &str, version: Option<&str>, elevated: bool, run: Run, say: &mut dyn FnMut(String)) -> Result<i32> {
@@ -186,12 +186,18 @@ pub fn install(config: &Path, tool: &Tool, pkg: &str, version: Option<&str>, ele
         bail!("{}{admin}", term::sanitize(&said));
     }
     let done = (tool.done)(pkg, &output);
-    // Only a tool that said it installed the package is known to have it at the version asked
-    // for: pipx and gh leave one they already have as it is, and exit with 0.
-    let kept = match version {
-        Some(v) if done != Did::Installed => format!(" If {name} had {pkg} already, it may not be at {v}: {name} decides that."),
-        _ => String::new(),
+    // With a version, the lines claim nothing that the tool decides. Only a tool that said it
+    // installed the package is known to have it at that version: pipx and gh leave one they
+    // already have as it is, and exit with 0. And uv and gh keep a package at the version it was
+    // asked for, so the row doesn't update it.
+    let (updates, the_row, note) = match version {
+        None => ("updates it".to_string(), "the row that updates it".to_string(), String::new()),
+        Some(v) => {
+            let had = if done == Did::Installed { String::new() } else { format!(" whether a {pkg} it already had was changed, and") };
+            (format!("is the one for {name}"), format!("the row for {name}"), format!("{name} decides{had} whether a later update moves it on from {v}."))
+        }
     };
+    let after = if note.is_empty() { String::new() } else { format!(" {note}") };
     let did = match done {
         Did::Installed => format!("Installed {pkg} with {name}"),
         Did::WasThere => format!("{name} had {pkg} installed already"),
@@ -205,18 +211,21 @@ pub fn install(config: &Path, tool: &Tool, pkg: &str, version: Option<&str>, ele
         }
     };
     if let Some(row) = entries.iter().find(|e| e.kind == tool.kind) {
-        say(format!("{did}. Your row {} updates it.{kept}", row.name));
+        say(format!("{did}. Your row {} {updates}.{after}", row.name));
         return Ok(0);
     }
     let row = discover::tool_row(&discover::taken_names(&entries), tool.kind);
     match discover::append(config, &[&row]) {
         Ok(()) => {
-            say(format!("{did}. Added the row {} to {}, which updates it.{kept}", row.name, config.display()));
+            say(format!("{did}. Added the row {} to {}, which {updates}.{after}", row.name, config.display()));
             Ok(0)
         }
         Err(e) => {
-            say(format!("{did}, but the row that updates it couldn't be added to your list: {}", crate::step::reason(&e)));
+            say(format!("{did}, but {the_row} couldn't be added to your list: {}", crate::step::reason(&e)));
             say(format!("The row:\n{}", row.toml.trim_end()));
+            if !note.is_empty() {
+                say(note);
+            }
             Ok(1)
         }
     }
@@ -402,16 +411,37 @@ mod tests {
         assert_eq!(at("scoop:ripgrep", "14.0.0"), "scoop.cmd install ripgrep@14.0.0");
         let said = said.borrow();
         let lines: Vec<&str> = said.iter().filter(|l| !l.starts_with("Running ")).map(String::as_str).collect();
-        assert_eq!(lines[0], "Installed extras/vlc with scoop. Your row scoop updates it.");
+        assert_eq!(
+            lines[0],
+            "Installed extras/vlc with scoop. Your row scoop is the one for scoop. scoop decides whether a later update moves it on from 3.0.20."
+        );
         assert_eq!(
             lines[1],
-            "bat is installed with cargo. Your row cargo-tools updates it. If cargo had bat already, it may not be at 0.24.0: cargo decides that."
+            "bat is installed with cargo. Your row cargo-tools is the one for cargo. cargo decides whether a bat it already had was changed, and whether a later update moves it on from 0.24.0."
         );
         assert_eq!(
             lines[8],
-            "scoop had ripgrep installed already. Your row scoop updates it. If scoop had ripgrep already, it may not be at 14.0.0: scoop decides that."
+            "scoop had ripgrep installed already. Your row scoop is the one for scoop. scoop decides whether a ripgrep it already had was changed, and whether a later update moves it on from 14.0.0."
         );
-        assert!(lines[1..].iter().all(|l| l.ends_with("decides that.")) && lines.len() == 9, "{lines:?}");
+        // No line with a version says that the row updates the package: gh and uv keep it there.
+        assert!(lines.iter().all(|l| !l.contains("updates it")), "{lines:?}");
+        // The same when the row is added with it.
+        let fresh = list("fresh", "self_update = false\n");
+        let mut one = Vec::new();
+        let (tool, pkg) = of("gh:dlvhdr/gh-dash").unwrap();
+        install(&fresh, tool, pkg, Some("v4.0.0"), false, &ok, &mut |l| one.push(l)).unwrap();
+        assert_eq!(
+            one[1],
+            format!(
+                "dlvhdr/gh-dash is installed with gh. Added the row gh-extensions to {}, which is the one for gh. gh decides whether a dlvhdr/gh-dash it already had was changed, and whether a later update moves it on from v4.0.0.",
+                fresh.display()
+            )
+        );
+        let _ = std::fs::remove_dir_all(fresh.parent().unwrap());
+        assert!(
+            lines[1..].iter().all(|l| l.contains(" it already had was changed, and whether a later update moves it on from ")) && lines.len() == 9,
+            "{lines:?}"
+        );
         let _ = std::fs::remove_dir_all(config.parent().unwrap());
     }
 
@@ -497,6 +527,14 @@ mod tests {
         let (code, said) = go(&broken, "scoop:ripgrep", None, false, &breaks).unwrap();
         assert!(code == 1 && said.contains("Installed ripgrep with scoop, but the row that updates it couldn't be added to your list: "), "{said}");
         assert!(said.ends_with("The row:\n[[provider]]\nname = \"scoop\"\ntitle = \"Scoop apps\"\nkind = \"scoop\""), "{said}");
+        // With a version, that line too says only what is known.
+        std::fs::write(&broken, text).unwrap();
+        let (code, said) = go(&broken, "pipx:ruff", Some("0.6.0"), false, &breaks).unwrap();
+        assert!(code == 1 && said.contains("ruff is installed with pipx, but the row for pipx couldn't be added to your list: "), "{said}");
+        assert!(
+            said.ends_with("kind = \"pipx\"\npipx decides whether a ruff it already had was changed, and whether a later update moves it on from 0.6.0."),
+            "{said}"
+        );
         for path in [&config, &broken] {
             let _ = std::fs::remove_dir_all(path.parent().unwrap());
         }
