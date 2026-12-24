@@ -318,7 +318,6 @@ fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, a
     }
     let tty = term::is_tty();
     let spawned = Command::new(exe)
-        .env("UPDATE_CENTRED", if term::centred() { "1" } else { "0" })
         .args(["__install", name])
         .arg((handle as usize).to_string())
         .arg(log)
@@ -326,6 +325,8 @@ fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, a
         // The list too is an argument and not in the environment: a program the install leaves
         // running would keep a variable, and a list in temp is gone by then.
         .arg(config)
+        // And whether the run is centred, which a later run from that program would take as its own.
+        .arg(if term::centred() { "1" } else { "0" })
         .env("PATH", crate::tool::path())
         .stdin(Stdio::piped())
         .spawn(); // allowed: the install child, in a job of its own that a cancel ends
@@ -385,16 +386,23 @@ fn child_list(more: &[String], from_env: impl FnOnce() -> PathBuf) -> PathBuf {
     more.get(1).map_or_else(from_env, PathBuf::from)
 }
 
-/// The child's side: `update __install <name> <result handle> <log> [theme] [list]`, with the
-/// check on stdin. A parent from before a self-update, still running, names no theme or no list.
+/// Whether an install's child centres what it prints: what its parent says after the list, or
+/// what the environment says, where a parent from before a self-update put it.
+fn child_centred(more: &[String], from_env: impl FnOnce() -> Option<String>) -> bool {
+    more.get(2).cloned().or_else(from_env).is_some_and(|v| v == "1")
+}
+
+/// The child's side: `update __install <name> <result handle> <log> [theme] [list] [centred]`,
+/// with the check on stdin. A parent from before a self-update, still running, names fewer.
 pub fn install_one(args: &[String]) -> Result<()> {
     use std::io::{Read, Write};
     use std::os::windows::io::FromRawHandle;
-    let [name, handle, log, more @ ..] = args else { return Err(anyhow!("usage: update __install <name> <result handle> <log> [theme] [list]")) };
+    let [name, handle, log, more @ ..] = args else { return Err(anyhow!("usage: update __install <name> <result handle> <log> [theme] [list] [centred]")) };
     if let Some(theme) = more.first() {
         crate::theme::take(theme);
     }
     let config = child_list(more, providers::config_path);
+    term::set_centred(child_centred(more, || std::env::var("UPDATE_CENTRED").ok()));
     // Made non-inheritable first, so nothing the install starts keeps the pipe open.
     let handle = handle.parse::<usize>().context("the result handle isn't a number")? as std::os::windows::io::RawHandle;
     if !set_inherit(handle, false) {
@@ -475,6 +483,19 @@ mod tests {
         // An older parent: a theme alone, or nothing.
         assert_eq!(child_list(&args(&["dark"]), env), env());
         assert_eq!(child_list(&[], env), env());
+    }
+
+    #[test]
+    fn the_child_centres_as_its_parent_says_or_the_environment() {
+        let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let (on, off, none) = (|| Some("1".to_string()), || Some("0".to_string()), || None);
+        assert!(child_centred(&args(&["dark", "list", "1"]), off));
+        // What the parent says wins over a variable left in the environment.
+        assert!(!child_centred(&args(&["dark", "list", "0"]), on));
+        // An older parent says it in the environment alone.
+        assert!(child_centred(&args(&["dark", "list"]), on));
+        assert!(!child_centred(&args(&["dark"]), off));
+        assert!(!child_centred(&[], none));
     }
 
     #[test]

@@ -20,7 +20,8 @@ pub struct Matches {
     pub winget: Vec<Package>,
     /// The npm package the word names exactly, with its latest version.
     pub npm: Option<(String, String)>,
-    /// Why winget's programs are missing, when npm still found one.
+    /// Why winget's programs, or some of them, may be missing from `winget`: it failed and npm
+    /// still found a package, or it answered from an index it couldn't refresh.
     pub left_out: Option<String>,
 }
 
@@ -60,12 +61,12 @@ pub enum Found {
 }
 
 /// winget's search, and the npm registry's package of exactly a name.
-type Winget<'a> = &'a (dyn Fn(&str) -> Result<Vec<Package>> + Sync);
+type Winget<'a> = &'a (dyn Fn(&str) -> Result<(Vec<Package>, bool)> + Sync);
 type NpmExact<'a> = &'a (dyn Fn(&str) -> Result<Option<(String, String)>> + Sync);
 
 /// Looks `word` up: with `npm:` only in the npm registry, otherwise in winget's source, and in the
-/// registry for a package of exactly that name. When winget fails and npm found the package, the
-/// line that says so comes with the matches. An npm lookup that fails beside winget's answer is
+/// registry for a package of exactly that name. When winget fails and npm found the package, or
+/// winget answered from an index it couldn't refresh, the line that says so comes with the matches. An npm lookup that fails beside winget's answer is
 /// left out without a word: the `npm:` word asks npm alone, and says why.
 pub fn search(word: &str) -> Result<Matches> {
     let npm = |name: &str| match crate::tool::which("npm") {
@@ -91,7 +92,7 @@ fn search_with(word: &str, winget: Winget, npm: NpmExact) -> Result<Matches> {
         (winget(word), npm.join().unwrap_or_default())
     });
     match (winget, npm) {
-        (Ok(winget), npm) => Ok(Matches { winget, npm, left_out: None }),
+        (Ok((winget, failed)), npm) => Ok(Matches { winget, npm, left_out: failed.then(|| discover::PARTIAL.to_string()) }),
         (Err(e), Some(npm)) => Ok(Matches { winget: vec![], npm: Some(npm), left_out: Some(discover::left_out(&e)) }),
         (Err(e), None) => Err(e),
     }
@@ -302,8 +303,10 @@ mod tests {
         // Each lookup finds the saved list gone already, whichever word asks.
         let winget = |_: &str| {
             assert!(!saved.exists(), "winget was searched with the saved list still there");
-            Ok(vec![pkg("Acme Tool", "Acme.Tool")])
+            Ok((vec![pkg("Acme Tool", "Acme.Tool")], false))
         };
+        let stale = |_: &str| Ok((vec![pkg("Acme Tool", "Acme.Tool")], true));
+        let stale_and_empty = |_: &str| Ok((vec![], true));
         let npm = |name: &str| {
             assert!(!saved.exists(), "npm was asked with the saved list still there");
             Ok(Some((name.to_string(), "2.0".to_string())))
@@ -330,6 +333,10 @@ mod tests {
             (0, true, Some("winget's programs are left out: winget isn't installed"))
         );
         assert_eq!(search_with("tool", &no_winget, &nothing).unwrap_err().to_string(), "winget isn't installed");
+        // winget answered from an index it couldn't refresh: that is said, with rows or with none.
+        let old = search_with("tool", &stale, &nothing).unwrap();
+        assert_eq!((old.winget.len(), old.left_out.as_deref()), (1, Some(discover::PARTIAL)));
+        assert_eq!(search_with("tool", &stale_and_empty, &nothing).unwrap().left_out.as_deref(), Some(discover::PARTIAL));
         // npm failed: beside winget's answer it is left out, and alone it is the error.
         let no = search_with("tool", &winget, &no_npm).unwrap();
         assert_eq!((no.winget.len(), no.npm, no.left_out), (1, None, None));
