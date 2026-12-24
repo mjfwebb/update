@@ -335,7 +335,7 @@ fn discover(config: &std::path::Path, print: bool) -> Result<i32> {
 fn cli_install_new(config: &std::path::Path, words: &[String], opts: &run::Opts) -> Result<i32> {
     let tty = term::is_tty();
     // Raw keys for an install: made at its first key, and dropped as the next word's search
-    // starts. That search can then be stopped with Ctrl+C, and the picker after it, whose own
+    // or tool starts. That search can then be stopped with Ctrl+C, and the picker after it, whose own
     // console turns raw keys off as it goes, leaves none behind that the next install would
     // take for its own.
     let raw: std::cell::RefCell<Option<term::Console>> = std::cell::RefCell::new(None);
@@ -361,8 +361,13 @@ fn cli_install_new(config: &std::path::Path, words: &[String], opts: &run::Opts)
         }
         console_key()
     };
+    // A tool runs with no raw keys either, so Ctrl+C stops it.
+    let tool = |exe: &str, args: &[String]| {
+        raw.borrow_mut().take();
+        install_tool::run_tool(exe, args)
+    };
     let mut say = |line: String| println!("{line}");
-    let io = install_new::Io { search: &search, choose: if tty { Some(&mut choose) } else { None }, next_key: &mut next_key, say: &mut say };
+    let io = install_new::Io { search: &search, choose: if tty { Some(&mut choose) } else { None }, next_key: &mut next_key, tool: &tool, say: &mut say };
     install_new::run_all(config, words, opts, io)
 }
 

@@ -1,6 +1,7 @@
 //! `update --install <word>...`: installs a program the list lacks and adds its row, for each
 //! word in turn. A word is a winget id, `npm:<package>`, or anything to search for, and may end
-//! in `@<version>`; a word that is no exact id is never installed without a choice.
+//! in `@<version>`; a word that is no exact id is never installed without a choice. A
+//! `<tool>:<package>` word goes to `install_tool`, and is neither searched for nor versioned.
 
 use crate::check::Action;
 use crate::discover::{self, Candidate};
@@ -151,6 +152,8 @@ pub struct Io<'a, 'f> {
     /// no console to pick on.
     pub choose: Option<&'a mut Choose<'f>>,
     pub next_key: &'a mut (dyn FnMut() -> Option<KeyEvent> + 'f),
+    /// Runs the tool of a `<tool>:<package>` word.
+    pub tool: install_tool::Run<'a>,
     /// Prints one line of what `run` has to say.
     pub say: &'a mut (dyn FnMut(String) + 'f),
 }
@@ -171,9 +174,9 @@ pub fn run_all<'f>(config: &Path, words: &[String], opts: &run::Opts, io: Io<'_,
     if let [word] = words {
         return run(config, word, opts, io);
     }
-    let Io { search, mut choose, next_key, say } = io;
+    let Io { search, mut choose, next_key, tool, say } = io;
     let mut one = |word: &str, say: &mut (dyn FnMut(String) + 'f)| {
-        run_one(config, word, opts, Io { search, choose: choose.as_deref_mut(), next_key: &mut *next_key, say })
+        run_one(config, word, opts, Io { search, choose: choose.as_deref_mut(), next_key: &mut *next_key, tool, say })
     };
     Ok(each_word(words, say, &mut one))
 }
@@ -239,7 +242,7 @@ fn versioned(word: &str) -> Result<(&str, Option<&str>)> {
 fn run_one(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<End> {
     let (word, version) = versioned(word)?;
     if let Some((tool, pkg)) = install_tool::of(word) {
-        return install_tool::install(config, tool, pkg, version, crate::sys::is_elevated(), &install_tool::run_tool, io.say).map(End::code);
+        return install_tool::install(config, tool, pkg, version, crate::sys::is_elevated(), io.tool, io.say).map(End::code);
     }
     let shown = term::sanitize(word);
     (io.say)(format!("Looking for {shown}..."));

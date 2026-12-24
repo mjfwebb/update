@@ -21,41 +21,69 @@ pub struct Tool {
     named: fn(&str) -> bool,
     /// What follows the name in the tool's command.
     after: &'static str,
-    /// Whether a run that exited with 0 installed the package, from what it printed.
-    done: fn(&[String]) -> bool,
+    /// What a run that exited with 0 did with the package, from what it printed.
+    done: fn(&str, &[String]) -> Did,
+}
+
+#[derive(Debug, PartialEq)]
+enum Did {
+    Installed,
+    /// The tool said the package was there already.
+    WasThere,
+    Nothing,
 }
 
 /// An exit code of 0 says it.
-fn by_code(_: &[String]) -> bool {
-    true
+fn by_code(_: &str, _: &[String]) -> Did {
+    Did::Installed
 }
 
 /// scoop exits with 0 whatever happened (measured with 0.5.3: "Couldn't find manifest for
-/// 'x'." exits with 0), so its own words decide.
-fn scoop_done(output: &[String]) -> bool {
-    output.iter().any(|l| l.contains("was installed successfully") || l.contains("is already installed"))
+/// 'x'." exits with 0), so its own words decide. Only a line that names the app counts: scoop
+/// installs the helpers an app needs first, and says the same of each.
+fn scoop_done(pkg: &str, output: &[String]) -> Did {
+    let app = format!("'{}' (", pkg.rsplit('/').next().unwrap_or(pkg).to_ascii_lowercase());
+    let said = |phrase: &str| output.iter().any(|l| l.to_ascii_lowercase().contains(&app) && l.contains(phrase));
+    if said("was installed successfully") {
+        Did::Installed
+    } else if said("is already installed") {
+        Did::WasThere
+    } else {
+        Did::Nothing
+    }
 }
 
 fn matches(re: &LazyLock<Regex>, name: &str) -> bool {
     name.len() <= 214 && re.is_match(name)
 }
 
-/// One plain name: a crate, a Python project, a Chocolatey package.
+/// A crate or a Python project: a name with no dot, so it can't be read as a file (`x.whl`,
+/// `x.zip`). PyPI takes `-` for the dot of a name that has one (`zope-interface`).
 fn plain(name: &str) -> bool {
-    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$").unwrap());
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_-]*$").unwrap());
     matches(&NAME, name)
 }
 
-/// A scoop app, with or without its bucket (`extras/vlc`).
+/// A Chocolatey package id, which may hold dots (`git.install`). Chocolatey reads a word that
+/// ends in .config as a list of packages, and one in .nupkg or .nuspec as a file.
+fn choco_id(name: &str) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$").unwrap());
+    let lower = name.to_ascii_lowercase();
+    matches(&NAME, name) && ![".config", ".nupkg", ".nuspec"].iter().any(|end| lower.ends_with(end))
+}
+
+/// A scoop app, with or without its bucket (`extras/vlc`). For a name that no bucket has, scoop
+/// looks for a manifest file of that name in the folder it runs in, which is the system folder.
 fn scoop_app(name: &str) -> bool {
-    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Za-z0-9][A-Za-z0-9_-]*/)?[A-Za-z0-9][A-Za-z0-9._+-]*$").unwrap());
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$").unwrap());
     matches(&NAME, name) && !name.to_ascii_lowercase().ends_with(".json")
 }
 
-/// A Go package path, which begins with a host (`golang.org/x/tools/cmd/stringer`).
+/// A Go package path, which begins with a host (`golang.org/x/tools/cmd/stringer`). Two dots
+/// in a row are refused: `...` is a pattern that installs every package it matches.
 fn go_package(name: &str) -> bool {
     static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$").unwrap());
-    matches(&NAME, name)
+    matches(&NAME, name) && !name.contains("..")
 }
 
 /// A GitHub repository, as `owner/repo`. gh takes an extension only from a repository whose
@@ -71,7 +99,7 @@ pub const TOOLS: [Tool; 8] = [
     Tool { prefix: "pipx:", kind: "pipx", exe: "pipx", args: &["install"], named: plain, after: "", done: by_code },
     Tool { prefix: "uv:", kind: "uv-tools", exe: "uv", args: &["tool", "install"], named: plain, after: "", done: by_code },
     Tool { prefix: "pnpm:", kind: "pnpm", exe: "pnpm", args: &["add", "-g"], named: npm::is_package_name, after: "", done: by_code },
-    Tool { prefix: "choco:", kind: "choco", exe: "choco", args: &["install", "-y"], named: plain, after: "", done: by_code },
+    Tool { prefix: "choco:", kind: "choco", exe: "choco", args: &["install", "-y"], named: choco_id, after: "", done: by_code },
     Tool { prefix: "go:", kind: "go-tools", exe: "go", args: &["install"], named: go_package, after: "@latest", done: by_code },
     Tool { prefix: "gh:", kind: "gh-extensions", exe: "gh", args: &["extension", "install"], named: gh_repo, after: "", done: by_code },
 ];
@@ -115,22 +143,26 @@ pub fn install(config: &Path, tool: &Tool, pkg: &str, version: Option<&str>, ele
         let said = tool::ToolError { exe: name.to_string(), code, output: output.clone() }.to_string();
         bail!("{}{admin}", term::sanitize(&said));
     }
-    if !(tool.done)(&output) {
-        let last = output.iter().map(|l| l.trim()).rfind(|l| !l.is_empty()).unwrap_or("it printed nothing");
-        bail!("{name} didn't install {pkg}: {}", term::sanitize(last));
-    }
+    let did = match (tool.done)(pkg, &output) {
+        Did::Installed => format!("Installed {pkg} with {name}"),
+        Did::WasThere => format!("{name} had {pkg} installed already"),
+        Did::Nothing => {
+            let last = output.iter().map(|l| l.trim()).rfind(|l| !l.is_empty()).unwrap_or("it printed nothing");
+            bail!("{name} didn't install {pkg}: {}", term::sanitize(last));
+        }
+    };
     if let Some(row) = entries.iter().find(|e| e.kind == tool.kind) {
-        say(format!("Installed {pkg} with {name}. Your row {} updates it.", row.name));
+        say(format!("{did}. Your row {} updates it.", row.name));
         return Ok(0);
     }
     let row = discover::tool_row(&discover::taken_names(&entries), tool.kind);
     match discover::append(config, &[&row]) {
         Ok(()) => {
-            say(format!("Installed {pkg} with {name}. Added the row {} to {}, which updates it.", row.name, config.display()));
+            say(format!("{did}. Added the row {} to {}, which updates it.", row.name, config.display()));
             Ok(0)
         }
         Err(e) => {
-            say(format!("Installed {pkg} with {name}, but the row that updates it couldn't be added to your list: {}", crate::step::reason(&e)));
+            say(format!("{did}, but the row that updates it couldn't be added to your list: {}", crate::step::reason(&e)));
             say(format!("The row:\n{}", row.toml.trim_end()));
             Ok(1)
         }
@@ -163,18 +195,19 @@ mod tests {
         for word in ["npm:tool", "Scoop:ripgrep", "ripgrep", "brew:x", "scoop"] {
             assert_eq!(found(word), None, "{word}");
         }
-        // Every kind is one that discovery writes a row for.
+        // Every kind is one that discovery has a row for, with a title of its own.
         for t in &TOOLS {
-            assert!(discover::tool_row(&[], t.kind).toml.contains(&format!("kind = \"{}\"", t.kind)), "{}", t.kind);
+            let row = discover::tool_row(&[], t.kind);
+            assert!(row.name == t.kind && row.title != t.kind && row.toml.ends_with(&format!("kind = \"{}\"\n", t.kind)), "{}: {}", t.kind, row.toml);
         }
     }
 
     #[test]
     fn only_a_package_name_reaches_the_tool() {
         let ok = [
-            ("scoop:", vec!["ripgrep", "extras/vlc", "7zip", "python311", "notepad++"]),
-            ("cargo:", vec!["bat", "cargo-binstall", "fd_find"]),
-            ("pipx:", vec!["ruff", "pre-commit", "zope.interface"]),
+            ("scoop:", vec!["ripgrep", "extras/vlc", "7zip", "python311", "my.bucket/vlc"]),
+            ("cargo:", vec!["bat", "cargo-binstall", "fd_find", "a_"]),
+            ("pipx:", vec!["ruff", "pre-commit", "zope-interface"]),
             ("uv:", vec!["ruff"]),
             ("pnpm:", vec!["typescript", "@acme/tool"]),
             ("choco:", vec!["git", "git.install", "7zip"]),
@@ -223,6 +256,16 @@ mod tests {
         assert!(!named("go:", "stringer") && !named("go:", "tools/cmd") && !named("go:", "golang.org"));
         assert!(!named("gh:", "gh-dash") && !named("gh:", "a/gh-b/c") && !named("gh:", "a/dash") && !named("gh:", "a/gh-"));
         assert!(!named("cargo:", &"a".repeat(215)));
+        // A word a tool would read as a file, a list of packages, or a pattern for several.
+        for word in ["x.whl", "x.zip", "x.tar.gz", "zope.interface"] {
+            assert!(!named("uv:", word) && !named("pipx:", word) && !named("cargo:", word), "{word}");
+        }
+        for word in ["packages.config", "Packages.Config", "x.nupkg", "x.NUSPEC"] {
+            assert!(!named("choco:", word), "{word}");
+        }
+        for word in ["golang.org/x/tools/cmd/g...", "example.com/a..b", "example.com/x/..."] {
+            assert!(!named("go:", word), "{word}");
+        }
     }
 
     #[test]
@@ -258,7 +301,7 @@ mod tests {
         assert!(after.ends_with("[[provider]]\nname = \"scoop\"\ntitle = \"Scoop apps\"\nkind = \"scoop\"\n"), "{after}");
         // The row is there now: a second package adds none.
         let (code, said) = go("scoop:ripgrep", &ok).unwrap();
-        assert_eq!((code, said.as_str()), (0, "Running scoop install ripgrep...\nInstalled ripgrep with scoop. Your row scoop updates it."));
+        assert_eq!((code, said.as_str()), (0, "Running scoop install ripgrep...\nscoop had ripgrep installed already. Your row scoop updates it."));
         assert_eq!(std::fs::read_to_string(&config).unwrap(), after);
         // Each tool's own command, with the name last.
         for word in ["cargo:bat", "pipx:ruff", "uv:ruff", "pnpm:@acme/tool", "choco:git", "go:golang.org/x/tools/cmd/stringer", "gh:dlvhdr/gh-dash"] {
@@ -302,6 +345,14 @@ mod tests {
         let quiet = |_: &str, _: &[String]| Ok((0, vec!["Couldn't find manifest for 'nothing'.".to_string(), String::new()]));
         assert_eq!(go(&config, "scoop:nothing", None, false, &quiet), Err("scoop didn't install nothing: Couldn't find manifest for 'nothing'.".into()));
         assert_eq!(go(&config, "scoop:nothing", None, false, &|_, _| Ok((0, vec![]))), Err("scoop didn't install nothing: it printed nothing".into()));
+        // A helper that scoop installed first is not the app, whose own install then stopped.
+        let helper = |_: &str, _: &[String]| {
+            Ok((
+                0,
+                ["'7zip' (24.09) was installed successfully!", "WARN  'dark' (3.14) is already installed.", "Hash check failed!"].map(String::from).to_vec(),
+            ))
+        };
+        assert_eq!(go(&config, "scoop:extras/vlc", None, false, &helper), Err("scoop didn't install extras/vlc: Hash check failed!".into()));
         // Chocolatey says how to get admin rights, to a run that has none.
         let said = go(&config, "choco:git", None, false, &fails).unwrap_err();
         assert!(said.starts_with("choco exited with code 1: ") && said.ends_with("so run update as administrator)"), "{said}");
