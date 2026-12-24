@@ -123,7 +123,7 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
     if cmd == Flag::Install {
         return match (&names[..], force) {
             ([n], false) if !n.is_empty() => Ok(Cmd::InstallNew(n.clone())),
-            _ => Err("usage: update --install <program>".into()),
+            _ => Err("usage: update --install <word>".into()),
         };
     }
     alone(cmd)?;
@@ -180,10 +180,10 @@ mod tests {
         assert_eq!(err("-a -f"), "--force doesn't go with --all");
         assert_eq!(err("--versions"), "usage: update --versions <name>");
         assert_eq!(err("--versions a b"), "usage: update --versions <name>");
-        assert_eq!(err("--install"), "usage: update --install <program>");
-        assert_eq!(err("--install a b"), "usage: update --install <program>");
-        assert_eq!(parse(&["--install".to_string(), String::new()]), Err("usage: update --install <program>".into()));
-        assert_eq!(err("--install a -f"), "usage: update --install <program>");
+        assert_eq!(err("--install"), "usage: update --install <word>");
+        assert_eq!(err("--install a b"), "usage: update --install <word>");
+        assert_eq!(parse(&["--install".to_string(), String::new()]), Err("usage: update --install <word>".into()));
+        assert_eq!(err("--install a -f"), "usage: update --install <word>");
         assert_eq!(err("--install a --list"), "--install and --list don't go together");
         assert_eq!(err("--print"), "--print goes with --discover");
         assert!(err("--completions").contains("needs a shell"));

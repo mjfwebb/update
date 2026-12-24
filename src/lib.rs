@@ -332,8 +332,16 @@ fn discover(config: &std::path::Path, print: bool) -> Result<i32> {
 /// picker; without one, the programs are printed.
 fn cli_install_new(config: &std::path::Path, word: &str, opts: &run::Opts) -> Result<i32> {
     let mut choose = |rows: &[discover::Candidate]| {
-        let _console = term::Console::alt_screen();
-        menu::pick(rows, menu::Io::console(), config, menu::Pick::One).map(|p| p[0])
+        // The picker's screen takes a background that isn't known as dark; the run after it is on
+        // the shell's own screen again, in the colours it would have had.
+        let theme = theme::name();
+        let console = term::Console::alt_screen();
+        // An Enter typed during the search would take the first row before it is seen.
+        drop_keys();
+        let picked = menu::pick(rows, menu::Io::console(), config, menu::Pick::One).map(|p| p[0]);
+        drop(console);
+        theme::take(theme);
+        picked
     };
     let tty = term::is_tty();
     // Raw keys only for the run: the search before it can still be stopped with Ctrl+C.
@@ -342,7 +350,8 @@ fn cli_install_new(config: &std::path::Path, word: &str, opts: &run::Opts) -> Re
         console.get_or_insert_with(|| tty.then(term::Console::raw_keys));
         console_key()
     };
-    let io = install_new::Io { search: &install_new::search, choose: if tty { Some(&mut choose) } else { None }, next_key: &mut next_key };
+    let mut say = |line: String| println!("{line}");
+    let io = install_new::Io { search: &install_new::search, choose: if tty { Some(&mut choose) } else { None }, next_key: &mut next_key, say: &mut say };
     install_new::run(config, word, opts, io)
 }
 

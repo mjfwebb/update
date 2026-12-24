@@ -7,7 +7,7 @@ use crate::discover::{self, Candidate};
 use crate::providers::{self, Entry};
 use crate::winget::Package;
 use crate::{run, term};
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use crossterm::event::KeyEvent;
 use std::path::Path;
 
@@ -46,7 +46,7 @@ pub enum Listed {
     /// It has a row of its own, which installs it.
     Row,
     /// A group row covers it once it is installed, but a group only updates what is installed.
-    /// This row of its own is added for the install and taken out again after.
+    /// This row of its own installs it, and is never added to the list.
     Group(Candidate),
 }
 
@@ -60,8 +60,9 @@ pub enum Found {
 }
 
 /// Looks `word` up: with `npm:` only in the npm registry, otherwise in winget's source, and in the
-/// registry for a package of exactly that name. One of the two may fail when the other found
-/// something; the line that says so is returned with the matches.
+/// registry for a package of exactly that name. When winget fails and npm found the package, the
+/// line that says so comes with the matches. An npm lookup that fails beside winget's answer is
+/// left out without a word: the `npm:` word asks npm alone, and says why.
 pub fn search(word: &str) -> Result<Matches> {
     // What is installed decides below, so it is read afresh: a list saved before a program was
     // removed would say the program is still there.
@@ -99,8 +100,7 @@ pub fn resolve(word: &str, entries: &[Entry], m: &Matches) -> Found {
             Some(e) if e.id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(&p.id)) => (e, Listed::Row),
             Some(e) => (e, Listed::Group(discover::winget_row(&names, p))),
         };
-        let title = if p.name.is_empty() { &p.id } else { &p.name };
-        Offer { row: listed(&how.0.name, title, format!("{} · in your list", p.id)), listed: how.1, word: p.id.clone() }
+        Offer { row: listed(&how.0.name, discover::title_of(p), format!("{} · in your list", p.id)), listed: how.1, word: p.id.clone() }
     };
     let npm = |(pkg, version): &(String, String)| match discover::npm_row_of(entries, pkg) {
         Some(name) => Offer { row: listed(name, pkg, format!("npm {pkg} · in your list")), listed: Listed::Row, word: format!("{NPM}{pkg}") },
@@ -139,22 +139,24 @@ pub struct Io<'a, 'f> {
     /// no console to pick on.
     pub choose: Option<&'a mut Choose<'f>>,
     pub next_key: &'a mut (dyn FnMut() -> Option<KeyEvent> + 'f),
+    /// Prints one line of what `run` has to say.
+    pub say: &'a mut (dyn FnMut(String) + 'f),
 }
 
 /// Finds `word`, installs it and adds its row to the list at `config`. A program the list
 /// already has is installed when it isn't, and gets no second row; one that is installed only
-/// gets its row. A failed or cancelled install leaves the list as it was. Returns the exit code.
+/// gets its row. The list changes only after the install worked. Returns the exit code.
 pub fn run(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<i32> {
     let shown = term::sanitize(word);
-    term::say(&format!("Looking for {shown}..."));
+    (io.say)(format!("Looking for {shown}..."));
     let entries = providers::entries(config)?;
     let matches = providers::lookup(|| (io.search)(word))?;
     if let Some(why) = &matches.left_out {
-        eprintln!("{why}");
+        (io.say)(why.clone());
     }
     let offer = match resolve(word, &entries, &matches) {
         Found::Nothing => {
-            println!("Found no program for {shown}.");
+            (io.say)(format!("Found no program for {shown}."));
             return Ok(1);
         }
         Found::Exact(o) => o,
@@ -164,10 +166,10 @@ pub fn run(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<i32> {
             // winget couldn't be asked about. Its npm: word installs it.
             let beside_winget = offers.iter().any(|o| !o.word.starts_with(NPM));
             let Some(choose) = io.choose.filter(|_| beside_winget) else {
-                println!("{shown} could be any of these. Run update --install with one of the words on the left:");
+                (io.say)(format!("{shown} could be any of these. Run update --install with one of the words on the left:"));
                 let w = offers.iter().map(|o| term::chars(&o.word)).max().unwrap_or(0);
                 for o in &offers {
-                    println!("  {:<w$}  {}", o.word, o.row.title);
+                    (io.say)(format!("  {:<w$}  {}", o.word, o.row.title));
                 }
                 return Ok(2);
             };
@@ -175,65 +177,64 @@ pub fn run(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<i32> {
             match choose(&rows) {
                 Some(i) if i < offers.len() => offers.swap_remove(i),
                 _ => {
-                    println!("Installed nothing.");
+                    (io.say)("Installed nothing.".into());
                     return Ok(0);
                 }
             }
         }
     };
-    install_offer(config, &offer, opts, io.next_key)
+    install_offer(config, &offer, opts, io.next_key, io.say)
 }
 
-/// Installs the program of `offer` and adds its row to the list at `config`, as `run` says.
-pub fn install_offer(config: &Path, offer: &Offer, opts: &run::Opts, next_key: &mut dyn FnMut() -> Option<KeyEvent>) -> Result<i32> {
-    // The row the install runs, and whether this call adds it.
-    let (row, added) = match &offer.listed {
-        Listed::No => (&offer.row, true),
-        Listed::Row => (&offer.row, false),
-        Listed::Group(own) => (own, true),
+/// Installs the program of `offer` and adds its row to the list at `config`, as `run` says. A
+/// row the list lacks is installed from a list of its own in temp, and reaches the real list
+/// only once its program is installed: whatever ends the install, the list is as it was.
+pub fn install_offer(
+    config: &Path,
+    offer: &Offer,
+    opts: &run::Opts,
+    next_key: &mut dyn FnMut() -> Option<KeyEvent>,
+    say: &mut dyn FnMut(String),
+) -> Result<i32> {
+    let (word, covering) = (&offer.word, &offer.row.name);
+    let new = match &offer.listed {
+        Listed::No => &offer.row,
+        Listed::Group(own) => own,
+        Listed::Row => {
+            return Ok(match install_row(config, covering, opts, next_key)? {
+                Ran::AlreadyInstalled => {
+                    say(format!("{word} is already installed, and in your list as {covering}."));
+                    0
+                }
+                Ran::Installed => {
+                    say(format!("Installed {covering}, which your list already had."));
+                    0
+                }
+                Ran::Failed => 1,
+            });
+        }
     };
-    let (name, word, covering) = (&row.name, &offer.word, &offer.row.name);
-    let before = std::fs::read_to_string(config).with_context(|| format!("couldn't read {}", config.display()))?;
-    if added {
-        discover::append(config, &[row])?;
+    let dir = crate::sys::TempDir::new("install")?;
+    let alone = dir.join("providers.toml");
+    // No built-in row beside it: this list is one program.
+    crate::state::replace_file(&alone, format!("self_update = false\n\n{}", new.toml).as_bytes(), |_| Ok(()))?;
+    let ran = install_row(&alone, &new.name, &run::Opts { config: alone.clone(), ..opts.clone() }, next_key)?;
+    if matches!(ran, Ran::Failed) {
+        say(format!("{word} was not installed, and your list is as it was."));
+        return Ok(1);
     }
-    // The install's own process reads the row from the list, so the row is there first.
-    let installed = install_row(config, name, opts, next_key);
-    let take_back = |why: &str| {
-        if added {
-            match discover::take_back(config, &before, row) {
-                Ok(true) => println!("{why}, so {name} was not added to your list."),
-                Ok(false) => println!("{why}. Your list changed meanwhile, so the row {name} stays in it."),
-                Err(e) => println!("{why}, and the row {name} couldn't be taken out of your list: {}", crate::step::reason(&e)),
-            }
-        }
-    };
-    // The group row covers the program from here on, so the row made for the install goes.
-    let drop_own = || match discover::take_back(config, &before, row) {
-        Ok(true) => {}
-        Ok(false) => println!("Your list changed meanwhile, so the row {name}, added for the install, stays in it beside {covering}."),
-        Err(e) => println!("The row {name}, added for the install, couldn't be taken out of your list: {}", crate::step::reason(&e)),
-    };
-    match (installed, &offer.listed) {
-        (Ok(Ran::AlreadyInstalled), Listed::Row) => println!("{word} is already installed, and in your list as {name}."),
-        (Ok(Ran::AlreadyInstalled), Listed::No) => println!("{word} is already installed. Added it to {} as {name}.", config.display()),
-        (Ok(Ran::AlreadyInstalled), Listed::Group(_)) => {
-            drop_own();
-            println!("{word} is already installed, and your row {covering} covers it.");
-        }
-        (Ok(Ran::Installed), Listed::Row) => println!("Installed {name}, which your list already had."),
-        (Ok(Ran::Installed), Listed::No) => println!("Added {name} to {}", config.display()),
-        (Ok(Ran::Installed), Listed::Group(_)) => {
-            drop_own();
-            println!("Installed {word}, which your row {covering} covers.");
-        }
-        (Ok(Ran::Failed), _) => {
-            take_back("The install didn't finish");
+    let did = if matches!(ran, Ran::Installed) { "Installed" } else { "Already installed:" };
+    if matches!(offer.listed, Listed::Group(_)) {
+        // The group row covers the program from here on.
+        say(format!("{did} {word}, which your row {covering} covers."));
+        return Ok(0);
+    }
+    match discover::append(config, &[new]) {
+        Ok(()) => say(format!("{did} {word}. Added it to {} as {}.", config.display(), new.name)),
+        Err(e) => {
+            say(format!("{did} {word}, but its row couldn't be added to your list: {}", crate::step::reason(&e)));
+            say(format!("The row:\n{}", new.toml));
             return Ok(1);
-        }
-        (Err(e), _) => {
-            take_back("The install couldn't start");
-            return Err(e);
         }
     }
     Ok(0)
@@ -245,7 +246,8 @@ enum Ran {
     Failed,
 }
 
-/// Checks the row `name` of the list and installs its program when it isn't installed.
+/// Checks the row `name` of the list at `config` and installs its program when it isn't
+/// installed. `opts.config` is the list the install's own process reads the row from.
 fn install_row(config: &Path, name: &str, opts: &run::Opts, next_key: &mut dyn FnMut() -> Option<KeyEvent>) -> Result<Ran> {
     let ps = providers::load(config)?;
     let Some(p) = ps.iter().find(|p| p.meta().name == name) else { bail!("no provider named {name}") };
@@ -277,6 +279,17 @@ mod tests {
 
     fn found() -> Matches {
         Matches { winget: vec![pkg("Acme Tool", "Acme.Tool"), pkg("Acme Tool CLI", "Acme.Tool.CLI")], ..Default::default() }
+    }
+
+    #[test]
+    fn a_search_reads_what_is_installed_afresh() {
+        // In a unit test this is a folder of the test process, and no other test uses the file.
+        let saved = crate::state::winget_list();
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        crate::state::write_json(&saved, &crate::winget::Listing::default()).unwrap();
+        // A word that ends the search before any tool runs.
+        assert_eq!(search("npm:../tool").unwrap_err().to_string(), "../tool is no npm package name");
+        assert!(!saved.exists(), "the saved winget list is still there");
     }
 
     #[test]

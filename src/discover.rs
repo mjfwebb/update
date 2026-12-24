@@ -1,7 +1,6 @@
 //! `update --discover`: rows for the programs installed here that the list doesn't cover yet,
 //! for the user to pick from. Picked rows are added to the end of the list; nothing in it is
-//! changed or removed. `update --install` builds its rows here too, and takes one it added back
-//! out when the install fails.
+//! changed or removed. `update --install` builds its rows here too.
 
 use crate::providers::Entry;
 use crate::winget::Package;
@@ -137,11 +136,15 @@ fn row(taken: &[String], base: &str, title: &str, detail: &str, body: &str) -> C
     Candidate { name, title, detail, toml }
 }
 
+/// What a winget package is called: its name, or its id when winget gave none or cut it short.
+pub(crate) fn title_of(p: &Package) -> &str {
+    if p.name.is_empty() || p.name.ends_with('…') { &p.id } else { &p.name }
+}
+
 /// The row for one winget package.
 pub(crate) fn winget_row(taken: &[String], p: &Package) -> Candidate {
-    let title = if p.name.is_empty() || p.name.ends_with('…') { &p.id } else { &p.name };
     let body = format!("kind = \"winget\"\nid = {}\n", quote(&p.id));
-    row(taken, &name_from_id(&p.id), title, &format!("{} · {}", p.id, p.version), &body)
+    row(taken, &name_from_id(&p.id), title_of(p), &format!("{} · {}", p.id, p.version), &body)
 }
 
 /// The row for one global npm package.
@@ -277,17 +280,7 @@ fn npm_globals() -> Result<Vec<(String, String)>> {
 /// Adds `picked` to the end of the list at `path`. The list must still load afterwards, or it
 /// is put back as it was.
 pub fn append(path: &Path, picked: &[&Candidate]) -> Result<()> {
-    let text = appended(&std::fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?, picked);
-    // Checked before it replaces the list, so a list that wouldn't load, or a failed write, never
-    // takes the place of the one that works.
-    crate::state::replace_file(path, text.as_bytes(), |new| {
-        crate::providers::load(new).map(|_| ()).map_err(|e| anyhow::anyhow!("the new rows didn't load, so the list is as it was: {e:#}"))
-    })
-}
-
-/// `text` with the rows of `picked` at its end.
-fn appended(text: &str, picked: &[&Candidate]) -> String {
-    let mut text = text.to_string();
+    let mut text = std::fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?;
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
@@ -295,18 +288,11 @@ fn appended(text: &str, picked: &[&Candidate]) -> String {
         text.push('\n');
         text += &c.toml;
     }
-    text
-}
-
-/// Undoes an `append` of `row` to the list that read `before`: the list is `before` again, byte
-/// for byte. False, with the list left alone, when it has changed since the append.
-pub fn take_back(path: &Path, before: &str, row: &Candidate) -> Result<bool> {
-    let now = std::fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?;
-    if now != appended(before, &[row]) {
-        return Ok(false);
-    }
-    crate::state::replace_file(path, before.as_bytes(), |_| Ok(()))?;
-    Ok(true)
+    // Checked before it replaces the list, so a list that wouldn't load, or a failed write, never
+    // takes the place of the one that works.
+    crate::state::replace_file(path, text.as_bytes(), |new| {
+        crate::providers::load(new).map(|_| ()).map_err(|e| anyhow::anyhow!("the new rows didn't load, so the list is as it was: {e:#}"))
+    })
 }
 
 #[cfg(test)]
@@ -394,30 +380,6 @@ mod tests {
         assert_eq!(names, ["jq", "unity-2021", "studio-2019", "github-cli", "browser", "acme", "solo"]);
         // A name the list would refuse: one starting with - or _.
         assert_eq!([clean("_tool"), clean("-_x_"), clean("__")], ["tool", "x_", "program"]);
-    }
-
-    #[test]
-    fn a_row_taken_back_leaves_the_list_byte_for_byte() {
-        let dir = std::env::temp_dir().join(format!("update-discover-back-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("providers.toml");
-        let row = winget_row(&[], &pkg("Acme Tool", "Acme.Tool", "winget"));
-        // With and without a last line end, which the append adds, and with CRLF line ends.
-        for before in ["", "# mine\n[[provider]]\nname = \"acme\"\nkind = \"fake\"", "[[provider]]\r\nname = \"acme\"\r\nkind = \"fake\"\r\n\r\n"] {
-            std::fs::write(&f, before).unwrap();
-            append(&f, &[&row]).unwrap();
-            assert!(std::fs::read_to_string(&f).unwrap().ends_with(&row.toml));
-            assert!(take_back(&f, before, &row).unwrap());
-            assert_eq!(std::fs::read_to_string(&f).unwrap(), before);
-        }
-        // A list edited after the append keeps the edit, and the row.
-        std::fs::write(&f, "").unwrap();
-        append(&f, &[&row]).unwrap();
-        let edited = format!("{}# a note\n", std::fs::read_to_string(&f).unwrap());
-        std::fs::write(&f, &edited).unwrap();
-        assert!(!take_back(&f, "", &row).unwrap());
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), edited);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
