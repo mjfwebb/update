@@ -68,6 +68,31 @@ pub fn remove_temp_dirs_of(pid: u32) {
     }
 }
 
+/// Deletes the `update-<label>-<pid>-...` folders in temp whose process no longer runs: a
+/// process that was killed could not delete its own. A folder of a running process stays, and
+/// so does one whose process id a new process took over.
+pub fn remove_stale_temp_dirs(label: &str) {
+    let running: std::collections::HashSet<u32> = processes().iter().map(|p| p.pid).collect();
+    // Without the list of processes nothing is known to be stale.
+    if running.is_empty() {
+        return;
+    }
+    remove_temp_dirs_where(label, |pid| !running.contains(&pid));
+}
+
+fn remove_temp_dirs_where(label: &str, stale: impl Fn(u32) -> bool) {
+    let Ok(all) = std::fs::read_dir(temp()) else { return };
+    let prefix = format!("update-{label}-");
+    for e in all.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let pid = name.strip_prefix(&prefix).and_then(|rest| rest.split_once('-')).and_then(|(pid, _)| pid.parse::<u32>().ok());
+        // A link is never followed: only a folder made here is deleted.
+        if pid.is_some_and(&stale) && e.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 /// A new, empty folder in temp named `update-<label>-<pid>-<random>`. It is never one that
 /// already exists, so nothing another user or an earlier run put in temp is used.
 pub fn new_temp_dir(label: &str) -> Result<PathBuf> {
@@ -697,6 +722,29 @@ mod tests {
         remove_temp_dirs_of(u32::MAX);
         assert!(!other.exists() && kept.exists());
         std::fs::remove_dir_all(&kept).unwrap();
+    }
+
+    #[test]
+    fn only_the_temp_folders_of_a_process_that_is_gone_are_deleted() {
+        let mine = TempDir::new("test-stale").unwrap();
+        let made = |name: &str| {
+            let p = temp().join(name);
+            std::fs::create_dir_all(p.join("sub")).unwrap();
+            p
+        };
+        // The highest ids are never a process: Windows gives out multiples of four.
+        let gone = made(&format!("update-test-stale-{}-0", u32::MAX));
+        let other_label = made(&format!("update-test-stale2-{}-0", u32::MAX));
+        let no_pid = made("update-test-stale-x-0");
+        remove_stale_temp_dirs("test-stale");
+        assert!(!gone.exists(), "the folder of a process that is gone stayed");
+        assert!(mine.path().exists() && other_label.exists() && no_pid.exists());
+        // With every process taken for gone, this one's folder goes too: the check is what keeps it.
+        remove_temp_dirs_where("test-stale", |_| true);
+        assert!(!mine.path().exists() && no_pid.exists());
+        for p in [other_label, no_pid] {
+            std::fs::remove_dir_all(p).unwrap();
+        }
     }
 
     #[test]

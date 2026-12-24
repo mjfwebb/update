@@ -106,14 +106,14 @@ pub fn width() -> usize {
 
 static CENTRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Centres what follows (a run from the menu). The install's child process learns it from
-/// UPDATE_CENTRED.
+/// Centres what follows (a run from the menu). The install's child process learns it from an
+/// argument.
 pub fn set_centred(on: bool) {
     CENTRED.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 pub fn centred() -> bool {
-    CENTRED.load(std::sync::atomic::Ordering::Relaxed) || std::env::var("UPDATE_CENTRED").is_ok_and(|v| v == "1")
+    CENTRED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Spaces before each line on a console wider than MAX_W, when centred, so the output sits in
