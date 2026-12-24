@@ -86,9 +86,9 @@ pub fn main(args: Vec<String>) -> Result<i32> {
         }
         _ => {}
     }
-    // Before the command's own work, which takes seconds: the keys typed meanwhile (Esc twice,
-    // a q for the picker) then stay for the screen that reads them. The menu asks as it opens.
-    // Only the picker of --install drops them, as an Enter there installs a program.
+    // Before the command's own work, which takes seconds: the keys typed meanwhile (Esc twice)
+    // then stay for the run that reads them. The menu asks as it opens. A picker drops them,
+    // as an Enter there adds or installs a row that was never seen.
     if matches!(cmd, Cmd::Install { .. } | Cmd::InstallNew(_) | Cmd::All | Cmd::Discover { print: false }) {
         theme::ask_once();
     }
@@ -359,6 +359,8 @@ fn cli_install_new(config: &std::path::Path, word: &str, opts: &run::Opts) -> Re
 /// The discover picker on the current screen, then the picked rows added. The names added, or
 /// None when the user cancelled.
 fn pick_and_add(config: &std::path::Path, cands: &[discover::Candidate]) -> Result<Option<String>> {
+    // An Enter typed during the scan would add the first row before it is seen.
+    drop_keys();
     let Some(picked) = menu::pick(cands, menu::Io::console(), config, menu::Pick::Many) else { return Ok(None) };
     let rows: Vec<&discover::Candidate> = picked.iter().map(|&i| &cands[i]).collect();
     discover::append(config, &rows)?;
