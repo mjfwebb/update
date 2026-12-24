@@ -20,7 +20,8 @@ pub struct Matches {
     pub winget: Vec<Package>,
     /// The npm package the word names exactly, with its latest version.
     pub npm: Option<(String, String)>,
-    /// Why winget's programs are missing, when npm still found one.
+    /// Why winget's programs, or some of them, may be missing from `winget`: it failed and npm
+    /// still found a package, or it answered from an index it couldn't refresh.
     pub left_out: Option<String>,
 }
 
