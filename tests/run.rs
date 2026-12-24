@@ -856,12 +856,12 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
     assert!(code == 1 && out.contains("../tool is no npm package name"), "{out}");
     // A word with a tool's prefix goes to that tool's rules, a version with it too, and none of
     // them is searched for.
-    let (code, out) = e.cli(&["--install", "scoop:../a", "pnpm:@acme/../b", "go:golang.org/x/tools@--mod=mod"]);
+    let (code, out) = e.cli(&["--install", "scoop:../a", "pnpm:@acme/../b", "choco:git@--force"]);
     assert!(
         code == 1
             && out.contains("scoop:../a: ../a is no scoop package name")
             && out.contains("pnpm:@acme/../b: @acme/../b is no pnpm package name")
-            && out.contains("go:golang.org/x/tools@--mod=mod: --mod=mod is no version go can be asked for")
+            && out.contains("choco:git@--force: --force is no version choco can be asked for")
             && !out.contains("Looking for"),
         "{out}"
     );
