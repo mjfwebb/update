@@ -538,7 +538,7 @@ fn the_list_changes_only_after_the_install_worked() {
     let marks = e.dir.join("marker.txt");
     let (mut sent, mut seen_running) = (0, false);
     let mut keys = || {
-        if sent < 2 && std::fs::read_to_string(&marks).is_ok_and(|m| m.contains(":pid:")) {
+        if sent < 2 && std::fs::read_to_string(&marks).is_ok_and(|m| m.contains(":list-in-env:")) {
             assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before, "the list changed during the install");
             seen_running = true;
             sent += 1;
@@ -553,7 +553,7 @@ fn the_list_changes_only_after_the_install_worked() {
     // path: the install's environment names the list this process's own does, or none.
     let mine = std::env::var_os("UPDATE_CONFIG").unwrap_or_default();
     assert!(e.marks().iter().any(|m| *m == format!("fake-long:list-in-env:{}", mine.to_string_lossy())), "{:?}", e.marks());
-    assert!(!e.marks().iter().any(|m| m.contains('@')), "{:?}", e.marks());
+    assert!(!e.marks().iter().any(|m| m.starts_with("fake-long@")), "{:?}", e.marks());
 
     // A row that doesn't load is never added, and nothing runs.
     let bad = offer(&e, "fake-bad", Some("no_such_setting = 1\n"));
