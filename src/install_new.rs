@@ -1,9 +1,11 @@
 //! `update --install <word>...`: installs a program the list lacks and adds its row, for each
 //! word in turn. A word is a winget id, `npm:<package>`, or anything to search for, and may end
-//! in `@<version>`; a word that is no exact id is never installed without a choice.
+//! in `@<version>`; a word that is no exact id is never installed without a choice. A
+//! `<tool>:<package>` word goes to `install_tool`, and is neither searched for nor versioned.
 
 use crate::check::Action;
 use crate::discover::{self, Candidate};
+use crate::install_tool;
 use crate::providers::{self, Entry};
 use crate::winget::Package;
 use crate::{run, term};
@@ -150,6 +152,8 @@ pub struct Io<'a, 'f> {
     /// no console to pick on.
     pub choose: Option<&'a mut Choose<'f>>,
     pub next_key: &'a mut (dyn FnMut() -> Option<KeyEvent> + 'f),
+    /// Runs the tool of a `<tool>:<package>` word.
+    pub tool: install_tool::Run<'a>,
     /// Prints one line of what `run` has to say.
     pub say: &'a mut (dyn FnMut(String) + 'f),
 }
@@ -170,9 +174,9 @@ pub fn run_all<'f>(config: &Path, words: &[String], opts: &run::Opts, io: Io<'_,
     if let [word] = words {
         return run(config, word, opts, io);
     }
-    let Io { search, mut choose, next_key, say } = io;
+    let Io { search, mut choose, next_key, tool, say } = io;
     let mut one = |word: &str, say: &mut (dyn FnMut(String) + 'f)| {
-        run_one(config, word, opts, Io { search, choose: choose.as_deref_mut(), next_key: &mut *next_key, say })
+        run_one(config, word, opts, Io { search, choose: choose.as_deref_mut(), next_key: &mut *next_key, tool, say })
     };
     Ok(each_word(words, say, &mut one))
 }
@@ -223,9 +227,9 @@ impl End {
 }
 
 /// A word without its `@<version>`, and the version. The `@` that begins an npm scope
-/// (`npm:@acme/tool`, `@acme/tool`) is part of the name.
+/// (`npm:@acme/tool`, `pnpm:@acme/tool`, `@acme/tool`) is part of the name.
 fn versioned(word: &str) -> Result<(&str, Option<&str>)> {
-    let name_at = if word.starts_with(NPM) { NPM.len() } else { 0 };
+    let name_at = if word.starts_with(NPM) { NPM.len() } else { install_tool::of(word).map_or(0, |(tool, _)| tool.prefix.len()) };
     match word[name_at..].rfind('@').filter(|&at| at > 0) {
         None => Ok((word, None)),
         Some(at) => match &word[name_at + at + 1..] {
@@ -237,6 +241,9 @@ fn versioned(word: &str) -> Result<(&str, Option<&str>)> {
 
 fn run_one(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<End> {
     let (word, version) = versioned(word)?;
+    if let Some((tool, pkg)) = install_tool::of(word) {
+        return install_tool::install(config, tool, pkg, version, crate::sys::is_elevated(), io.tool, io.say).map(End::code);
+    }
     let shown = term::sanitize(word);
     (io.say)(format!("Looking for {shown}..."));
     let entries = providers::entries(config)?;
@@ -429,6 +436,9 @@ mod tests {
             ("npm:@acme/tool@1.2.3", "npm:@acme/tool", Some("1.2.3")),
             ("@acme/tool", "@acme/tool", None),
             ("@acme/tool@next", "@acme/tool", Some("next")),
+            ("pnpm:@acme/tool", "pnpm:@acme/tool", None),
+            ("pnpm:@acme/tool@1.2.3", "pnpm:@acme/tool", Some("1.2.3")),
+            ("go:golang.org/x/tools/cmd/stringer@v0.1.0", "go:golang.org/x/tools/cmd/stringer", Some("v0.1.0")),
             // The last @ is the version's.
             ("a@b@1.0", "a@b", Some("1.0")),
         ] {

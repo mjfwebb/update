@@ -8,6 +8,7 @@ pub mod discover;
 #[cfg(test)]
 mod guards;
 pub mod install_new;
+pub mod install_tool;
 pub mod menu;
 pub mod providers;
 pub mod run;
@@ -35,7 +36,7 @@ update <name>@<version>       install that version (also with other names)
 update -a, --all              install every update the menu's a key would pick
 update -l, --list             check every provider and print a table
 update --versions <name>      list the versions <name>@<version> can pick
-update -i, --install <word>...  install new programs and add them: a name, a winget id or npm:<package>, each with @<version> if wanted
+update -i, --install <word>...  install new programs and add them: a name, a winget id, npm:<package> or <tool>:<package>
 update --discover [--print]   find installed programs your list lacks, and add the ones you pick
 update --completions <shell>  print Tab completion for powershell or bash, for a profile to load
 update --version              print this program's version
@@ -334,7 +335,7 @@ fn discover(config: &std::path::Path, print: bool) -> Result<i32> {
 fn cli_install_new(config: &std::path::Path, words: &[String], opts: &run::Opts) -> Result<i32> {
     let tty = term::is_tty();
     // Raw keys for an install: made at its first key, and dropped as the next word's search
-    // starts. That search can then be stopped with Ctrl+C, and the picker after it, whose own
+    // or tool starts. That search can then be stopped with Ctrl+C, and the picker after it, whose own
     // console turns raw keys off as it goes, leaves none behind that the next install would
     // take for its own.
     let raw: std::cell::RefCell<Option<term::Console>> = std::cell::RefCell::new(None);
@@ -360,8 +361,15 @@ fn cli_install_new(config: &std::path::Path, words: &[String], opts: &run::Opts)
         }
         console_key()
     };
+    // A tool runs with no raw keys either, so Ctrl+C stops it. It is looked for on PATH as it
+    // is now: an earlier word of the same command may have installed it.
+    let tool = |exe: &str, args: &[String]| {
+        raw.borrow_mut().take();
+        tool::refresh_path();
+        install_tool::run_tool(exe, args)
+    };
     let mut say = |line: String| println!("{line}");
-    let io = install_new::Io { search: &search, choose: if tty { Some(&mut choose) } else { None }, next_key: &mut next_key, say: &mut say };
+    let io = install_new::Io { search: &search, choose: if tty { Some(&mut choose) } else { None }, next_key: &mut next_key, tool: &tool, say: &mut say };
     install_new::run_all(config, words, opts, io)
 }
 

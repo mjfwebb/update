@@ -1,0 +1,429 @@
+//! `update --install <tool>:<package>`: installs one package with a tool whose packages are all
+//! one row of the list (`scoop:ripgrep`, `cargo:bat`), and adds that row when the list lacks it.
+//! The tool's own command does the install, at the latest version.
+
+use crate::providers::{self, npm};
+use crate::{discover, term, tool};
+use anyhow::{Result, bail};
+use regex::Regex;
+use std::path::Path;
+use std::sync::LazyLock;
+
+/// A tool that installs packages, and the kind of the row that updates them all.
+pub struct Tool {
+    /// What a word begins with, colon included.
+    pub prefix: &'static str,
+    pub kind: &'static str,
+    exe: &'static str,
+    args: &'static [&'static str],
+    /// Whether a word is a package name of the tool. Anything else could be a flag, a file, a
+    /// folder or a URL that the tool would install from.
+    named: fn(&str) -> bool,
+    /// What follows the name in the tool's command.
+    after: &'static str,
+    /// What a run that exited with one of `ok` did with the package, from what it printed.
+    done: fn(&str, &[String]) -> Did,
+    /// The exit codes of a run that worked. Chocolatey passes on 1641 and 3010, with which an
+    /// installer asks for a restart.
+    ok: &'static [i32],
+}
+
+#[derive(Debug, PartialEq)]
+enum Did {
+    Installed,
+    /// The tool said the package was there already.
+    WasThere,
+    /// The package is there now: installed, or there already, which the exit code doesn't tell.
+    There,
+    Nothing,
+}
+
+/// The exit code says it.
+fn by_code(_: &str, _: &[String]) -> Did {
+    Did::There
+}
+
+/// scoop exits with 0 whatever happened (measured with 0.5.3: "Couldn't find manifest for
+/// 'x'." exits with 0), so its own words decide. Only a line that names the app counts: scoop
+/// installs the helpers an app needs first, and says the same of each.
+fn scoop_done(pkg: &str, output: &[String]) -> Did {
+    let app = format!("'{}' (", pkg.rsplit('/').next().unwrap_or(pkg).to_ascii_lowercase());
+    let said = |phrase: &str| output.iter().any(|l| l.to_ascii_lowercase().contains(&app) && l.contains(phrase));
+    if said("was installed successfully") {
+        Did::Installed
+    } else if said("is already installed") {
+        Did::WasThere
+    } else {
+        Did::Nothing
+    }
+}
+
+fn matches(re: &LazyLock<Regex>, name: &str) -> bool {
+    name.len() <= 214 && re.is_match(name)
+}
+
+/// A crate or a Python project: a name with no dot, so it can't be read as a file (`x.whl`,
+/// `x.zip`). PyPI takes `-` for the dot of a name that has one (`zope-interface`).
+fn plain(name: &str) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_-]*$").unwrap());
+    matches(&NAME, name)
+}
+
+/// A Chocolatey package id, which may hold dots (`git.install`). Chocolatey reads a word that
+/// ends in .config as a list of packages, and one in .nupkg or .nuspec as a file.
+fn choco_id(name: &str) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$").unwrap());
+    let lower = name.to_ascii_lowercase();
+    matches(&NAME, name) && ![".config", ".nupkg", ".nuspec"].iter().any(|end| lower.ends_with(end))
+}
+
+/// A scoop app, with or without its bucket (`extras/vlc`). For a name that no bucket has, scoop
+/// looks for a manifest file of that name in the folder it runs in, which is the system folder.
+fn scoop_app(name: &str) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$").unwrap());
+    matches(&NAME, name) && !name.to_ascii_lowercase().ends_with(".json")
+}
+
+/// A Go package path, which begins with a host (`golang.org/x/tools/cmd/stringer`). Two dots
+/// in a row are refused: `...` is a pattern that installs every package it matches.
+fn go_package(name: &str) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$").unwrap());
+    matches(&NAME, name) && !name.contains("..")
+}
+
+/// A GitHub repository, as `owner/repo`. gh takes an extension only from a repository whose
+/// name begins with `gh-`.
+fn gh_repo(name: &str) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9-]*/gh-[A-Za-z0-9._-]+$").unwrap());
+    matches(&NAME, name)
+}
+
+pub const TOOLS: [Tool; 8] = [
+    Tool { prefix: "scoop:", kind: "scoop", exe: "scoop.cmd", args: &["install"], named: scoop_app, after: "", done: scoop_done, ok: &[0] },
+    Tool { prefix: "cargo:", kind: "cargo-tools", exe: "cargo", args: &["install", "--locked"], named: plain, after: "", done: by_code, ok: &[0] },
+    Tool { prefix: "pipx:", kind: "pipx", exe: "pipx", args: &["install"], named: plain, after: "", done: by_code, ok: &[0] },
+    Tool { prefix: "uv:", kind: "uv-tools", exe: "uv", args: &["tool", "install"], named: plain, after: "", done: by_code, ok: &[0] },
+    Tool { prefix: "pnpm:", kind: "pnpm", exe: "pnpm", args: &["add", "-g"], named: npm::is_package_name, after: "", done: by_code, ok: &[0] },
+    Tool { prefix: "choco:", kind: "choco", exe: "choco", args: &["install", "-y"], named: choco_id, after: "", done: by_code, ok: &[0, 1641, 3010] },
+    Tool { prefix: "go:", kind: "go-tools", exe: "go", args: &["install"], named: go_package, after: "@latest", done: by_code, ok: &[0] },
+    Tool { prefix: "gh:", kind: "gh-extensions", exe: "gh", args: &["extension", "install"], named: gh_repo, after: "", done: by_code, ok: &[0] },
+];
+
+/// The tool a word names by its prefix, and the rest of the word.
+pub fn of(word: &str) -> Option<(&'static Tool, &str)> {
+    TOOLS.iter().find_map(|t| word.strip_prefix(t.prefix).map(|rest| (t, rest)))
+}
+
+/// Runs a program with arguments: its exit code and what it printed.
+pub type Run<'a> = &'a dyn Fn(&str, &[String]) -> Result<(i32, Vec<String>)>;
+
+/// The real `Run`.
+pub fn run_tool(exe: &str, args: &[String]) -> Result<(i32, Vec<String>)> {
+    tool::run_code(exe, &args.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// Installs `pkg` with `tool`, then adds the tool's row to the list at `config` when no row
+/// there has its kind. Returns the exit code. A word that is no package name of the tool, a
+/// version, and a list that doesn't load are errors, and run nothing.
+pub fn install(config: &Path, tool: &Tool, pkg: &str, version: Option<&str>, elevated: bool, run: Run, say: &mut dyn FnMut(String)) -> Result<i32> {
+    let name = tool.prefix.trim_end_matches(':');
+    if !(tool.named)(pkg) {
+        bail!("{} is no {name} package name", term::sanitize(pkg));
+    }
+    if version.is_some() {
+        bail!("{name} installs the latest version: a word with {} takes no @<version>", tool.prefix);
+    }
+    let entries = providers::entries(config)?;
+    let mut args: Vec<String> = tool.args.iter().map(|a| a.to_string()).collect();
+    args.push(format!("{pkg}{}", tool.after));
+    let command = format!("{name} {}", args.join(" "));
+    say(format!("Running {command}..."));
+    let (code, output) = run(tool.exe, &args)?;
+    if !tool.ok.contains(&code) {
+        let admin = if tool.kind == "choco" && !elevated {
+            " (a Chocolatey installed for the whole machine needs admin rights, so run update as administrator)"
+        } else {
+            ""
+        };
+        let said = tool::ToolError { exe: name.to_string(), code, output: output.clone() }.to_string();
+        bail!("{}{admin}", term::sanitize(&said));
+    }
+    let did = match (tool.done)(pkg, &output) {
+        Did::Installed => format!("Installed {pkg} with {name}"),
+        Did::WasThere => format!("{name} had {pkg} installed already"),
+        Did::There if code != 0 => format!("{pkg} is installed with {name}, which asks for a restart (exit code {code})"),
+        Did::There => format!("{pkg} is installed with {name}"),
+        Did::Nothing => {
+            // The reason is rarely the last line: scoop ends a failed download with a link.
+            let said: Vec<&str> = output.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+            let last = if said.is_empty() { "it printed nothing".to_string() } else { said[said.len().saturating_sub(4)..].join(" | ") };
+            bail!("{name} didn't install {pkg}: {}", term::sanitize(&last));
+        }
+    };
+    if let Some(row) = entries.iter().find(|e| e.kind == tool.kind) {
+        say(format!("{did}. Your row {} updates it.", row.name));
+        return Ok(0);
+    }
+    let row = discover::tool_row(&discover::taken_names(&entries), tool.kind);
+    match discover::append(config, &[&row]) {
+        Ok(()) => {
+            say(format!("{did}. Added the row {} to {}, which updates it.", row.name, config.display()));
+            Ok(0)
+        }
+        Err(e) => {
+            say(format!("{did}, but the row that updates it couldn't be added to your list: {}", crate::step::reason(&e)));
+            say(format!("The row:\n{}", row.toml.trim_end()));
+            Ok(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn list(name: &str, text: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("update-install-tool-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("providers.toml");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_word_names_its_tool_by_its_prefix() {
+        let found = |w: &str| of(w).map(|(t, rest)| (t.kind, rest.to_string()));
+        assert_eq!(found("scoop:ripgrep"), Some(("scoop", "ripgrep".into())));
+        assert_eq!(found("cargo:bat"), Some(("cargo-tools", "bat".into())));
+        assert_eq!(found("uv:ruff"), Some(("uv-tools", "ruff".into())));
+        assert_eq!(found("go:golang.org/x/tools/cmd/stringer"), Some(("go-tools", "golang.org/x/tools/cmd/stringer".into())));
+        assert_eq!(found("gh:dlvhdr/gh-dash"), Some(("gh-extensions", "dlvhdr/gh-dash".into())));
+        assert_eq!(found("pnpm:"), Some(("pnpm", String::new())));
+        // Not a tool's: npm has rows of its own, and a prefix is in small letters.
+        for word in ["npm:tool", "Scoop:ripgrep", "ripgrep", "brew:x", "scoop"] {
+            assert_eq!(found(word), None, "{word}");
+        }
+        // Every kind is one that discovery has a row for, with a title of its own.
+        for t in &TOOLS {
+            let row = discover::tool_row(&[], t.kind);
+            assert!(row.name == t.kind && row.title != t.kind && row.toml.ends_with(&format!("kind = \"{}\"\n", t.kind)), "{}: {}", t.kind, row.toml);
+        }
+    }
+
+    #[test]
+    fn only_a_package_name_reaches_the_tool() {
+        let ok = [
+            ("scoop:", vec!["ripgrep", "extras/vlc", "7zip", "python311", "my.bucket/vlc"]),
+            ("cargo:", vec!["bat", "cargo-binstall", "fd_find", "a_"]),
+            ("pipx:", vec!["ruff", "pre-commit", "zope-interface"]),
+            ("uv:", vec!["ruff"]),
+            ("pnpm:", vec!["typescript", "@acme/tool"]),
+            ("choco:", vec!["git", "git.install", "7zip"]),
+            ("go:", vec!["golang.org/x/tools/cmd/stringer", "github.com/a/b", "example.com/x/v2"]),
+            ("gh:", vec!["dlvhdr/gh-dash", "a/gh-b.c"]),
+        ];
+        // A flag, a path, a URL, a file, a version or several words would each be read by the
+        // tool as something else than a name.
+        let bad = [
+            "",
+            "-g",
+            "--version",
+            ".",
+            "..",
+            "../x",
+            "./x",
+            "C:/x",
+            "C:\\x",
+            "\\\\host\\x",
+            "https://example.com/x",
+            "git+https://a/b",
+            "x y",
+            "x;y",
+            "x&y",
+            "x|y",
+            "x@1.0",
+            "x==1.0",
+            "x\u{1b}[2J",
+            "x\ny",
+            "x/",
+            "/x",
+            "a/../b",
+        ];
+        for (prefix, names) in ok {
+            let tool = TOOLS.iter().find(|t| t.prefix == prefix).unwrap();
+            for n in names {
+                assert!((tool.named)(n), "{prefix}{n}");
+            }
+            for n in bad {
+                assert!(!(tool.named)(n), "{prefix}{n:?}");
+            }
+        }
+        let named = |prefix: &str, n: &str| (TOOLS.iter().find(|t| t.prefix == prefix).unwrap().named)(n);
+        // A scoop manifest file, a go path with no host, and a folder that gh would install from.
+        assert!(!named("scoop:", "app.json") && !named("scoop:", "a/b/c"));
+        assert!(!named("go:", "stringer") && !named("go:", "tools/cmd") && !named("go:", "golang.org"));
+        assert!(!named("gh:", "gh-dash") && !named("gh:", "a/gh-b/c") && !named("gh:", "a/dash") && !named("gh:", "a/gh-"));
+        assert!(!named("cargo:", &"a".repeat(215)));
+        // A word a tool would read as a file, a list of packages, or a pattern for several.
+        for word in ["x.whl", "x.zip", "x.tar.gz", "zope.interface"] {
+            assert!(!named("uv:", word) && !named("pipx:", word) && !named("cargo:", word), "{word}");
+        }
+        for word in ["packages.config", "Packages.Config", "x.nupkg", "x.NUSPEC"] {
+            assert!(!named("choco:", word), "{word}");
+        }
+        for word in ["golang.org/x/tools/cmd/g...", "example.com/a..b", "example.com/x/..."] {
+            assert!(!named("go:", word), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_package_is_installed_and_the_tools_row_added_once() {
+        let config = list("adds", "self_update = false\n");
+        let ran = RefCell::new(Vec::new());
+        let ok = |exe: &str, args: &[String]| {
+            ran.borrow_mut().push(format!("{exe} {}", args.join(" ")));
+            Ok((
+                0,
+                vec![
+                    if args.contains(&"ripgrep".to_string()) {
+                        "WARN  'ripgrep' (14.1.0) is already installed."
+                    } else {
+                        "'vlc' (3.0.21) was installed successfully!"
+                    }
+                    .to_string(),
+                ],
+            ))
+        };
+        let go = |word: &str, run: Run| {
+            let (tool, pkg) = of(word).unwrap();
+            let mut said = Vec::new();
+            install(&config, tool, pkg, None, false, run, &mut |l| said.push(l)).map(|code| (code, said.join("\n")))
+        };
+        let (code, said) = go("scoop:extras/vlc", &ok).unwrap();
+        let at = config.display();
+        assert_eq!(
+            (code, said),
+            (0, format!("Running scoop install extras/vlc...\nInstalled extras/vlc with scoop. Added the row scoop to {at}, which updates it."))
+        );
+        let after = std::fs::read_to_string(&config).unwrap();
+        assert!(after.ends_with("[[provider]]\nname = \"scoop\"\ntitle = \"Scoop apps\"\nkind = \"scoop\"\n"), "{after}");
+        // The row is there now: a second package adds none.
+        let (code, said) = go("scoop:ripgrep", &ok).unwrap();
+        assert_eq!((code, said.as_str()), (0, "Running scoop install ripgrep...\nscoop had ripgrep installed already. Your row scoop updates it."));
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), after);
+        // A tool that only exits with 0 doesn't say whether the package was there already.
+        let (code, said) = go("cargo:bat", &ok).unwrap();
+        assert_eq!(
+            (code, said),
+            (0, format!("Running cargo install --locked bat...\nbat is installed with cargo. Added the row cargo-tools to {at}, which updates it."))
+        );
+        // Each tool's own command, with the name last.
+        for word in ["pipx:ruff", "uv:ruff", "pnpm:@acme/tool", "choco:git", "go:golang.org/x/tools/cmd/stringer", "gh:dlvhdr/gh-dash"] {
+            assert_eq!(go(word, &ok).unwrap().0, 0, "{word}");
+        }
+        assert_eq!(
+            *ran.borrow(),
+            [
+                "scoop.cmd install extras/vlc",
+                "scoop.cmd install ripgrep",
+                "cargo install --locked bat",
+                "pipx install ruff",
+                "uv tool install ruff",
+                "pnpm add -g @acme/tool",
+                "choco install -y git",
+                "go install golang.org/x/tools/cmd/stringer@latest",
+                "gh extension install dlvhdr/gh-dash",
+            ]
+        );
+        let kinds: Vec<_> = providers::entries(&config).unwrap().into_iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, ["scoop", "cargo-tools", "pipx", "uv-tools", "pnpm", "choco", "go-tools", "gh-extensions"]);
+        let _ = std::fs::remove_dir_all(config.parent().unwrap());
+    }
+
+    #[test]
+    fn a_tool_that_fails_or_a_word_it_cant_take_leaves_the_list_as_it_was() {
+        let text = "self_update = false\n";
+        let config = list("fails", text);
+        let ran = RefCell::new(0);
+        let fails = |_: &str, _: &[String]| {
+            *ran.borrow_mut() += 1;
+            Ok((1, vec!["Couldn't find manifest for 'nothing'.\u{1b}[2J".to_string()]))
+        };
+        let go = |config: &Path, word: &str, version: Option<&str>, elevated: bool, run: Run| {
+            let (tool, pkg) = of(word).unwrap();
+            let mut said = Vec::new();
+            install(config, tool, pkg, version, elevated, run, &mut |l| said.push(l)).map(|code| (code, said.join("\n"))).map_err(|e| e.to_string())
+        };
+        assert_eq!(go(&config, "scoop:nothing", None, false, &fails), Err("scoop exited with code 1: Couldn't find manifest for 'nothing'.".into()));
+        // scoop exits with 0 when it installed nothing: what it printed says so.
+        let quiet = |_: &str, _: &[String]| Ok((0, vec!["Couldn't find manifest for 'nothing'.".to_string(), String::new()]));
+        assert_eq!(go(&config, "scoop:nothing", None, false, &quiet), Err("scoop didn't install nothing: Couldn't find manifest for 'nothing'.".into()));
+        assert_eq!(go(&config, "scoop:nothing", None, false, &|_, _| Ok((0, vec![]))), Err("scoop didn't install nothing: it printed nothing".into()));
+        // A helper that scoop installed first is not the app, whose own install then stopped.
+        let helper = |_: &str, _: &[String]| {
+            Ok((
+                0,
+                [
+                    "'7zip' (24.09) was installed successfully!",
+                    "WARN  'dark' (3.14) is already installed.",
+                    "ERROR Hash check failed!",
+                    "App:         extras/vlc",
+                    "Expected:    abc",
+                    "Actual:      def",
+                    "",
+                    "Please try again or create a new issue by using the following link and paste your console output:",
+                    "https://github.com/ScoopInstaller/Extras/issues/new?title=vlc",
+                ]
+                .map(String::from)
+                .to_vec(),
+            ))
+        };
+        assert_eq!(go(&config, "scoop:extras/vlc", None, false, &helper), Err("scoop didn't install extras/vlc: Expected:    abc | Actual:      def | Please try again or create a new issue by using the following link and paste your console output: | https://github.com/ScoopInstaller/Extras/issues/new?title=vlc".into()));
+        // Chocolatey passes on an installer's wish for a restart: the package is installed. No
+        // other tool has such a code.
+        let restart = |_: &str, _: &[String]| Ok((3010, vec![]));
+        let listed = list("restart", "self_update = false\n\n[[provider]]\nname = \"choco\"\nkind = \"choco\"\n");
+        assert_eq!(
+            go(&listed, "choco:git", None, false, &restart),
+            Ok((
+                0,
+                "Running choco install -y git...\ngit is installed with choco, which asks for a restart (exit code 3010). Your row choco updates it.".into()
+            ))
+        );
+        assert_eq!(go(&listed, "choco:git", None, true, &|_, _| Ok((1641, vec![]))).map(|r| r.0), Ok(0));
+        assert_eq!(go(&listed, "uv:ruff", None, false, &restart), Err("uv exited with code 3010: ".into()));
+        let _ = std::fs::remove_dir_all(listed.parent().unwrap());
+        // Chocolatey says how to get admin rights, to a run that has none.
+        let said = go(&config, "choco:git", None, false, &fails).unwrap_err();
+        assert!(said.starts_with("choco exited with code 1: ") && said.ends_with("so run update as administrator)"), "{said}");
+        assert!(!go(&config, "choco:git", None, true, &fails).unwrap_err().contains("administrator"));
+        assert_eq!(*ran.borrow(), 3);
+        // Refused before the tool runs: no package name, a version, and a list that doesn't load.
+        assert_eq!(go(&config, "scoop:../x\u{1b}[2J", None, false, &fails), Err("../x is no scoop package name".into()));
+        assert_eq!(
+            go(&config, "go:golang.org/x/tools", Some("v0.1.0"), false, &fails),
+            Err("go installs the latest version: a word with go: takes no @<version>".into())
+        );
+        let broken = list("broken", "[[provider]\n");
+        assert!(go(&broken, "scoop:ripgrep", None, false, &fails).is_err());
+        assert_eq!(*ran.borrow(), 3);
+        // A tool that isn't there is the runner's error.
+        let missing = |exe: &str, _: &[String]| Err(anyhow::anyhow!("{exe} isn't installed (not found on PATH)"));
+        assert_eq!(go(&config, "pipx:ruff", None, false, &missing), Err("pipx isn't installed (not found on PATH)".into()));
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+        // The package is installed and the row can't be added: said, with the row, and exit 1.
+        // The list stops loading while the tool runs, so the append is refused.
+        let breaks = |_: &str, _: &[String]| {
+            std::fs::write(&broken, "[[provider]\n").unwrap();
+            Ok((0, vec!["'ripgrep' (14.1.0) was installed successfully!".to_string()]))
+        };
+        std::fs::write(&broken, text).unwrap();
+        let (code, said) = go(&broken, "scoop:ripgrep", None, false, &breaks).unwrap();
+        assert!(code == 1 && said.contains("Installed ripgrep with scoop, but the row that updates it couldn't be added to your list: "), "{said}");
+        assert!(said.ends_with("The row:\n[[provider]]\nname = \"scoop\"\ntitle = \"Scoop apps\"\nkind = \"scoop\""), "{said}");
+        for path in [&config, &broken] {
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+}

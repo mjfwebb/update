@@ -86,23 +86,44 @@ pub fn candidates(entries: &[Entry], table: &[Package], tools: &Tools) -> Vec<Ca
         names.push(c.name.clone());
         out.push(c);
     }
-    for (found, kind, title) in [
-        (tools.scoop, "scoop", "Scoop apps"),
-        (tools.cargo_tools, "cargo-tools", "cargo install tools"),
-        (tools.go_tools, "go-tools", "go install tools"),
-        (tools.choco, "choco", "Chocolatey packages"),
-        (tools.pipx, "pipx", "pipx tools"),
-        (tools.uv_tools, "uv-tools", "uv tools"),
-        (tools.rustup, "rustup", "Rust toolchains"),
-        (tools.pnpm, "pnpm", "pnpm global packages"),
-        (tools.gh_extensions, "gh-extensions", "GitHub CLI extensions"),
+    for (found, kind) in [
+        (tools.scoop, "scoop"),
+        (tools.cargo_tools, "cargo-tools"),
+        (tools.go_tools, "go-tools"),
+        (tools.choco, "choco"),
+        (tools.pipx, "pipx"),
+        (tools.uv_tools, "uv-tools"),
+        (tools.rustup, "rustup"),
+        (tools.pnpm, "pnpm"),
+        (tools.gh_extensions, "gh-extensions"),
     ] {
         if found && !has_kind(kind) {
-            add(&mut out, &mut names, kind.into(), title.into(), format!("every {title}, as one row"), format!("kind = \"{kind}\"\n"));
+            let c = tool_row(&names, kind);
+            names.push(c.name.clone());
+            out.push(c);
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// What the packages of a tool are called, by the kind of the row that updates them all.
+const TOOL_TITLES: [(&str, &str); 9] = [
+    ("scoop", "Scoop apps"),
+    ("cargo-tools", "cargo install tools"),
+    ("go-tools", "go install tools"),
+    ("choco", "Chocolatey packages"),
+    ("pipx", "pipx tools"),
+    ("uv-tools", "uv tools"),
+    ("rustup", "Rust toolchains"),
+    ("pnpm", "pnpm global packages"),
+    ("gh-extensions", "GitHub CLI extensions"),
+];
+
+/// The one row that updates every package of a tool. `kind` is one of `TOOL_TITLES`.
+pub(crate) fn tool_row(taken: &[String], kind: &str) -> Candidate {
+    let title = TOOL_TITLES.iter().find(|t| t.0 == kind).map_or(kind, |t| t.1);
+    row(taken, kind, title, &format!("every {title}, as one row"), &format!("kind = \"{kind}\"\n"))
 }
 
 /// The names a new row can't have: those of `entries`, and the built-in row's, whose place a row

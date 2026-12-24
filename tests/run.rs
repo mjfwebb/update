@@ -523,6 +523,11 @@ fn offer(e: &Env, name: &str, settings: Option<&str>) -> update::install_new::Of
     update::install_new::Offer { row, listed, word: format!("Acme.{name}") }
 }
 
+/// The tool runner of a test that has no `<tool>:<package>` word.
+fn no_tool(exe: &str, _: &[String]) -> anyhow::Result<(i32, Vec<String>)> {
+    panic!("{exe} was run")
+}
+
 /// Installs an offer: how it ended, and what it said.
 fn install_offer_ended(e: &Env, o: &update::install_new::Offer, keys: &mut dyn FnMut() -> Option<KeyEvent>) -> (update::install_new::End, String) {
     install_offer_at(e, o, None, keys).unwrap()
@@ -740,7 +745,7 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
         let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let (mut keys, lines) = (no_keys, said.clone());
         let mut say = move |l: String| lines.borrow_mut().push(l);
-        let code = run(&e.config(), "tool", &e.opts(false), Io { search, choose: choose.map(|c| &mut *c), next_key: &mut keys, say: &mut say });
+        let code = run(&e.config(), "tool", &e.opts(false), Io { search, choose: choose.map(|c| &mut *c), next_key: &mut keys, tool: &no_tool, say: &mut say });
         code.map(|c| (c, said.borrow().join("\n")))
     };
     assert_eq!(go(&nothing, None).unwrap(), (1, "Looking for tool...\nFound no program for tool.".into()));
@@ -752,7 +757,7 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
     };
     for (word, code) in [("tool@1.0", Some(1)), ("npm:@acme/tool@1.0", Some(1)), ("tool@", None)] {
         let (mut keys, mut said) = (no_keys, Vec::new());
-        let end = run(&e.config(), word, &e.opts(false), Io { search: &noting, choose: None, next_key: &mut keys, say: &mut |l| said.push(l) });
+        let end = run(&e.config(), word, &e.opts(false), Io { search: &noting, choose: None, next_key: &mut keys, tool: &no_tool, say: &mut |l| said.push(l) });
         assert_eq!(end.as_ref().ok().copied(), code, "{word}: {end:?} {said:?}");
     }
     assert_eq!(*asked.borrow(), ["tool", "npm:@acme/tool"]);
@@ -784,6 +789,29 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
     assert!(e.marks().is_empty());
 
     // Several words: each gets its turn, and an error is said with its word.
+    // A tool word runs its tool and is searched for by nobody; the next word still gets its turn.
+    let ran = std::cell::RefCell::new(Vec::new());
+    let tool = |exe: &str, args: &[String]| {
+        ran.borrow_mut().push(format!("{exe} {}", args.join(" ")));
+        Ok((3, vec!["no such tool".to_string()]))
+    };
+    let mut lines = Vec::new();
+    let code = update::install_new::run_all(
+        &e.config(),
+        &["uv:ruff".to_string(), "a".to_string()],
+        &e.opts(false),
+        Io {
+            search: &|w: &str| if w == "a" { Ok(Matches::default()) } else { panic!("{w} was searched for") },
+            choose: None,
+            next_key: &mut no_keys,
+            tool: &tool,
+            say: &mut |l| lines.push(l),
+        },
+    );
+    assert_eq!(code.unwrap(), 1);
+    assert_eq!(lines.join("\n"), "Running uv tool install ruff...\nuv:ruff: uv exited with code 3: no such tool\n\nLooking for a...\nFound no program for a.");
+    assert_eq!(*ran.borrow(), ["uv tool install ruff"]);
+
     // The choices that are printed keep the version asked for.
     let words = ["a".to_string(), "b".to_string(), "c@1.5".to_string()];
     let by_word = |w: &str| match w {
@@ -794,8 +822,13 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
     let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let (mut keys, lines) = (no_keys, said.clone());
     let mut say = move |l: String| lines.borrow_mut().push(l);
-    let code =
-        update::install_new::run_all(&e.config(), &words, &e.opts(false), Io { search: &by_word, choose: None, next_key: &mut keys, say: &mut say }).unwrap();
+    let code = update::install_new::run_all(
+        &e.config(),
+        &words,
+        &e.opts(false),
+        Io { search: &by_word, choose: None, next_key: &mut keys, tool: &no_tool, say: &mut say },
+    )
+    .unwrap();
     let said = said.borrow().join("\n");
     assert_eq!(code, 1, "{said}");
     assert!(
@@ -805,8 +838,12 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
         "{said}"
     );
     // One word alone: its error is the caller's.
-    let one =
-        update::install_new::run_all(&e.config(), &words[1..2], &e.opts(false), Io { search: &by_word, choose: None, next_key: &mut keys, say: &mut say });
+    let one = update::install_new::run_all(
+        &e.config(),
+        &words[1..2],
+        &e.opts(false),
+        Io { search: &by_word, choose: None, next_key: &mut keys, tool: &no_tool, say: &mut say },
+    );
     assert_eq!(one.unwrap_err().to_string(), "winget isn't installed");
 
     let (code, out) = e.cli(&["--install"]);
@@ -817,6 +854,17 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
     // A word npm would install from a folder or a URL never reaches it.
     let (code, out) = e.cli(&["--install", "npm:../tool"]);
     assert!(code == 1 && out.contains("../tool is no npm package name"), "{out}");
+    // A word with a tool's prefix goes to that tool's rules, a version with it too, and none of
+    // them is searched for.
+    let (code, out) = e.cli(&["--install", "scoop:../a", "pnpm:@acme/../b", "go:golang.org/x/tools@v0.1.0"]);
+    assert!(
+        code == 1
+            && out.contains("scoop:../a: ../a is no scoop package name")
+            && out.contains("pnpm:@acme/../b: @acme/../b is no pnpm package name")
+            && out.contains("go:golang.org/x/tools@v0.1.0: go installs the latest version: a word with go: takes no @<version>")
+            && !out.contains("Looking for"),
+        "{out}"
+    );
     assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
 }
 
