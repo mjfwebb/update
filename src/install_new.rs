@@ -1,4 +1,5 @@
-//! `update --install <word>`: installs a program the list lacks and adds its row. The word is
+//! `update --install <word>...`: installs a program the list lacks and adds its row, for each
+//! word in turn. A word is
 //! a winget id, `npm:<package>`, or anything to search for; a word that is no exact id is never
 //! installed without a choice.
 
@@ -158,6 +159,70 @@ pub struct Io<'a, 'f> {
 /// already has is installed when it isn't, and gets no second row; one that is installed only
 /// gets its row. The list changes only after the install worked. Returns the exit code.
 pub fn run(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<i32> {
+    run_one(config, word, opts, io).map(|end| end.code)
+}
+
+/// `run` for each of `words` in turn. A word that fails, finds nothing or needs a choice that
+/// can't be asked for doesn't stop the next; an install the user cancelled stops them all.
+/// The exit code is 1 when any word ended with it, otherwise 2 when any did. One word alone is
+/// `run`: its error is the caller's to say.
+pub fn run_all<'f>(config: &Path, words: &[String], opts: &run::Opts, io: Io<'_, 'f>) -> Result<i32> {
+    if let [word] = words {
+        return run(config, word, opts, io);
+    }
+    let Io { search, mut choose, next_key, say } = io;
+    let mut one = |word: &str, say: &mut (dyn FnMut(String) + 'f)| {
+        run_one(config, word, opts, Io { search, choose: choose.as_deref_mut(), next_key: &mut *next_key, say })
+    };
+    Ok(each_word(words, say, &mut one))
+}
+
+/// What one word does, given where to say it.
+type OneWord<'a, 'f> = &'a mut dyn FnMut(&str, &mut (dyn FnMut(String) + 'f)) -> Result<End>;
+
+/// `one` for each word, with a blank line between two. Its exit code: 1 when any word ended
+/// with it, otherwise 2 when any did. An error is said and counts as 1, and the next word
+/// goes on; after a cancelled install no word does, and the ones left are named.
+fn each_word<'f>(words: &[String], say: &mut (dyn FnMut(String) + 'f), one: OneWord<'_, 'f>) -> i32 {
+    let mut codes = Vec::new();
+    for (i, word) in words.iter().enumerate() {
+        if i > 0 {
+            say(String::new());
+        }
+        match one(word, say) {
+            Ok(end) => {
+                codes.push(end.code);
+                if end.cancelled {
+                    let left: Vec<String> = words[i + 1..].iter().map(|w| term::sanitize(w)).collect();
+                    if !left.is_empty() {
+                        say(format!("Cancelled, so not looked for: {}.", left.join(", ")));
+                    }
+                    break;
+                }
+            }
+            Err(e) => {
+                say(format!("{}: {}", term::sanitize(word), crate::step::reason(&e)));
+                codes.push(1);
+            }
+        }
+    }
+    if codes.contains(&1) { 1 } else { codes.into_iter().max().unwrap_or(0) }
+}
+
+/// How one word ended: its exit code, and whether the user cancelled its install.
+#[derive(Debug, PartialEq)]
+pub struct End {
+    pub code: i32,
+    pub cancelled: bool,
+}
+
+impl End {
+    fn code(code: i32) -> End {
+        End { code, cancelled: false }
+    }
+}
+
+fn run_one(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<End> {
     let shown = term::sanitize(word);
     (io.say)(format!("Looking for {shown}..."));
     let entries = providers::entries(config)?;
@@ -168,7 +233,7 @@ pub fn run(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<i32> {
     let offer = match resolve(word, &entries, &matches) {
         Found::Nothing => {
             (io.say)(format!("Found no program for {shown}."));
-            return Ok(1);
+            return Ok(End::code(1));
         }
         Found::Exact(o) => o,
         Found::Choose(mut offers) => {
@@ -182,14 +247,14 @@ pub fn run(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<i32> {
                 for o in &offers {
                     (io.say)(format!("  {:<w$}  {}", o.word, o.row.title));
                 }
-                return Ok(2);
+                return Ok(End::code(2));
             };
             let rows: Vec<Candidate> = offers.iter().map(|o| o.row.clone()).collect();
             match choose(&rows) {
                 Some(i) if i < offers.len() => offers.swap_remove(i),
                 _ => {
                     (io.say)("Installed nothing.".into());
-                    return Ok(0);
+                    return Ok(End::code(0));
                 }
             }
         }
@@ -206,7 +271,7 @@ pub fn install_offer(
     opts: &run::Opts,
     next_key: &mut dyn FnMut() -> Option<KeyEvent>,
     say: &mut dyn FnMut(String),
-) -> Result<i32> {
+) -> Result<End> {
     let (word, covering) = (&offer.word, &offer.row.name);
     let new = match &offer.listed {
         Listed::No => &offer.row,
@@ -215,13 +280,14 @@ pub fn install_offer(
             return Ok(match install_row(config, covering, opts, next_key)? {
                 Ran::AlreadyInstalled => {
                     say(format!("{word} is already installed, and in your list as {covering}."));
-                    0
+                    End::code(0)
                 }
                 Ran::Installed => {
                     say(format!("Installed {covering}, which your list already had."));
-                    0
+                    End::code(0)
                 }
-                Ran::Failed => 1,
+                Ran::Failed => End::code(1),
+                Ran::Cancelled => End { code: 1, cancelled: true },
             });
         }
     };
@@ -230,31 +296,33 @@ pub fn install_offer(
     // No built-in row beside it: this list is one program.
     crate::state::replace_file(&alone, format!("self_update = false\n\n{}", new.toml).as_bytes(), |_| Ok(()))?;
     let ran = install_row(&alone, &new.name, &run::Opts { config: alone.clone(), ..opts.clone() }, next_key)?;
-    if matches!(ran, Ran::Failed) {
+    if matches!(ran, Ran::Failed | Ran::Cancelled) {
         say(format!("{word} was not installed, and your list is as it was."));
-        return Ok(1);
+        return Ok(End { code: 1, cancelled: matches!(ran, Ran::Cancelled) });
     }
     let did = if matches!(ran, Ran::Installed) { "Installed" } else { "Already installed:" };
     if matches!(offer.listed, Listed::Group(_)) {
         // The group row covers the program from here on.
         say(format!("{did} {word}, which your row {covering} covers."));
-        return Ok(0);
+        return Ok(End::code(0));
     }
     match discover::append(config, &[new]) {
         Ok(()) => say(format!("{did} {word}. Added it to {} as {}.", config.display(), new.name)),
         Err(e) => {
             say(format!("{did} {word}, but its row couldn't be added to your list: {}", crate::step::reason(&e)));
             say(format!("The row:\n{}", new.toml.trim_end()));
-            return Ok(1);
+            return Ok(End::code(1));
         }
     }
-    Ok(0)
+    Ok(End::code(0))
 }
 
 enum Ran {
     Installed,
     AlreadyInstalled,
     Failed,
+    /// The user stopped the install.
+    Cancelled,
 }
 
 /// Checks the row `name` of the list at `config` and installs its program when it isn't
@@ -273,7 +341,11 @@ fn install_row(config: &Path, name: &str, opts: &run::Opts, next_key: &mut dyn F
         c.action = Some(Action::Install);
     }
     let out = run::run_updates(&picked, Some(checks), opts, next_key);
-    Ok(if out.ok && !out.cancelled { Ran::Installed } else { Ran::Failed })
+    Ok(match (out.cancelled, out.ok) {
+        (true, _) => Ran::Cancelled,
+        (false, true) => Ran::Installed,
+        (false, false) => Ran::Failed,
+    })
 }
 
 #[cfg(test)]
@@ -341,6 +413,39 @@ mod tests {
         let no = search_with("tool", &winget, &no_npm).unwrap();
         assert_eq!((no.winget.len(), no.npm, no.left_out), (1, None, None));
         assert_eq!(search_with("npm:tool", &winget, &no_npm).unwrap_err().to_string(), "npm isn't installed");
+    }
+
+    #[test]
+    fn several_words_each_get_their_turn_until_one_is_cancelled() {
+        let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let go = |w: &[&str], ends: &dyn Fn(&str) -> Result<End>| {
+            let (mut said, mut asked) = (Vec::new(), Vec::new());
+            let code = each_word(&words(w), &mut |l| said.push(l), &mut |word, _| {
+                asked.push(word.to_string());
+                ends(word)
+            });
+            (code, asked.join(" "), said.join("\n"))
+        };
+        let by_name = |word: &str| match word {
+            "ok" => Ok(End::code(0)),
+            "none" => Ok(End::code(1)),
+            "choose" => Ok(End::code(2)),
+            "stop" => Ok(End { code: 1, cancelled: true }),
+            _ => Err(anyhow::anyhow!("winget isn't installed")),
+        };
+        // Each word is asked in the order given, with a blank line between two.
+        assert_eq!(go(&["ok", "ok", "ok"], &by_name), (0, "ok ok ok".into(), "\n".into()));
+        // A word that fails or needs a choice doesn't stop the next. 1 wins over 2, which
+        // wins over 0, wherever it comes.
+        assert_eq!(go(&["none", "ok"], &by_name).0, 1);
+        assert_eq!(go(&["choose", "ok"], &by_name).0, 2);
+        assert_eq!(go(&["ok", "choose", "none", "ok"], &by_name), (1, "ok choose none ok".into(), "\n\n".into()));
+        assert_eq!(go(&["none", "choose"], &by_name).0, 1);
+        // An error is said with its word, and the next word goes on.
+        assert_eq!(go(&["down", "ok"], &by_name), (1, "down ok".into(), "down: winget isn't installed\n".into()));
+        // After a cancelled install no word is asked, and the ones left are named.
+        assert_eq!(go(&["ok", "stop", "a\u{1b}[2J", "b"], &by_name), (1, "ok stop".into(), "\nCancelled, so not looked for: a, b.".into()));
+        assert_eq!(go(&["ok", "stop"], &by_name), (1, "ok stop".into(), String::new()));
     }
 
     #[test]

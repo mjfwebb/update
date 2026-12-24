@@ -31,7 +31,7 @@ update <name>@<version>       install that version (also with other names)
 update -a, --all              install every update the menu's a key would pick
 update -l, --list             check every provider and print a table
 update --versions <name>      list the versions <name>@<version> can pick
-update -i, --install <word>   install a new program and add it: a name, a winget id or npm:<package>
+update -i, --install <word>...  install new programs and add them: a name, a winget id or npm:<package>
 update --discover [--print]   find installed programs your list lacks, and add the ones you pick
 update --completions <shell>  print Tab completion for powershell or bash, for a profile to load
 update --version              print this program's version
@@ -42,7 +42,7 @@ A bare word is always a program: its name from your list, or with `--install` on
 
 `-f` alone opens the menu, and the rows you select there install even when current. With no console, `--discover` prints the rows it would add, as `--print` does. When winget gives no list (it isn't installed, or it failed) or can't reach its own source, `--discover` and `+` say so and offer what was found.
 
-`--install` takes one word. A winget id (`Bitwarden.Bitwarden`, in any case) or `npm:<package>` installs that program and adds its row to the end of your list. Any other word is searched for in winget's own source, and in the npm registry for a package of exactly that name, and you pick one of what was found. With no console, or when the npm package is all that was found, the matches are printed with the word that installs each. Your list changes only after the install worked, so one that fails or is cancelled leaves it as it was. A program already installed only gets its row. One your list already has is installed when it isn't, and gets no second row; that holds for a package a `winget-group` row covers too.
+`--install` takes one word for each program, and works through them in the order given: one that fails, or finds nothing, doesn't stop the next, and Esc twice during an install stops them all. A word given twice is looked for once. A winget id (`Bitwarden.Bitwarden`, in any case) or `npm:<package>` installs that program and adds its row to the end of your list. Any other word is searched for in winget's own source, and in the npm registry for a package of exactly that name, and you pick one of what was found. With no console, or when the npm package is all that was found, the matches are printed with the word that installs each. Your list changes only after the install worked, so one that fails or is cancelled leaves it as it was. A program already installed only gets its row. One your list already has is installed when it isn't, and gets no second row; that holds for a package a `winget-group` row covers too.
 
 Exit codes: 1 when an install failed, a check failed under `--all`, a name is not in your list, `--install` found no program or couldn't add the row of one it installed, or your list doesn't load; 2 for a mistake in the command line, when `--install` needs you to pick a program and printed the choices instead, or when the menu has no console and no Windows Terminal to open in.
 

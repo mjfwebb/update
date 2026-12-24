@@ -35,7 +35,7 @@ update <name>@<version>       install that version (also with other names)
 update -a, --all              install every update the menu's a key would pick
 update -l, --list             check every provider and print a table
 update --versions <name>      list the versions <name>@<version> can pick
-update -i, --install <word>   install a new program and add it: a name, a winget id or npm:<package>
+update -i, --install <word>...  install new programs and add them: a name, a winget id or npm:<package>
 update --discover [--print]   find installed programs your list lacks, and add the ones you pick
 update --completions <shell>  print Tab completion for powershell or bash, for a profile to load
 update --version              print this program's version
@@ -115,7 +115,7 @@ pub fn main(args: Vec<String>) -> Result<i32> {
         Cmd::All => cli_all(&ps, &opts),
         Cmd::Discover { print } => discover(&config, print),
         Cmd::Versions(name) => cli_versions(&ps, &name),
-        Cmd::InstallNew(word) => cli_install_new(&config, &word, &opts),
+        Cmd::InstallNew(words) => cli_install_new(&config, &words, &opts),
         Cmd::Install { words, .. } => cli_run(&ps, &words.iter().map(String::as_str).collect::<Vec<_>>(), &opts),
         _ => {
             use std::io::IsTerminal;
@@ -329,9 +329,19 @@ fn discover(config: &std::path::Path, print: bool) -> Result<i32> {
     Ok(0)
 }
 
-/// `update --install <word>`: with a console, a word that could be several programs opens the
-/// picker; without one, the programs are printed.
-fn cli_install_new(config: &std::path::Path, word: &str, opts: &run::Opts) -> Result<i32> {
+/// `update --install <word>...`, each word in turn: with a console, a word that could be several
+/// programs opens the picker; without one, the programs are printed.
+fn cli_install_new(config: &std::path::Path, words: &[String], opts: &run::Opts) -> Result<i32> {
+    let tty = term::is_tty();
+    // Raw keys for an install: made at its first key, and dropped as the next word's search
+    // starts. That search can then be stopped with Ctrl+C, and the picker after it, whose own
+    // console turns raw keys off as it goes, leaves none behind that the next install would
+    // take for its own.
+    let raw: std::cell::RefCell<Option<term::Console>> = std::cell::RefCell::new(None);
+    let search = |word: &str| {
+        raw.borrow_mut().take();
+        install_new::search(word)
+    };
     let mut choose = |rows: &[discover::Candidate]| {
         // The picker's screen takes a background that isn't known as dark; the run after it is on
         // the shell's own screen again, in the colours it would have had.
@@ -344,16 +354,15 @@ fn cli_install_new(config: &std::path::Path, word: &str, opts: &run::Opts) -> Re
         theme::take(theme);
         picked
     };
-    let tty = term::is_tty();
-    // Raw keys only for the run: the search before it can still be stopped with Ctrl+C.
-    let mut console = None;
     let mut next_key = || {
-        console.get_or_insert_with(|| tty.then(term::Console::raw_keys));
+        if tty {
+            raw.borrow_mut().get_or_insert_with(term::Console::raw_keys);
+        }
         console_key()
     };
     let mut say = |line: String| println!("{line}");
-    let io = install_new::Io { search: &install_new::search, choose: if tty { Some(&mut choose) } else { None }, next_key: &mut next_key, say: &mut say };
-    install_new::run(config, word, opts, io)
+    let io = install_new::Io { search: &search, choose: if tty { Some(&mut choose) } else { None }, next_key: &mut next_key, say: &mut say };
+    install_new::run_all(config, words, opts, io)
 }
 
 /// The discover picker on the current screen, then the picked rows added. The names added, or
