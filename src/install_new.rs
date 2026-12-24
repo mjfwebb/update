@@ -13,7 +13,7 @@ use crossterm::event::KeyEvent;
 use std::path::Path;
 
 /// The prefix of a word that names an npm package.
-pub(crate) const NPM: &str = "npm:";
+const NPM: &str = "npm:";
 
 /// What a word found.
 #[derive(Debug, Default, Clone, PartialEq)]

@@ -125,12 +125,11 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
         if names.is_empty() || force || names.iter().any(|n| n.is_empty()) {
             return Err("usage: update --install <word>...".into());
         }
-        // A word given twice is looked for once. winget reads a name in any case; an npm package
-        // name is exact, and the registry holds old names that differ only in case.
+        // A word given twice is looked for once. Only the same letters are the same word: an
+        // npm package name is exact, and every word is also looked up as one.
         let mut words: Vec<String> = Vec::new();
         for n in names {
-            let exact = n.starts_with(crate::install_new::NPM);
-            if !words.iter().any(|w| *w == n || (!exact && w.eq_ignore_ascii_case(&n))) {
+            if !words.contains(&n) {
                 words.push(n);
             }
         }
@@ -173,9 +172,18 @@ mod tests {
         assert_eq!(p("node --versions"), Ok(Cmd::Versions("node".into())));
         assert_eq!(p("--install bitwarden"), Ok(Cmd::InstallNew(vec!["bitwarden".into()])));
         assert_eq!(p("npm:@acme/tool -i"), Ok(Cmd::InstallNew(vec!["npm:@acme/tool".into()])));
-        // Several words, in the order given, and one given twice only once.
-        assert_eq!(p("--install jq Git.Git JQ npm:tool git.git"), Ok(Cmd::InstallNew(vec!["jq".into(), "Git.Git".into(), "npm:tool".into()])));
-        assert_eq!(p("-i npm:JSONStream npm:jsonstream npm:JSONStream"), Ok(Cmd::InstallNew(vec!["npm:JSONStream".into(), "npm:jsonstream".into()])));
+        // Several words, in the order given, and one given twice only once. A word in other
+        // letters is another word, whatever the two are.
+        assert_eq!(p("--install jq Git.Git jq npm:tool Git.Git"), Ok(Cmd::InstallNew(vec!["jq".into(), "Git.Git".into(), "npm:tool".into()])));
+        let kept = |line: &str| match p(line) {
+            Ok(Cmd::InstallNew(words)) => words.join(" "),
+            other => panic!("{other:?}"),
+        };
+        for line in
+            ["-i jq JQ", "-i JSONStream jsonstream", "-i npm:JSONStream npm:jsonstream", "-i npm:tool NPM:tool", "-i NPM:tool npm:tool", "-i npm:tool tool"]
+        {
+            assert_eq!(kept(line), line[3..], "{line}");
+        }
         assert_eq!(p("--discover --print"), Ok(Cmd::Discover { print: true }));
         assert_eq!(p("--completions bash"), Ok(Cmd::Completions("bash".into())));
         assert_eq!(p("--version"), Ok(Cmd::Version));

@@ -333,17 +333,16 @@ fn discover(config: &std::path::Path, print: bool) -> Result<i32> {
 /// programs opens the picker; without one, the programs are printed.
 fn cli_install_new(config: &std::path::Path, words: &[String], opts: &run::Opts) -> Result<i32> {
     let tty = term::is_tty();
-    // Raw keys only while an install runs. They are made at its first key and dropped when the
-    // next word's search or picker starts: the search can then be stopped with Ctrl+C, and the
-    // picker's own console, which turns raw keys off as it goes, leaves none behind that the
-    // install after it would take for its own.
+    // Raw keys for an install: made at its first key, and dropped as the next word's search
+    // starts. That search can then be stopped with Ctrl+C, and the picker after it, whose own
+    // console turns raw keys off as it goes, leaves none behind that the next install would
+    // take for its own.
     let raw: std::cell::RefCell<Option<term::Console>> = std::cell::RefCell::new(None);
     let search = |word: &str| {
         raw.borrow_mut().take();
         install_new::search(word)
     };
     let mut choose = |rows: &[discover::Candidate]| {
-        raw.borrow_mut().take();
         // The picker's screen takes a background that isn't known as dark; the run after it is on
         // the shell's own screen again, in the colours it would have had.
         let theme = theme::name();
