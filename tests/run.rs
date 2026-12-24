@@ -525,10 +525,20 @@ fn offer(e: &Env, name: &str, settings: Option<&str>) -> update::install_new::Of
 
 /// Installs an offer: how it ended, and what it said.
 fn install_offer_ended(e: &Env, o: &update::install_new::Offer, keys: &mut dyn FnMut() -> Option<KeyEvent>) -> (update::install_new::End, String) {
+    install_offer_at(e, o, None, keys).unwrap()
+}
+
+/// Installs an offer at a version, or at the latest with none.
+fn install_offer_at(
+    e: &Env,
+    o: &update::install_new::Offer,
+    version: Option<&str>,
+    keys: &mut dyn FnMut() -> Option<KeyEvent>,
+) -> anyhow::Result<(update::install_new::End, String)> {
     let _g = ONE_RUN.lock().unwrap_or_else(|e| e.into_inner());
     let mut said = Vec::new();
-    let end = update::install_new::install_offer(&e.config(), o, &e.opts(false), keys, &mut |l| said.push(l)).unwrap();
-    (end, said.join("\n"))
+    let end = update::install_new::install_offer(&e.config(), o, version, &e.opts(false), keys, &mut |l| said.push(l))?;
+    Ok((end, said.join("\n")))
 }
 
 /// Installs an offer that nobody cancels: the exit code, and what it said.
@@ -555,6 +565,54 @@ fn a_new_program_is_installed_and_its_row_added() {
     assert_eq!((code, said), (0, format!("Already installed: Acme.fake-here. Added it to {} as fake-here.", e.config().display())));
     assert_eq!(e.marks(), ["fake-new@1.0"]);
     assert!(std::fs::read_to_string(e.config()).unwrap().ends_with(&here.row.toml));
+}
+
+#[test]
+fn a_new_program_is_installed_at_the_version_asked_for() {
+    let e = Env::new("install-version");
+    let before = std::fs::read_to_string(e.config()).unwrap();
+    let versions = "latest = \"3.0\"\nlist = [\"3.0\", \"2.1\", \"2.0\"]\n";
+    let at = |o: &update::install_new::Offer, v: &str| install_offer_at(&e, o, Some(v), &mut no_keys);
+
+    // A version the program never had: nothing is installed, and the list is as it was.
+    let new = offer(&e, "fake-v", Some(versions));
+    assert_eq!(at(&new, "2.5").unwrap_err().to_string(), "fake-v has no version 2.5. Nearest: 2.1, 2.0");
+    assert!(e.marks().is_empty());
+    assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
+
+    let (end, said) = at(&new, "2.0").unwrap();
+    assert_eq!((end.code, said), (0, format!("Installed Acme.fake-v. Added it to {} as fake-v.", e.config().display())));
+    assert_eq!(e.marks(), ["fake-v@2.0"]);
+    // With no version it is the latest, as before.
+    let (code, _) = install_offer(&e, &offer(&e, "fake-w", Some(versions)), &mut no_keys);
+    assert_eq!((code, e.marks().last().map(String::as_str)), (0, Some("fake-w@3.0")));
+
+    // One that is installed keeps its version, whatever was asked for, and the line says what
+    // changes it: not listed yet, listed, and covered by a group row that can't.
+    let here = offer(&e, "fake-here", Some("installed = \"1.0\"\nlatest = \"3.0\"\nlist = [\"3.0\", \"2.0\"]\n"));
+    let (end, said) = at(&here, "2.0").unwrap();
+    assert!(end.code == 0 && said.ends_with("as fake-here.\nIts version was left as it is: update fake-here@2.0 installs that one."), "{said}");
+    let (end, said) = at(&offer(&e, "fake-current", None), "0.5").unwrap();
+    assert_eq!(
+        (end.code, said.as_str()),
+        (
+            0,
+            "Acme.fake-current is already installed, and in your list as fake-current.\nIts version was left as it is: update fake-current@0.5 installs that one."
+        )
+    );
+    let covered = update::install_new::Offer {
+        row: update::discover::Candidate { toml: String::new(), ..offer(&e, "fake-current", None).row },
+        listed: update::install_new::Listed::Group(here.row.clone()),
+        ..here.clone()
+    };
+    let (end, said) = at(&covered, "2.0").unwrap();
+    assert_eq!((end.code, said.as_str()), (0, "Already installed: Acme.fake-here, which your row fake-current covers.\nIts version was left as it is."));
+    assert_eq!(e.marks().len(), 2, "{:?}", e.marks());
+
+    // A program that lists no versions can't be asked for one: a listed row that isn't installed.
+    assert_eq!(at(&offer(&e, "fake-absent", None), "0.9").unwrap_err().to_string(), "fake-absent lists no versions, so it can't be installed at 0.9");
+    assert_eq!(e.marks().len(), 2, "{:?}", e.marks());
+    assert!(std::fs::read_to_string(e.config()).unwrap().starts_with(&before));
 }
 
 #[test]
@@ -596,7 +654,7 @@ fn the_list_changes_only_after_the_install_worked() {
     let bad = offer(&e, "fake-bad", Some("no_such_setting = 1\n"));
     {
         let _g = ONE_RUN.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(update::install_new::install_offer(&e.config(), &bad, &e.opts(false), &mut no_keys, &mut |_| {}).is_err());
+        assert!(update::install_new::install_offer(&e.config(), &bad, None, &e.opts(false), &mut no_keys, &mut |_| {}).is_err());
     }
     unchanged();
 
@@ -677,6 +735,18 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
         code.map(|c| (c, said.borrow().join("\n")))
     };
     assert_eq!(go(&nothing, None).unwrap(), (1, "Looking for tool...\nFound no program for tool.".into()));
+    // A word with a version is looked for without it, and one with an @ and no version is refused.
+    let asked = std::cell::RefCell::new(Vec::new());
+    let noting = |w: &str| {
+        asked.borrow_mut().push(w.to_string());
+        Ok(Matches::default())
+    };
+    for (word, code) in [("tool@1.0", Some(1)), ("npm:@acme/tool@1.0", Some(1)), ("tool@", None)] {
+        let (mut keys, mut said) = (no_keys, Vec::new());
+        let end = run(&e.config(), word, &e.opts(false), Io { search: &noting, choose: None, next_key: &mut keys, say: &mut |l| said.push(l) });
+        assert_eq!(end.as_ref().ok().copied(), code, "{word}: {end:?} {said:?}");
+    }
+    assert_eq!(*asked.borrow(), ["tool", "npm:@acme/tool"]);
     // No console to ask on: each choice with the word that installs it.
     let (code, said) = go(&two, None).unwrap();
     assert_eq!(code, 2);

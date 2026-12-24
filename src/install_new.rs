@@ -1,7 +1,6 @@
 //! `update --install <word>...`: installs a program the list lacks and adds its row, for each
-//! word in turn. A word is
-//! a winget id, `npm:<package>`, or anything to search for; a word that is no exact id is never
-//! installed without a choice.
+//! word in turn. A word is a winget id, `npm:<package>`, or anything to search for, and may end
+//! in `@<version>`; a word that is no exact id is never installed without a choice.
 
 use crate::check::Action;
 use crate::discover::{self, Candidate};
@@ -222,7 +221,21 @@ impl End {
     }
 }
 
+/// A word without its `@<version>`, and the version. The `@` that begins an npm scope
+/// (`npm:@acme/tool`, `@acme/tool`) is part of the name.
+fn versioned(word: &str) -> Result<(&str, Option<&str>)> {
+    let name_at = if word.starts_with(NPM) { NPM.len() } else { 0 };
+    match word[name_at..].rfind('@').filter(|&at| at > 0) {
+        None => Ok((word, None)),
+        Some(at) => match &word[name_at + at + 1..] {
+            "" => bail!("{} names no version after its @", term::sanitize(word)),
+            version => Ok((&word[..name_at + at], Some(version))),
+        },
+    }
+}
+
 fn run_one(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<End> {
+    let (word, version) = versioned(word)?;
     let shown = term::sanitize(word);
     (io.say)(format!("Looking for {shown}..."));
     let entries = providers::entries(config)?;
@@ -259,15 +272,17 @@ fn run_one(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<End> {
             }
         }
     };
-    install_offer(config, &offer, opts, io.next_key, io.say)
+    install_offer(config, &offer, version, opts, io.next_key, io.say)
 }
 
 /// Installs the program of `offer` and adds its row to the list at `config`, as `run` says. A
 /// row the list lacks is installed from a list of its own in temp, and reaches the real list
 /// only once its program is installed: whatever ends the install, the list is as it was.
+/// `version` is the one to install; a program that is installed already keeps its own.
 pub fn install_offer(
     config: &Path,
     offer: &Offer,
+    version: Option<&str>,
     opts: &run::Opts,
     next_key: &mut dyn FnMut() -> Option<KeyEvent>,
     say: &mut dyn FnMut(String),
@@ -277,9 +292,10 @@ pub fn install_offer(
         Listed::No => &offer.row,
         Listed::Group(own) => own,
         Listed::Row => {
-            return Ok(match install_row(config, covering, opts, next_key)? {
+            return Ok(match install_row(config, covering, opts, next_key, version)? {
                 Ran::AlreadyInstalled => {
                     say(format!("{word} is already installed, and in your list as {covering}."));
+                    left_as_it_is(version, Some(covering), say);
                     End::code(0)
                 }
                 Ran::Installed => {
@@ -295,7 +311,7 @@ pub fn install_offer(
     let alone = dir.join("providers.toml");
     // No built-in row beside it: this list is one program.
     crate::state::replace_file(&alone, format!("self_update = false\n\n{}", new.toml).as_bytes(), |_| Ok(()))?;
-    let ran = install_row(&alone, &new.name, &run::Opts { config: alone.clone(), ..opts.clone() }, next_key)?;
+    let ran = install_row(&alone, &new.name, &run::Opts { config: alone.clone(), ..opts.clone() }, next_key, version)?;
     if matches!(ran, Ran::Failed | Ran::Cancelled) {
         say(format!("{word} was not installed, and your list is as it was."));
         return Ok(End { code: 1, cancelled: matches!(ran, Ran::Cancelled) });
@@ -304,10 +320,18 @@ pub fn install_offer(
     if matches!(offer.listed, Listed::Group(_)) {
         // The group row covers the program from here on.
         say(format!("{did} {word}, which your row {covering} covers."));
+        if matches!(ran, Ran::AlreadyInstalled) {
+            left_as_it_is(version, None, say);
+        }
         return Ok(End::code(0));
     }
     match discover::append(config, &[new]) {
-        Ok(()) => say(format!("{did} {word}. Added it to {} as {}.", config.display(), new.name)),
+        Ok(()) => {
+            say(format!("{did} {word}. Added it to {} as {}.", config.display(), new.name));
+            if matches!(ran, Ran::AlreadyInstalled) {
+                left_as_it_is(version, Some(&new.name), say);
+            }
+        }
         Err(e) => {
             say(format!("{did} {word}, but its row couldn't be added to your list: {}", crate::step::reason(&e)));
             say(format!("The row:\n{}", new.toml.trim_end()));
@@ -315,6 +339,16 @@ pub fn install_offer(
         }
     }
     Ok(End::code(0))
+}
+
+/// Says that a version asked for was not installed over the one that is there, and what
+/// installs it: `row` is the row of the list that can.
+fn left_as_it_is(version: Option<&str>, row: Option<&str>, say: &mut dyn FnMut(String)) {
+    let Some(v) = version.map(term::sanitize) else { return };
+    match row {
+        Some(row) => say(format!("Its version was left as it is: update {row}@{v} installs that one.")),
+        None => say("Its version was left as it is.".to_string()),
+    }
 }
 
 enum Ran {
@@ -327,7 +361,7 @@ enum Ran {
 
 /// Checks the row `name` of the list at `config` and installs its program when it isn't
 /// installed. `opts.config` is the list the install's own process reads the row from.
-fn install_row(config: &Path, name: &str, opts: &run::Opts, next_key: &mut dyn FnMut() -> Option<KeyEvent>) -> Result<Ran> {
+fn install_row(config: &Path, name: &str, opts: &run::Opts, next_key: &mut dyn FnMut() -> Option<KeyEvent>, version: Option<&str>) -> Result<Ran> {
     let ps = providers::load(config)?;
     let Some(p) = ps.iter().find(|p| p.meta().name == name) else { bail!("no provider named {name}") };
     let picked = [p.clone()];
@@ -339,6 +373,17 @@ fn install_row(config: &Path, name: &str, opts: &run::Opts, next_key: &mut dyn F
         }
         // A run alone skips a program that isn't installed.
         c.action = Some(Action::Install);
+        if let Some(v) = version {
+            // Before anything is installed: a version the program never had is a mistake to name.
+            let list = providers::lookup(|| p.versions())?;
+            if list.is_empty() {
+                bail!("{} lists no versions, so it can't be installed at {}", term::sanitize(name), term::sanitize(v));
+            }
+            if !list.iter().any(|x| x == v) {
+                bail!("{} has no version {}. Nearest: {}", term::sanitize(name), term::sanitize(v), crate::nearest(&list, v).join(", "));
+            }
+            c.version = Some(v.to_string());
+        }
     }
     let out = run::run_updates(&picked, Some(checks), opts, next_key);
     Ok(match (out.cancelled, out.ok) {
@@ -362,6 +407,30 @@ mod tests {
 
     fn found() -> Matches {
         Matches { winget: vec![pkg("Acme Tool", "Acme.Tool"), pkg("Acme Tool CLI", "Acme.Tool.CLI")], ..Default::default() }
+    }
+
+    #[test]
+    fn a_word_ends_in_the_version_it_asks_for() {
+        for (word, name, version) in [
+            ("Git.Git", "Git.Git", None),
+            ("Git.Git@2.47.0", "Git.Git", Some("2.47.0")),
+            ("git@2.47.0", "git", Some("2.47.0")),
+            ("npm:tool", "npm:tool", None),
+            ("npm:tool@1.2.3", "npm:tool", Some("1.2.3")),
+            // The @ of an npm scope is the name's own, with the prefix and without.
+            ("npm:@acme/tool", "npm:@acme/tool", None),
+            ("npm:@acme/tool@1.2.3", "npm:@acme/tool", Some("1.2.3")),
+            ("@acme/tool", "@acme/tool", None),
+            ("@acme/tool@next", "@acme/tool", Some("next")),
+            // The last @ is the version's.
+            ("a@b@1.0", "a@b", Some("1.0")),
+        ] {
+            assert_eq!(versioned(word).unwrap(), (name, version), "{word}");
+        }
+        for word in ["Git.Git@", "npm:tool@", "npm:@acme/tool@", "x\u{1b}[2J@"] {
+            let said = versioned(word).unwrap_err().to_string();
+            assert!(said.ends_with("names no version after its @") && !said.contains('\u{1b}'), "{word}: {said}");
+        }
     }
 
     #[test]
