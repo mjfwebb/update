@@ -587,19 +587,28 @@ fn a_new_program_is_installed_at_the_version_asked_for() {
     let (code, _) = install_offer(&e, &offer(&e, "fake-w", Some(versions)), &mut no_keys);
     assert_eq!((code, e.marks().last().map(String::as_str)), (0, Some("fake-w@3.0")));
 
-    // One that is installed keeps its version, whatever was asked for, and the line says what
-    // changes it: not listed yet, listed, and covered by a group row that can't.
-    let here = offer(&e, "fake-here", Some("installed = \"1.0\"\nlatest = \"3.0\"\nlist = [\"3.0\", \"2.0\"]\n"));
+    // One that is installed keeps its version, and the line says what changes it: not listed
+    // yet, listed, and covered by a group row that can't. A version it never had is refused
+    // before its row is added, and the version it has needs no line.
+    let here = offer(&e, "fake-here", Some("installed = \"1.0\"\nlatest = \"3.0\"\nlist = [\"3.0\", \"2.0\", \"1.0\"]\n"));
+    assert_eq!(at(&here, "2.5").unwrap_err().to_string(), "fake-here has no version 2.5. Nearest: 2.0");
+    assert_eq!(std::fs::read_to_string(e.config()).unwrap().matches("fake-here").count(), 0);
+    let (end, said) = at(&offer(&e, "fake-same", Some("installed = \"1.0\"\nlist = [\"2.0\", \"1.0\"]\n")), "1.0").unwrap();
+    assert_eq!((end.code, said), (0, format!("Already installed: Acme.fake-same. Added it to {} as fake-same.", e.config().display())));
     let (end, said) = at(&here, "2.0").unwrap();
     assert!(end.code == 0 && said.ends_with("as fake-here.\nIts version was left as it is: update fake-here@2.0 installs that one."), "{said}");
-    let (end, said) = at(&offer(&e, "fake-current", None), "0.5").unwrap();
+    let current = offer(&e, "fake-current", None);
+    assert_eq!(at(&current, "0.5").unwrap_err().to_string(), "fake-current has no version 0.5. Nearest: 2.0, 1.5, 1.4.2");
+    let (end, said) = at(&current, "1.5").unwrap();
     assert_eq!(
         (end.code, said.as_str()),
         (
             0,
-            "Acme.fake-current is already installed, and in your list as fake-current.\nIts version was left as it is: update fake-current@0.5 installs that one."
+            "Acme.fake-current is already installed, and in your list as fake-current.\nIts version was left as it is: update fake-current@1.5 installs that one."
         )
     );
+    let (end, said) = at(&current, "2.0").unwrap();
+    assert_eq!((end.code, said.as_str()), (0, "Acme.fake-current is already installed, and in your list as fake-current."));
     let covered = update::install_new::Offer {
         row: update::discover::Candidate { toml: String::new(), ..offer(&e, "fake-current", None).row },
         listed: update::install_new::Listed::Group(here.row.clone()),
@@ -775,7 +784,8 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
     assert!(e.marks().is_empty());
 
     // Several words: each gets its turn, and an error is said with its word.
-    let words = ["a".to_string(), "b".to_string(), "c".to_string()];
+    // The choices that are printed keep the version asked for.
+    let words = ["a".to_string(), "b".to_string(), "c@1.5".to_string()];
     let by_word = |w: &str| match w {
         "a" => Ok(Matches::default()),
         "b" => Err(anyhow::anyhow!("winget isn't installed")),
@@ -791,7 +801,7 @@ fn a_word_that_finds_nothing_or_several_installs_nothing() {
     assert!(
         said.starts_with(
             "Looking for a...\nFound no program for a.\n\nLooking for b...\nb: winget isn't installed\n\nLooking for c...\nc could be any of these."
-        ) && said.ends_with("  Acme.Tool.CLI  Acme Tool CLI"),
+        ) && said.ends_with("\n  Acme.Tool@1.5      Acme Tool\n  Acme.Tool.CLI@1.5  Acme Tool CLI"),
         "{said}"
     );
     // One word alone: its error is the caller's.

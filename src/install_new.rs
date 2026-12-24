@@ -256,9 +256,11 @@ fn run_one(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<End> {
             let beside_winget = offers.iter().any(|o| !o.word.starts_with(NPM));
             let Some(choose) = io.choose.filter(|_| beside_winget) else {
                 (io.say)(format!("{shown} could be any of these. Run update --install with one of the words on the left:"));
-                let w = offers.iter().map(|o| term::chars(&o.word)).max().unwrap_or(0);
+                // Each word carries the version asked for, so the word that is run installs it.
+                let at = version.map(|v| format!("@{}", term::sanitize(v))).unwrap_or_default();
+                let w = offers.iter().map(|o| term::chars(&o.word)).max().unwrap_or(0) + term::chars(&at);
                 for o in &offers {
-                    (io.say)(format!("  {:<w$}  {}", o.word, o.row.title));
+                    (io.say)(format!("  {:<w$}  {}", format!("{}{at}", o.word), o.row.title));
                 }
                 return Ok(End::code(2));
             };
@@ -293,9 +295,9 @@ pub fn install_offer(
         Listed::Group(own) => own,
         Listed::Row => {
             return Ok(match install_row(config, covering, opts, next_key, version)? {
-                Ran::AlreadyInstalled => {
+                Ran::AlreadyInstalled { other } => {
                     say(format!("{word} is already installed, and in your list as {covering}."));
-                    left_as_it_is(version, Some(covering), say);
+                    left_as_it_is(other, Some(covering), say);
                     End::code(0)
                 }
                 Ran::Installed => {
@@ -320,16 +322,16 @@ pub fn install_offer(
     if matches!(offer.listed, Listed::Group(_)) {
         // The group row covers the program from here on.
         say(format!("{did} {word}, which your row {covering} covers."));
-        if matches!(ran, Ran::AlreadyInstalled) {
-            left_as_it_is(version, None, say);
+        if let Ran::AlreadyInstalled { other } = ran {
+            left_as_it_is(other, None, say);
         }
         return Ok(End::code(0));
     }
     match discover::append(config, &[new]) {
         Ok(()) => {
             say(format!("{did} {word}. Added it to {} as {}.", config.display(), new.name));
-            if matches!(ran, Ran::AlreadyInstalled) {
-                left_as_it_is(version, Some(&new.name), say);
+            if let Ran::AlreadyInstalled { other } = ran {
+                left_as_it_is(other, Some(&new.name), say);
             }
         }
         Err(e) => {
@@ -341,10 +343,10 @@ pub fn install_offer(
     Ok(End::code(0))
 }
 
-/// Says that a version asked for was not installed over the one that is there, and what
+/// Says that the version asked for was not installed over the other one that is there, and what
 /// installs it: `row` is the row of the list that can.
-fn left_as_it_is(version: Option<&str>, row: Option<&str>, say: &mut dyn FnMut(String)) {
-    let Some(v) = version.map(term::sanitize) else { return };
+fn left_as_it_is(other: Option<String>, row: Option<&str>, say: &mut dyn FnMut(String)) {
+    let Some(v) = other.as_deref().map(term::sanitize) else { return };
     match row {
         Some(row) => say(format!("Its version was left as it is: update {row}@{v} installs that one.")),
         None => say("Its version was left as it is.".to_string()),
@@ -353,7 +355,10 @@ fn left_as_it_is(version: Option<&str>, row: Option<&str>, say: &mut dyn FnMut(S
 
 enum Ran {
     Installed,
-    AlreadyInstalled,
+    /// `other` is the version asked for, when the program has it and another one is installed.
+    AlreadyInstalled {
+        other: Option<String>,
+    },
     Failed,
     /// The user stopped the install.
     Cancelled,
@@ -368,13 +373,9 @@ fn install_row(config: &Path, name: &str, opts: &run::Opts, next_key: &mut dyn F
     let mut checks = providers::run_checks(&picked);
     let c = &mut checks[0];
     if c.error.is_none() {
-        if c.installed.is_some() {
-            return Ok(Ran::AlreadyInstalled);
-        }
-        // A run alone skips a program that isn't installed.
-        c.action = Some(Action::Install);
         if let Some(v) = version {
-            // Before anything is installed: a version the program never had is a mistake to name.
+            // Before anything is installed or said: a version the program never had is a mistake
+            // to name, also for a program that is installed.
             let list = providers::lookup(|| p.versions())?;
             if list.is_empty() {
                 bail!("{} lists no versions, so it can't be installed at {}", term::sanitize(name), term::sanitize(v));
@@ -384,6 +385,11 @@ fn install_row(config: &Path, name: &str, opts: &run::Opts, next_key: &mut dyn F
             }
             c.version = Some(v.to_string());
         }
+        if let Some(installed) = &c.installed {
+            return Ok(Ran::AlreadyInstalled { other: version.filter(|v| v != installed).map(str::to_string) });
+        }
+        // A run alone skips a program that isn't installed.
+        c.action = Some(Action::Install);
     }
     let out = run::run_updates(&picked, Some(checks), opts, next_key);
     Ok(match (out.cancelled, out.ok) {
