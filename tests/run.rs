@@ -343,6 +343,34 @@ fn the_install_child_gets_its_parents_theme() {
 }
 
 #[test]
+fn the_install_child_is_told_whether_the_run_is_centred() {
+    let e = Env::new("child-centred");
+    for (from_menu, centred) in [(true, "fake-slow:centred:true"), (false, "fake-slow:centred:false")] {
+        let out = run_updates(&e.providers(&["fake-slow"]), None, &Opts { from_menu, ..e.opts(true) }, &mut no_keys);
+        assert!(out.ok);
+        assert_eq!(e.marks().iter().rfind(|m| m.contains(":centred:")).map(String::as_str), Some(centred), "{:?}", e.marks());
+    }
+    // As an argument: a program the install leaves running would keep a variable, and a run
+    // started from it later would be centred with no menu.
+    let in_env = format!("fake-slow:centred-in-env:{}", std::env::var_os("UPDATE_CENTRED").is_some());
+    assert!(e.marks().iter().filter(|m| m.contains(":centred-in-env:")).all(|m| *m == in_env), "{:?}", e.marks());
+
+    // A run from the command line with that variable left in its environment is not centred.
+    let centred_marks = || e.marks().into_iter().filter(|m| m.contains(":centred:")).collect::<Vec<_>>();
+    let before = centred_marks().len();
+    let out = Command::new(EXE)
+        .args(["fake-slow", "--force"])
+        .env("UPDATE_CENTRED", "1")
+        .env("UPDATE_CONFIG", e.config())
+        .env("LOCALAPPDATA", &e.dir)
+        .env("UPDATE_NO_REFRESH", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(centred_marks()[before..], ["fake-slow:centred:false"], "{:?}", e.marks());
+}
+
+#[test]
 fn the_install_child_takes_a_parent_that_names_no_theme() {
     let e = Env::new("child-args");
     // An older parent, a newer one with a theme, and one with a list after it: all get past the

@@ -82,6 +82,9 @@ impl Provider for Fake {
                 self.mark(&format!("{}:pid:{}", self.meta.name, std::process::id()))?;
                 // And the theme it got, which only its parent could ask the console for.
                 self.mark(&format!("{}:theme:{}", self.meta.name, crate::theme::name()))?;
+                // Whether it centres its lines, and whether its environment says so.
+                self.mark(&format!("{}:centred:{}", self.meta.name, crate::term::centred()))?;
+                self.mark(&format!("{}:centred-in-env:{}", self.meta.name, std::env::var_os("UPDATE_CENTRED").is_some()))?;
                 // And the list its environment names, which what it starts would inherit.
                 let list = std::env::var_os("UPDATE_CONFIG").unwrap_or_default();
                 self.mark(&format!("{}:list-in-env:{}", self.meta.name, list.to_string_lossy()))?;
