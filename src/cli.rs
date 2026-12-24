@@ -125,10 +125,12 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
         if names.is_empty() || force || names.iter().any(|n| n.is_empty()) {
             return Err("usage: update --install <word>...".into());
         }
-        // A word given twice is looked for once: winget and npm read a name in any case.
+        // A word given twice is looked for once. winget reads a name in any case; an npm package
+        // name is exact, and the registry holds old names that differ only in case.
         let mut words: Vec<String> = Vec::new();
         for n in names {
-            if !words.iter().any(|w| w.eq_ignore_ascii_case(&n)) {
+            let exact = n.starts_with(crate::install_new::NPM);
+            if !words.iter().any(|w| *w == n || (!exact && w.eq_ignore_ascii_case(&n))) {
                 words.push(n);
             }
         }
@@ -173,6 +175,7 @@ mod tests {
         assert_eq!(p("npm:@acme/tool -i"), Ok(Cmd::InstallNew(vec!["npm:@acme/tool".into()])));
         // Several words, in the order given, and one given twice only once.
         assert_eq!(p("--install jq Git.Git JQ npm:tool git.git"), Ok(Cmd::InstallNew(vec!["jq".into(), "Git.Git".into(), "npm:tool".into()])));
+        assert_eq!(p("-i npm:JSONStream npm:jsonstream npm:JSONStream"), Ok(Cmd::InstallNew(vec!["npm:JSONStream".into(), "npm:jsonstream".into()])));
         assert_eq!(p("--discover --print"), Ok(Cmd::Discover { print: true }));
         assert_eq!(p("--completions bash"), Ok(Cmd::Completions("bash".into())));
         assert_eq!(p("--version"), Ok(Cmd::Version));

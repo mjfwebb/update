@@ -329,10 +329,21 @@ fn discover(config: &std::path::Path, print: bool) -> Result<i32> {
     Ok(0)
 }
 
-/// `update --install <word>...`, each word in turn: with a console, a word that could be several programs opens the
-/// picker; without one, the programs are printed.
+/// `update --install <word>...`, each word in turn: with a console, a word that could be several
+/// programs opens the picker; without one, the programs are printed.
 fn cli_install_new(config: &std::path::Path, words: &[String], opts: &run::Opts) -> Result<i32> {
+    let tty = term::is_tty();
+    // Raw keys only while an install runs. They are made at its first key and dropped when the
+    // next word's search or picker starts: the search can then be stopped with Ctrl+C, and the
+    // picker's own console, which turns raw keys off as it goes, leaves none behind that the
+    // install after it would take for its own.
+    let raw: std::cell::RefCell<Option<term::Console>> = std::cell::RefCell::new(None);
+    let search = |word: &str| {
+        raw.borrow_mut().take();
+        install_new::search(word)
+    };
     let mut choose = |rows: &[discover::Candidate]| {
+        raw.borrow_mut().take();
         // The picker's screen takes a background that isn't known as dark; the run after it is on
         // the shell's own screen again, in the colours it would have had.
         let theme = theme::name();
@@ -344,15 +355,14 @@ fn cli_install_new(config: &std::path::Path, words: &[String], opts: &run::Opts)
         theme::take(theme);
         picked
     };
-    let tty = term::is_tty();
-    // Raw keys only for the run: the search before it can still be stopped with Ctrl+C.
-    let mut console = None;
     let mut next_key = || {
-        console.get_or_insert_with(|| tty.then(term::Console::raw_keys));
+        if tty {
+            raw.borrow_mut().get_or_insert_with(term::Console::raw_keys);
+        }
         console_key()
     };
     let mut say = |line: String| println!("{line}");
-    let io = install_new::Io { search: &install_new::search, choose: if tty { Some(&mut choose) } else { None }, next_key: &mut next_key, say: &mut say };
+    let io = install_new::Io { search: &search, choose: if tty { Some(&mut choose) } else { None }, next_key: &mut next_key, say: &mut say };
     install_new::run_all(config, words, opts, io)
 }
 
