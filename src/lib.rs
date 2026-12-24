@@ -361,9 +361,11 @@ fn cli_install_new(config: &std::path::Path, words: &[String], opts: &run::Opts)
         }
         console_key()
     };
-    // A tool runs with no raw keys either, so Ctrl+C stops it.
+    // A tool runs with no raw keys either, so Ctrl+C stops it. It is looked for on PATH as it
+    // is now: an earlier word of the same command may have installed it.
     let tool = |exe: &str, args: &[String]| {
         raw.borrow_mut().take();
+        tool::refresh_path();
         install_tool::run_tool(exe, args)
     };
     let mut say = |line: String| println!("{line}");

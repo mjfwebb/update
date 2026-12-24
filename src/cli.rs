@@ -16,7 +16,8 @@ pub enum Cmd {
     All,
     List,
     Versions(String),
-    /// Programs the list lacks, each by a word to search for, a winget id or `npm:<package>`.
+    /// Programs the list lacks, each by a word to search for, a winget id, `npm:<package>` or
+    /// `<tool>:<package>`.
     /// At least one word, and none twice.
     InstallNew(Vec<String>),
     Discover {

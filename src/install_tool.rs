@@ -21,8 +21,11 @@ pub struct Tool {
     named: fn(&str) -> bool,
     /// What follows the name in the tool's command.
     after: &'static str,
-    /// What a run that exited with 0 did with the package, from what it printed.
+    /// What a run that exited with one of `ok` did with the package, from what it printed.
     done: fn(&str, &[String]) -> Did,
+    /// The exit codes of a run that worked. Chocolatey passes on 1641 and 3010, with which an
+    /// installer asks for a restart.
+    ok: &'static [i32],
 }
 
 #[derive(Debug, PartialEq)]
@@ -30,12 +33,14 @@ enum Did {
     Installed,
     /// The tool said the package was there already.
     WasThere,
+    /// The package is there now: installed, or there already, which the exit code doesn't tell.
+    There,
     Nothing,
 }
 
-/// An exit code of 0 says it.
+/// The exit code says it.
 fn by_code(_: &str, _: &[String]) -> Did {
-    Did::Installed
+    Did::There
 }
 
 /// scoop exits with 0 whatever happened (measured with 0.5.3: "Couldn't find manifest for
@@ -94,14 +99,14 @@ fn gh_repo(name: &str) -> bool {
 }
 
 pub const TOOLS: [Tool; 8] = [
-    Tool { prefix: "scoop:", kind: "scoop", exe: "scoop.cmd", args: &["install"], named: scoop_app, after: "", done: scoop_done },
-    Tool { prefix: "cargo:", kind: "cargo-tools", exe: "cargo", args: &["install", "--locked"], named: plain, after: "", done: by_code },
-    Tool { prefix: "pipx:", kind: "pipx", exe: "pipx", args: &["install"], named: plain, after: "", done: by_code },
-    Tool { prefix: "uv:", kind: "uv-tools", exe: "uv", args: &["tool", "install"], named: plain, after: "", done: by_code },
-    Tool { prefix: "pnpm:", kind: "pnpm", exe: "pnpm", args: &["add", "-g"], named: npm::is_package_name, after: "", done: by_code },
-    Tool { prefix: "choco:", kind: "choco", exe: "choco", args: &["install", "-y"], named: choco_id, after: "", done: by_code },
-    Tool { prefix: "go:", kind: "go-tools", exe: "go", args: &["install"], named: go_package, after: "@latest", done: by_code },
-    Tool { prefix: "gh:", kind: "gh-extensions", exe: "gh", args: &["extension", "install"], named: gh_repo, after: "", done: by_code },
+    Tool { prefix: "scoop:", kind: "scoop", exe: "scoop.cmd", args: &["install"], named: scoop_app, after: "", done: scoop_done, ok: &[0] },
+    Tool { prefix: "cargo:", kind: "cargo-tools", exe: "cargo", args: &["install", "--locked"], named: plain, after: "", done: by_code, ok: &[0] },
+    Tool { prefix: "pipx:", kind: "pipx", exe: "pipx", args: &["install"], named: plain, after: "", done: by_code, ok: &[0] },
+    Tool { prefix: "uv:", kind: "uv-tools", exe: "uv", args: &["tool", "install"], named: plain, after: "", done: by_code, ok: &[0] },
+    Tool { prefix: "pnpm:", kind: "pnpm", exe: "pnpm", args: &["add", "-g"], named: npm::is_package_name, after: "", done: by_code, ok: &[0] },
+    Tool { prefix: "choco:", kind: "choco", exe: "choco", args: &["install", "-y"], named: choco_id, after: "", done: by_code, ok: &[0, 1641, 3010] },
+    Tool { prefix: "go:", kind: "go-tools", exe: "go", args: &["install"], named: go_package, after: "@latest", done: by_code, ok: &[0] },
+    Tool { prefix: "gh:", kind: "gh-extensions", exe: "gh", args: &["extension", "install"], named: gh_repo, after: "", done: by_code, ok: &[0] },
 ];
 
 /// The tool a word names by its prefix, and the rest of the word.
@@ -134,7 +139,7 @@ pub fn install(config: &Path, tool: &Tool, pkg: &str, version: Option<&str>, ele
     let command = format!("{name} {}", args.join(" "));
     say(format!("Running {command}..."));
     let (code, output) = run(tool.exe, &args)?;
-    if code != 0 {
+    if !tool.ok.contains(&code) {
         let admin = if tool.kind == "choco" && !elevated {
             " (a Chocolatey installed for the whole machine needs admin rights, so run update as administrator)"
         } else {
@@ -146,9 +151,13 @@ pub fn install(config: &Path, tool: &Tool, pkg: &str, version: Option<&str>, ele
     let did = match (tool.done)(pkg, &output) {
         Did::Installed => format!("Installed {pkg} with {name}"),
         Did::WasThere => format!("{name} had {pkg} installed already"),
+        Did::There if code != 0 => format!("{pkg} is installed with {name}, which asks for a restart (exit code {code})"),
+        Did::There => format!("{pkg} is installed with {name}"),
         Did::Nothing => {
-            let last = output.iter().map(|l| l.trim()).rfind(|l| !l.is_empty()).unwrap_or("it printed nothing");
-            bail!("{name} didn't install {pkg}: {}", term::sanitize(last));
+            // The reason is rarely the last line: scoop ends a failed download with a link.
+            let said: Vec<&str> = output.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+            let last = if said.is_empty() { "it printed nothing".to_string() } else { said[said.len().saturating_sub(4)..].join(" | ") };
+            bail!("{name} didn't install {pkg}: {}", term::sanitize(&last));
         }
     };
     if let Some(row) = entries.iter().find(|e| e.kind == tool.kind) {
@@ -303,8 +312,14 @@ mod tests {
         let (code, said) = go("scoop:ripgrep", &ok).unwrap();
         assert_eq!((code, said.as_str()), (0, "Running scoop install ripgrep...\nscoop had ripgrep installed already. Your row scoop updates it."));
         assert_eq!(std::fs::read_to_string(&config).unwrap(), after);
+        // A tool that only exits with 0 doesn't say whether the package was there already.
+        let (code, said) = go("cargo:bat", &ok).unwrap();
+        assert_eq!(
+            (code, said),
+            (0, format!("Running cargo install --locked bat...\nbat is installed with cargo. Added the row cargo-tools to {at}, which updates it."))
+        );
         // Each tool's own command, with the name last.
-        for word in ["cargo:bat", "pipx:ruff", "uv:ruff", "pnpm:@acme/tool", "choco:git", "go:golang.org/x/tools/cmd/stringer", "gh:dlvhdr/gh-dash"] {
+        for word in ["pipx:ruff", "uv:ruff", "pnpm:@acme/tool", "choco:git", "go:golang.org/x/tools/cmd/stringer", "gh:dlvhdr/gh-dash"] {
             assert_eq!(go(word, &ok).unwrap().0, 0, "{word}");
         }
         assert_eq!(
@@ -349,10 +364,36 @@ mod tests {
         let helper = |_: &str, _: &[String]| {
             Ok((
                 0,
-                ["'7zip' (24.09) was installed successfully!", "WARN  'dark' (3.14) is already installed.", "Hash check failed!"].map(String::from).to_vec(),
+                [
+                    "'7zip' (24.09) was installed successfully!",
+                    "WARN  'dark' (3.14) is already installed.",
+                    "ERROR Hash check failed!",
+                    "App:         extras/vlc",
+                    "Expected:    abc",
+                    "Actual:      def",
+                    "",
+                    "Please try again or create a new issue by using the following link and paste your console output:",
+                    "https://github.com/ScoopInstaller/Extras/issues/new?title=vlc",
+                ]
+                .map(String::from)
+                .to_vec(),
             ))
         };
-        assert_eq!(go(&config, "scoop:extras/vlc", None, false, &helper), Err("scoop didn't install extras/vlc: Hash check failed!".into()));
+        assert_eq!(go(&config, "scoop:extras/vlc", None, false, &helper), Err("scoop didn't install extras/vlc: Expected:    abc | Actual:      def | Please try again or create a new issue by using the following link and paste your console output: | https://github.com/ScoopInstaller/Extras/issues/new?title=vlc".into()));
+        // Chocolatey passes on an installer's wish for a restart: the package is installed. No
+        // other tool has such a code.
+        let restart = |_: &str, _: &[String]| Ok((3010, vec![]));
+        let listed = list("restart", "self_update = false\n\n[[provider]]\nname = \"choco\"\nkind = \"choco\"\n");
+        assert_eq!(
+            go(&listed, "choco:git", None, false, &restart),
+            Ok((
+                0,
+                "Running choco install -y git...\ngit is installed with choco, which asks for a restart (exit code 3010). Your row choco updates it.".into()
+            ))
+        );
+        assert_eq!(go(&listed, "choco:git", None, true, &|_, _| Ok((1641, vec![]))).map(|r| r.0), Ok(0));
+        assert_eq!(go(&listed, "uv:ruff", None, false, &restart), Err("uv exited with code 3010: ".into()));
+        let _ = std::fs::remove_dir_all(listed.parent().unwrap());
         // Chocolatey says how to get admin rights, to a run that has none.
         let said = go(&config, "choco:git", None, false, &fails).unwrap_err();
         assert!(said.starts_with("choco exited with code 1: ") && said.ends_with("so run update as administrator)"), "{said}");
