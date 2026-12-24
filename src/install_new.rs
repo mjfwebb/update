@@ -4,6 +4,7 @@
 
 use crate::check::Action;
 use crate::discover::{self, Candidate};
+use crate::install_tool;
 use crate::providers::{self, Entry};
 use crate::winget::Package;
 use crate::{run, term};
@@ -223,9 +224,9 @@ impl End {
 }
 
 /// A word without its `@<version>`, and the version. The `@` that begins an npm scope
-/// (`npm:@acme/tool`, `@acme/tool`) is part of the name.
+/// (`npm:@acme/tool`, `pnpm:@acme/tool`, `@acme/tool`) is part of the name.
 fn versioned(word: &str) -> Result<(&str, Option<&str>)> {
-    let name_at = if word.starts_with(NPM) { NPM.len() } else { 0 };
+    let name_at = if word.starts_with(NPM) { NPM.len() } else { install_tool::of(word).map_or(0, |(tool, _)| tool.prefix.len()) };
     match word[name_at..].rfind('@').filter(|&at| at > 0) {
         None => Ok((word, None)),
         Some(at) => match &word[name_at + at + 1..] {
@@ -237,6 +238,9 @@ fn versioned(word: &str) -> Result<(&str, Option<&str>)> {
 
 fn run_one(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<End> {
     let (word, version) = versioned(word)?;
+    if let Some((tool, pkg)) = install_tool::of(word) {
+        return install_tool::install(config, tool, pkg, version, crate::sys::is_elevated(), &install_tool::run_tool, io.say).map(End::code);
+    }
     let shown = term::sanitize(word);
     (io.say)(format!("Looking for {shown}..."));
     let entries = providers::entries(config)?;
@@ -429,6 +433,9 @@ mod tests {
             ("npm:@acme/tool@1.2.3", "npm:@acme/tool", Some("1.2.3")),
             ("@acme/tool", "@acme/tool", None),
             ("@acme/tool@next", "@acme/tool", Some("next")),
+            ("pnpm:@acme/tool", "pnpm:@acme/tool", None),
+            ("pnpm:@acme/tool@1.2.3", "pnpm:@acme/tool", Some("1.2.3")),
+            ("go:golang.org/x/tools/cmd/stringer@v0.1.0", "go:golang.org/x/tools/cmd/stringer", Some("v0.1.0")),
             // The last @ is the version's.
             ("a@b@1.0", "a@b", Some("1.0")),
         ] {
