@@ -15,6 +15,8 @@ pub enum Cmd {
     All,
     List,
     Versions(String),
+    /// A program the list lacks, by a word to search for, a winget id or `npm:<package>`.
+    InstallNew(String),
     Discover {
         print: bool,
     },
@@ -28,6 +30,7 @@ pub enum Flag {
     All,
     List,
     Versions,
+    Install,
     Discover,
     Print,
     Completions,
@@ -41,6 +44,7 @@ pub const FLAGS: &[(Flag, &[&str])] = &[
     (Flag::All, &["--all", "-a"]),
     (Flag::List, &["--list", "-l"]),
     (Flag::Versions, &["--versions"]),
+    (Flag::Install, &["--install", "-i"]),
     (Flag::Discover, &["--discover"]),
     (Flag::Print, &["--print"]),
     (Flag::Completions, &["--completions"]),
@@ -115,6 +119,12 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
             _ => Err("usage: update --versions <name>".into()),
         };
     }
+    if cmd == Flag::Install {
+        return match (&names[..], force) {
+            ([n], false) => Ok(Cmd::InstallNew(n.clone())),
+            _ => Err("usage: update --install <program>".into()),
+        };
+    }
     alone(cmd)?;
     if cmd == Flag::Completions && shell.is_none() {
         return Err("--completions needs a shell: powershell or bash".into());
@@ -125,7 +135,7 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
         Flag::Discover => Cmd::Discover { print: flags.contains(&Flag::Print) },
         Flag::Completions => Cmd::Completions(shell.unwrap_or_default()),
         Flag::Version => Cmd::Version,
-        Flag::Versions | Flag::Force | Flag::Print | Flag::Help => unreachable!("not a command, or handled above"),
+        Flag::Versions | Flag::Install | Flag::Force | Flag::Print | Flag::Help => unreachable!("not a command, or handled above"),
     })
 }
 
@@ -150,6 +160,8 @@ mod tests {
         assert_eq!(p("-a"), Ok(Cmd::All));
         assert_eq!(p("--versions node"), Ok(Cmd::Versions("node".into())));
         assert_eq!(p("node --versions"), Ok(Cmd::Versions("node".into())));
+        assert_eq!(p("--install bitwarden"), Ok(Cmd::InstallNew("bitwarden".into())));
+        assert_eq!(p("npm:@acme/tool -i"), Ok(Cmd::InstallNew("npm:@acme/tool".into())));
         assert_eq!(p("--discover --print"), Ok(Cmd::Discover { print: true }));
         assert_eq!(p("--completions bash"), Ok(Cmd::Completions("bash".into())));
         assert_eq!(p("--version"), Ok(Cmd::Version));
@@ -167,6 +179,10 @@ mod tests {
         assert_eq!(err("-a -f"), "--force doesn't go with --all");
         assert_eq!(err("--versions"), "usage: update --versions <name>");
         assert_eq!(err("--versions a b"), "usage: update --versions <name>");
+        assert_eq!(err("--install"), "usage: update --install <program>");
+        assert_eq!(err("--install a b"), "usage: update --install <program>");
+        assert_eq!(err("--install a -f"), "usage: update --install <program>");
+        assert_eq!(err("--install a --list"), "--install and --list don't go together");
         assert_eq!(err("--print"), "--print goes with --discover");
         assert!(err("--completions").contains("needs a shell"));
         assert_eq!(err("--completions -l"), "--completions and --list don't go together");

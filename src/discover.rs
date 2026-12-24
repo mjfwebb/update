@@ -44,22 +44,17 @@ const NPM_SKIP: &[&str] = &["npm", "corepack"];
 
 /// The rows for what `table` and `tools` found that `entries` don't cover, in name order.
 pub fn candidates(entries: &[Entry], table: &[Package], tools: &Tools) -> Vec<Candidate> {
-    let patterns: Vec<Regex> = entries.iter().flat_map(|e| &e.id_patterns).filter_map(|p| Regex::new(p).ok()).collect();
-    let covered = |id: &str| {
-        entries.iter().any(|e| e.id.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(id)) || e.ids.iter().any(|x| x.eq_ignore_ascii_case(id)))
-            || patterns.iter().any(|p| p.is_match(id))
-    };
+    let row_of = winget_rows(entries);
+    let covered = |id: &str| row_of(id).is_some();
     let has_kind = |k: &str| entries.iter().any(|e| e.kind == k);
     let runtimes = Regex::new(RUNTIMES).unwrap();
     let skip = Regex::new(SKIP).unwrap();
     let mut names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
     let mut out = Vec::new();
     let add = |out: &mut Vec<Candidate>, names: &mut Vec<String>, base: String, title: String, detail: String, body: String| {
-        let (title, detail) = (crate::term::sanitize(&title), crate::term::sanitize(&detail));
-        let name = unique(&base, names);
-        names.push(name.clone());
-        let toml = format!("[[provider]]\nname = {}\ntitle = {}\n{body}", quote(&name), quote(&title));
-        out.push(Candidate { name, title, detail, toml });
+        let c = row(names, &base, &title, &detail, &body);
+        names.push(c.name.clone());
+        out.push(c);
     };
 
     // winget lists each package once; a program winget only found installed (no source) can't
@@ -75,9 +70,9 @@ pub fn candidates(entries: &[Entry], table: &[Package], tools: &Tools) -> Vec<Ca
             group.push(p.id.clone());
             continue;
         }
-        let title = if p.name.is_empty() || p.name.ends_with('…') { p.id.clone() } else { p.name.clone() };
-        let body = format!("kind = \"winget\"\nid = {}\n", quote(&p.id));
-        add(&mut out, &mut names, name_from_id(&p.id), title, format!("{} · {}", p.id, p.version), body);
+        let c = winget_row(&names, p);
+        names.push(c.name.clone());
+        out.push(c);
     }
     if !group.is_empty() {
         let body = format!("kind = \"winget-group\"\nid_patterns = [{}]\n", quote_literal(RUNTIMES));
@@ -87,8 +82,9 @@ pub fn candidates(entries: &[Entry], table: &[Package], tools: &Tools) -> Vec<Ca
         if NPM_SKIP.contains(&pkg.as_str()) || entries.iter().any(|e| e.kind == "npm" && e.package.as_deref() == Some(pkg)) {
             continue;
         }
-        let body = format!("kind = \"npm\"\npackage = {}\n", quote(pkg));
-        add(&mut out, &mut names, clean(pkg.rsplit('/').next().unwrap_or(pkg)), pkg.clone(), format!("npm {pkg} · {version}"), body);
+        let c = npm_row(&names, pkg, version);
+        names.push(c.name.clone());
+        out.push(c);
     }
     for (found, kind, title) in [
         (tools.scoop, "scoop", "Scoop apps"),
@@ -107,6 +103,44 @@ pub fn candidates(entries: &[Entry], table: &[Package], tools: &Tools) -> Vec<Ca
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// A lookup of the row in `entries` that covers a winget package id: by its id, or as one of a
+/// group's ids or patterns. It gives the row's name.
+pub(crate) fn winget_rows<'a>(entries: &'a [Entry]) -> impl Fn(&str) -> Option<&'a str> + 'a {
+    let patterns: Vec<Vec<Regex>> = entries.iter().map(|e| e.id_patterns.iter().filter_map(|p| Regex::new(p).ok()).collect()).collect();
+    move |id| {
+        let covers = |e: &Entry, p: &[Regex]| {
+            e.id.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(id)) || e.ids.iter().any(|x| x.eq_ignore_ascii_case(id)) || p.iter().any(|p| p.is_match(id))
+        };
+        entries.iter().zip(&patterns).find(|(e, p)| covers(e, p)).map(|(e, _)| e.name.as_str())
+    }
+}
+
+/// The name of the npm row in `entries` for `package`.
+pub(crate) fn npm_row_of<'a>(entries: &'a [Entry], package: &str) -> Option<&'a str> {
+    entries.iter().find(|e| e.kind == "npm" && e.package.as_deref() == Some(package)).map(|e| e.name.as_str())
+}
+
+/// A row named `base`, or `base-2`... when `taken` has that name.
+fn row(taken: &[String], base: &str, title: &str, detail: &str, body: &str) -> Candidate {
+    let (title, detail) = (crate::term::sanitize(title), crate::term::sanitize(detail));
+    let name = unique(base, taken);
+    let toml = format!("[[provider]]\nname = {}\ntitle = {}\n{body}", quote(&name), quote(&title));
+    Candidate { name, title, detail, toml }
+}
+
+/// The row for one winget package.
+pub(crate) fn winget_row(taken: &[String], p: &Package) -> Candidate {
+    let title = if p.name.is_empty() || p.name.ends_with('…') { &p.id } else { &p.name };
+    let body = format!("kind = \"winget\"\nid = {}\n", quote(&p.id));
+    row(taken, &name_from_id(&p.id), title, &format!("{} · {}", p.id, p.version), &body)
+}
+
+/// The row for one global npm package.
+pub(crate) fn npm_row(taken: &[String], pkg: &str, version: &str) -> Candidate {
+    let body = format!("kind = \"npm\"\npackage = {}\n", quote(pkg));
+    row(taken, &clean(pkg.rsplit('/').next().unwrap_or(pkg)), pkg, &format!("npm {pkg} · {version}"), &body)
 }
 
 /// A row name from a winget id: the id without its publisher (`jqlang.jq` is `jq`,
@@ -231,7 +265,17 @@ fn npm_globals() -> Result<Vec<(String, String)>> {
 /// Adds `picked` to the end of the list at `path`. The list must still load afterwards, or it
 /// is put back as it was.
 pub fn append(path: &Path, picked: &[&Candidate]) -> Result<()> {
-    let mut text = std::fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?;
+    let text = appended(&std::fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?, picked);
+    // Checked before it replaces the list, so a list that wouldn't load, or a failed write, never
+    // takes the place of the one that works.
+    crate::state::replace_file(path, text.as_bytes(), |new| {
+        crate::providers::load(new).map(|_| ()).map_err(|e| anyhow::anyhow!("the new rows didn't load, so the list is as it was: {e:#}"))
+    })
+}
+
+/// `text` with the rows of `picked` at its end.
+fn appended(text: &str, picked: &[&Candidate]) -> String {
+    let mut text = text.to_string();
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
@@ -239,11 +283,18 @@ pub fn append(path: &Path, picked: &[&Candidate]) -> Result<()> {
         text.push('\n');
         text += &c.toml;
     }
-    // Checked before it replaces the list, so a list that wouldn't load, or a failed write, never
-    // takes the place of the one that works.
-    crate::state::replace_file(path, text.as_bytes(), |new| {
-        crate::providers::load(new).map(|_| ()).map_err(|e| anyhow::anyhow!("the new rows didn't load, so the list is as it was: {e:#}"))
-    })
+    text
+}
+
+/// Undoes an `append` of `row` to the list that read `before`: the list is `before` again, byte
+/// for byte. False, with the list left alone, when it has changed since the append.
+pub fn take_back(path: &Path, before: &str, row: &Candidate) -> Result<bool> {
+    let now = std::fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?;
+    if now != appended(before, &[row]) {
+        return Ok(false);
+    }
+    crate::state::replace_file(path, before.as_bytes(), |_| Ok(()))?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -331,6 +382,30 @@ mod tests {
         assert_eq!(names, ["jq", "unity-2021", "studio-2019", "github-cli", "browser", "acme", "solo"]);
         // A name the list would refuse: one starting with - or _.
         assert_eq!([clean("_tool"), clean("-_x_"), clean("__")], ["tool", "x_", "program"]);
+    }
+
+    #[test]
+    fn a_row_taken_back_leaves_the_list_byte_for_byte() {
+        let dir = std::env::temp_dir().join(format!("update-discover-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("providers.toml");
+        let row = winget_row(&[], &pkg("Acme Tool", "Acme.Tool", "winget"));
+        // With and without a last line end, which the append adds, and with CRLF line ends.
+        for before in ["", "# mine\n[[provider]]\nname = \"acme\"\nkind = \"fake\"", "[[provider]]\r\nname = \"acme\"\r\nkind = \"fake\"\r\n\r\n"] {
+            std::fs::write(&f, before).unwrap();
+            append(&f, &[&row]).unwrap();
+            assert!(std::fs::read_to_string(&f).unwrap().ends_with(&row.toml));
+            assert!(take_back(&f, before, &row).unwrap());
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), before);
+        }
+        // A list edited after the append keeps the edit, and the row.
+        std::fs::write(&f, "").unwrap();
+        append(&f, &[&row]).unwrap();
+        let edited = format!("{}# a note\n", std::fs::read_to_string(&f).unwrap());
+        std::fs::write(&f, &edited).unwrap();
+        assert!(!take_back(&f, "", &row).unwrap());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), edited);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

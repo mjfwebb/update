@@ -75,6 +75,12 @@ latest = "1.0"
 marker = "MARKER"
 
 [[provider]]
+name = "fake-absent-broken"
+kind = "fake"
+latest = "1.0"
+fail_install = "exit code 1603"
+
+[[provider]]
 name = "install-panics"
 kind = "fake"
 installed = "1.0"
@@ -436,7 +442,7 @@ fn update_by_name_installs_and_fails_with_exit_1() {
     assert_eq!(code, 1);
     let (code, out) = e.cli(&["nope"]);
     assert_eq!(code, 1);
-    assert!(out.contains("no provider named nope. Known: fake-absent, fake-current"), "{out}");
+    assert!(out.contains("no provider named nope. Known: fake-absent, fake-absent-broken, fake-current"), "{out}");
     // An error goes to the console as text, whatever it quotes.
     let (_, out) = e.cli(&["a\x1b]0;pwned\x07"]);
     assert!(out.contains("no provider named a]0;pwned") && !out.contains('\x1b'), "{out:?}");
@@ -477,6 +483,115 @@ fn discover_goes_on_where_winget_is_not_installed() {
     assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
     assert!(stderr.contains("winget's programs are left out: winget isn't installed"), "{stderr}");
     assert!(stdout.contains("Your list already covers every program found."), "{stdout}");
+}
+
+/// An offer of `update --install`: a fake program with these settings, as a row the list lacks,
+/// or (with no settings) the row `name` the list has.
+fn offer(e: &Env, name: &str, settings: Option<&str>) -> update::install_new::Offer {
+    let marker = e.dir.join("marker.txt").to_string_lossy().replace('\\', "\\\\");
+    let toml = settings.map(|s| format!("[[provider]]\nname = \"{name}\"\nkind = \"fake\"\nmarker = \"{marker}\"\n{s}")).unwrap_or_default();
+    let row = update::discover::Candidate { name: name.into(), title: name.into(), detail: String::new(), toml };
+    update::install_new::Offer { row, listed: settings.is_none(), word: format!("Acme.{name}") }
+}
+
+fn install_offer(e: &Env, o: &update::install_new::Offer, keys: &mut dyn FnMut() -> Option<KeyEvent>) -> i32 {
+    let _g = ONE_RUN.lock().unwrap_or_else(|e| e.into_inner());
+    update::install_new::install_offer(&e.config(), o, &e.opts(false), keys).unwrap()
+}
+
+#[test]
+fn a_new_program_is_installed_and_its_row_added() {
+    let e = Env::new("install-new");
+    let before = std::fs::read_to_string(e.config()).unwrap();
+    let new = offer(&e, "fake-new", Some("latest = \"1.0\"\n"));
+    assert_eq!(install_offer(&e, &new, &mut no_keys), 0);
+    assert_eq!(e.marks(), ["fake-new@1.0"]);
+    assert_eq!(std::fs::read_to_string(e.config()).unwrap(), format!("{before}\n{}", new.row.toml));
+    assert!(providers::load(&e.config()).unwrap().iter().any(|p| p.meta().name == "fake-new"));
+
+    // One already installed only gets its row.
+    let here = offer(&e, "fake-here", Some("installed = \"2.0\"\nlatest = \"3.0\"\n"));
+    assert_eq!(install_offer(&e, &here, &mut no_keys), 0);
+    assert_eq!(e.marks(), ["fake-new@1.0"]);
+    assert!(std::fs::read_to_string(e.config()).unwrap().ends_with(&here.row.toml));
+}
+
+#[test]
+fn an_install_that_fails_or_is_cancelled_leaves_the_list_as_it_was() {
+    let e = Env::new("install-new-fails");
+    let before = std::fs::read_to_string(e.config()).unwrap();
+    assert_eq!(install_offer(&e, &offer(&e, "fake-broken", Some("latest = \"1.0\"\nfail_install = \"exit code 1603\"\n")), &mut no_keys), 1);
+    assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
+    assert_eq!(install_offer(&e, &offer(&e, "fake-unknown", Some("fail_check = \"no answer\"\n")), &mut no_keys), 1);
+    assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
+
+    let marks = e.dir.join("marker.txt");
+    let mut sent = 0;
+    let mut keys = || {
+        if sent < 2 && std::fs::read_to_string(&marks).is_ok_and(|m| m.contains(":pid:")) {
+            sent += 1;
+            return Some(esc());
+        }
+        None
+    };
+    assert_eq!(install_offer(&e, &offer(&e, "fake-long", Some("latest = \"1.0\"\nsleep_ms = 30000\n")), &mut keys), 1);
+    assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
+    assert!(!e.marks().iter().any(|m| m.contains('@')), "{:?}", e.marks());
+
+    // A row that doesn't load is never added, and nothing runs.
+    let bad = offer(&e, "fake-bad", Some("no_such_setting = 1\n"));
+    let _g = ONE_RUN.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(update::install_new::install_offer(&e.config(), &bad, &e.opts(false), &mut no_keys).is_err());
+    assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
+}
+
+#[test]
+fn a_program_the_list_has_is_installed_only_when_it_is_not() {
+    let e = Env::new("install-listed");
+    let before = std::fs::read_to_string(e.config()).unwrap();
+    assert_eq!(install_offer(&e, &offer(&e, "fake-current", None), &mut no_keys), 0);
+    assert!(e.marks().is_empty());
+    assert_eq!(install_offer(&e, &offer(&e, "fake-absent", None), &mut no_keys), 0);
+    assert_eq!(e.marks(), ["fake-absent@1.0"]);
+    // A listed row stays when its install fails: it was there before.
+    assert_eq!(install_offer(&e, &offer(&e, "fake-absent-broken", None), &mut no_keys), 1);
+    assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
+}
+
+#[test]
+fn a_word_that_finds_nothing_or_several_installs_nothing() {
+    use update::install_new::{Io, Matches, run};
+    let e = Env::new("install-word");
+    let before = std::fs::read_to_string(e.config()).unwrap();
+    let pkg = |id: &str| update::winget::Package { id: id.into(), version: "1.0".into(), available: String::new(), name: id.into(), source: "winget".into() };
+    let nothing = |_: &str| Ok(Matches::default());
+    let two = |_: &str| Ok(Matches { winget: vec![pkg("Acme.Tool"), pkg("Acme.Tool.CLI")], ..Default::default() });
+    let down = |_: &str| Err(anyhow::anyhow!("winget isn't installed"));
+    let go = |search: &dyn Fn(&str) -> anyhow::Result<Matches>, choose: Option<&mut update::install_new::Choose>| {
+        let mut keys = no_keys;
+        run(&e.config(), "tool", &e.opts(false), Io { search, choose: choose.map(|c| &mut *c), next_key: &mut keys })
+    };
+    assert_eq!(go(&nothing, None).unwrap(), 1);
+    // No console to ask on.
+    assert_eq!(go(&two, None).unwrap(), 2);
+    // The picker shows both, and Esc there installs nothing.
+    let mut seen = 0;
+    let mut none = |rows: &[update::discover::Candidate]| {
+        seen = rows.len();
+        None
+    };
+    assert_eq!(go(&two, Some(&mut none)).unwrap(), 0);
+    assert_eq!(seen, 2);
+    assert!(go(&down, None).is_err());
+    assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
+    assert!(e.marks().is_empty());
+
+    let (code, out) = e.cli(&["--install"]);
+    assert!(code == 2 && out.contains("usage: update --install <program>"), "{out}");
+    // A word npm would install from a folder or a URL never reaches it.
+    let (code, out) = e.cli(&["--install", "npm:../tool"]);
+    assert!(code == 1 && out.contains("../tool is no npm package name"), "{out}");
+    assert_eq!(std::fs::read_to_string(e.config()).unwrap(), before);
 }
 
 #[test]

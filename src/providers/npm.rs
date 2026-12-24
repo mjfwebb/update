@@ -27,6 +27,38 @@ impl Npm {
     }
 }
 
+/// Whether `name` is a package name as the npm registry takes one (`tool` or `@scope/tool`).
+/// Anything else `npm i -g` would install from where it points: a URL, a folder, a tarball, a
+/// git repo, or `name@version`; and a word starting with - would be a flag.
+pub fn is_package_name(name: &str) -> bool {
+    static NAME: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(@[A-Za-z0-9~][A-Za-z0-9._~-]*/)?[A-Za-z0-9~][A-Za-z0-9._~-]*$").unwrap());
+    name.len() <= 214 && NAME.is_match(name)
+}
+
+/// The registry's package of exactly this name, as (name, latest version). None when it has none,
+/// or when `name` is no package name.
+pub fn exact(name: &str) -> Result<Option<(String, String)>> {
+    if !is_package_name(name) {
+        return Ok(None);
+    }
+    exact_from(&tool::run_stdout("npm", &["view", name, "name", "version", "--json"], &[0, 1])?)
+}
+
+/// `exact` from what `npm view <name> name version --json` printed.
+pub fn exact_from(lines: &[String]) -> Result<Option<(String, String)>> {
+    let v = json(lines)?;
+    if let Some(e) = v.get("error") {
+        if e["code"] == "E404" {
+            return Ok(None);
+        }
+        anyhow::bail!("npm: {}", crate::term::sanitize(e["summary"].as_str().unwrap_or("it couldn't look the package up")));
+    }
+    let text = |k: &str| v[k].as_str().map(crate::term::sanitize);
+    // Only a name that is still a package name is ever passed on to an install.
+    Ok(text("name").filter(|n| is_package_name(n)).zip(text("version")))
+}
+
 pub(crate) fn json(lines: &[String]) -> Result<serde_json::Value> {
     serde_json::from_str(&lines.join("\n")).context("npm printed no JSON")
 }
@@ -114,6 +146,53 @@ mod tests {
         assert_eq!(parse_versions(&serde_json::json!(["1.0", "1.1"])), ["1.1", "1.0"]);
         assert_eq!(parse_versions(&serde_json::json!("1.0.0")), ["1.0.0"]);
         assert_eq!(parse_versions(&serde_json::json!(["1.0\u{1b}]0;x\u{7}"])), ["1.0]0;x"]);
+    }
+
+    #[test]
+    fn only_a_registry_name_is_a_package_name() {
+        for ok in ["typescript", "@angular/cli", "JSONStream", "left-pad", "a.b_c~d", "7zip-bin"] {
+            assert!(is_package_name(ok), "{ok}");
+        }
+        // Each of these `npm i -g` would install from somewhere else, or read as a flag.
+        for bad in [
+            "",
+            "-g",
+            "--registry=https://example.invalid",
+            "tool@1.0",
+            "@scope/tool@1.0",
+            "https://example.invalid/tool.tgz",
+            "git+https://example.invalid/tool.git",
+            "github:acme/tool",
+            "acme/tool",
+            "./tool",
+            "..",
+            ".hidden",
+            r"C:\tool",
+            "file:tool",
+            "tool.tgz ",
+            "a b",
+            "@scope/",
+            "@/tool",
+        ] {
+            assert!(!is_package_name(bad), "{bad}");
+        }
+        assert!(is_package_name(&"a".repeat(214)) && !is_package_name(&"a".repeat(215)));
+    }
+
+    #[test]
+    fn the_registrys_answer_is_a_package_none_or_an_error() {
+        let lines = |s: &str| s.lines().map(String::from).collect::<Vec<_>>();
+        let found = "{\n  \"name\": \"@angular/cli\",\n  \"version\": \"22.3.2\"\n}";
+        assert_eq!(exact_from(&lines(found)).unwrap(), Some(("@angular/cli".into(), "22.3.2".into())));
+        let missing = r#"{"error": {"code": "E404", "summary": "Not Found - GET https://registry.npmjs.org/nothing - Not found"}}"#;
+        assert_eq!(exact_from(&lines(missing)).unwrap(), None);
+        let offline = r#"{"error": {"code": "ENOTFOUND", "summary": "request to registry failed\u001b[2J"}}"#;
+        let e = exact_from(&lines(offline)).unwrap_err().to_string();
+        assert!(e.contains("request to registry failed") && !e.chars().any(char::is_control), "{e:?}");
+        // A name in the answer that is no package name is never passed on.
+        assert_eq!(exact_from(&lines(r#"{"name": "https://example.invalid/x.tgz", "version": "1.0"}"#)).unwrap(), None);
+        assert_eq!(exact_from(&lines(r#"{"name": "tool"}"#)).unwrap(), None);
+        assert!(exact_from(&lines("npm ERR!")).is_err());
     }
 
     #[test]
