@@ -156,7 +156,8 @@ pub struct Io<'a, 'f> {
 
 /// Finds `word`, installs it and adds its row to the list at `config`. A program the list
 /// already has is installed when it isn't, and gets no second row; one that is installed only
-/// gets its row. The list changes only after the install worked. Returns the exit code.
+/// gets its row. The list changes only after the install worked. A word that asks for a
+/// version the program never had is an error, and adds no row. Returns the exit code.
 pub fn run(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<i32> {
     run_one(config, word, opts, io).map(|end| end.code)
 }
@@ -374,7 +375,7 @@ fn install_row(config: &Path, name: &str, opts: &run::Opts, next_key: &mut dyn F
     let c = &mut checks[0];
     if c.error.is_none() {
         if let Some(v) = version {
-            // Before anything is installed or said: a version the program never had is a mistake
+            // Before anything is installed or added: a version the program never had is a mistake
             // to name, also for a program that is installed.
             let list = providers::lookup(|| p.versions())?;
             if list.is_empty() {
