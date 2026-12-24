@@ -85,7 +85,7 @@ mod tests {
     fn flags_are_offered_where_they_can_go() {
         let names = v(&["acme", "acorn"]);
         let all = candidates(&names, &[], "--");
-        assert_eq!(all, v(&["--all", "--list", "--versions", "--discover", "--completions", "--force", "--version", "--help"]));
+        assert_eq!(all, v(&["--all", "--list", "--versions", "--install", "--discover", "--completions", "--force", "--version", "--help"]));
         assert_eq!(candidates(&names, &v(&["acme"]), "-"), v(&["--force", "--versions"]));
         assert_eq!(candidates(&names, &v(&["acme", "acorn"]), "-"), v(&["--force"]));
         assert_eq!(candidates(&names, &v(&["--force"]), "-"), Vec::<String>::new());
@@ -95,6 +95,7 @@ mod tests {
         assert_eq!(candidates(&names, &v(&["--discover"]), "-"), v(&["--print"]));
         assert_eq!(candidates(&names, &v(&["--versions"]), "a"), names);
         assert_eq!(candidates(&names, &v(&["--versions", "acme"]), ""), Vec::<String>::new());
+        assert_eq!(candidates(&names, &v(&["--install"]), "a"), Vec::<String>::new(), "--install takes a program the list lacks");
         assert_eq!(candidates(&names, &v(&["--completions"]), "p"), v(&["powershell"]));
     }
 

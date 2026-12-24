@@ -613,6 +613,56 @@ faint[      added to the end of C:/list/providers.toml]
   onkey*/accent[ enter ]white*[ add 1 selected]   white*[space]dim[ select]   white*[a]dim[ all]   white*[n]dim[ none]   white*[↑↓]dim[ move]
   white*[esc]dim[ add nothing]
 
+=== the picker of one program to install
+  accent*[update]dim[  install a program]                                            dim[2 found]
+
+faint[      NAME      PROGRAM]
+ accent*/row[❯]    white*/row[acme      ]text/row[acme title]~row
+      white*[fabrikam  ]text[fabrikam title]
+faint[      installed, and added to the end of C:/list/providers.toml]
+
+~panel
+  dim/panel[  INSTALLS AND ADDS · acme]~panel
+    white*/panel[acme title]dim/panel[  Acme.acme · 1.0]~panel
+  text/panel[  [[provider]]]~panel
+  text/panel[  name = "acme"]~panel
+~panel
+
+
+
+
+
+
+
+
+
+  onkey*/accent[ enter ]white*[ install]   white*[↑↓]dim[ move]   white*[esc]dim[ install nothing]
+
+=== the picker on a program the list has
+  accent*[update]dim[  install a program]                                            dim[2 found]
+
+faint[      NAME      PROGRAM]
+      white*[acme      ]text[acme title]
+ accent*/row[❯]    white*/row[fabrikam  ]text/row[fabrikam title]~row
+faint[      installed; your list has it already]
+
+~panel
+  dim/panel[  INSTALLS, IN YOUR LIST AS · fabrikam]~panel
+    white*/panel[fabrikam title]dim/panel[  Acme.fabrikam · 1.0]~panel
+~panel
+
+
+
+
+
+
+
+
+
+
+
+  onkey*/accent[ enter ]white*[ install]   white*[↑↓]dim[ move]   white*[esc]dim[ install nothing]
+
 === a row of several programs
 dim[16 packages  ]green*[10 newer]
 green*[10 newer]

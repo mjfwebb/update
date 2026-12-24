@@ -135,7 +135,9 @@ pub fn parse_list(lines: &[String]) -> Vec<Package> {
     let col = |name: &str| head.find(name).map(|b| crate::term::cols(&head[..b]));
     let (Some(id), Some(ver)) = (col("Id"), col("Version")) else { return vec![] };
     let src = col("Source");
-    let av = col("Available").or(src);
+    let av = col("Available");
+    // `winget search` has a Match column there instead ("Tag: jq"), which is no part of the version.
+    let after_version = av.or(col("Match")).or(src);
     let cut = |l: &[Option<char>], from: Option<usize>, to: Option<usize>| -> String {
         let Some(from) = from else { return String::new() };
         if l.len() <= from {
@@ -151,13 +153,41 @@ pub fn parse_list(lines: &[String]) -> Vec<Package> {
         }
         rows.push(Package {
             id: cut(l, Some(id), Some(ver)),
-            version: cut(l, Some(ver), av),
-            available: if av != src { cut(l, av, src) } else { String::new() },
+            version: cut(l, Some(ver), after_version),
+            available: cut(l, av, src),
             name: cut(l, Some(0), Some(id)),
             source: cut(l, src, None),
         });
     }
     rows
+}
+
+/// The packages of the winget source that match `word` in a name, an id, a moniker or a tag, in
+/// winget's order. `version` is the latest one, and `available` is empty.
+pub fn search(word: &str) -> Result<Vec<Package>> {
+    let mut args = vec!["search", "--query", word, "--source", "winget"];
+    args.extend(COMMON);
+    let (code, out) = tool::run_code("winget", &args)?;
+    searched(code, out)
+}
+
+/// The packages a `winget search` found, from its exit code and output.
+fn searched(code: i32, out: Vec<String>) -> Result<Vec<Package>> {
+    match code {
+        0 => match parse_search(&out) {
+            // winget says when it found nothing, so no rows is a table that can't be read.
+            rows if rows.is_empty() => bail!("winget search printed no table"),
+            rows => Ok(rows),
+        },
+        // winget's "No package found matching input criteria."
+        NOT_FOUND => Ok(vec![]),
+        _ => Err(ToolError { exe: "winget".into(), code, output: out }.into()),
+    }
+}
+
+/// The rows of `winget search --source winget`, which prints no Source column for one source.
+pub fn parse_search(lines: &[String]) -> Vec<Package> {
+    parse_list(lines).into_iter().filter(|p| !p.id.is_empty()).map(|p| Package { source: "winget".into(), available: String::new(), ..p }).collect()
 }
 
 /// The check of a winget package. `any_major`: the program's major version is not a
@@ -622,6 +652,72 @@ Some ARP thing       ARP-Machine-X64-x     Unknown
         assert_eq!((rows[3].name.as_str(), rows[3].source.as_str()), ("Some ARP thing", ""));
         assert_eq!(rows[1].available, "");
         assert_eq!(rows[3].version, "Unknown");
+    }
+
+    #[test]
+    fn a_search_table_parses_without_its_match_column() {
+        // As `winget search --query bitwarden --source winget` printed it.
+        let rows = parse_search(&lines(include_str!("../tests/fixtures/winget-search.txt")));
+        let ids: Vec<&str> = rows.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["Bitwarden.Bitwarden", "Bitwarden.BWS", "Bitwarden.CLI", "Bitwarden.DirectoryConnector", "Bitwarden.DirectoryConnector.CLI"]);
+        // The second row matched by a tag, which is no part of its version.
+        let bws = Package {
+            id: "Bitwarden.BWS".into(),
+            version: "2.1.0".into(),
+            available: String::new(),
+            name: "Bitwarden Secrets Manager CLI".into(),
+            source: "winget".into(),
+        };
+        assert_eq!(rows[1], bws);
+        assert_eq!((rows[4].name.as_str(), rows[4].version.as_str()), ("Bitwarden Directory Connector (CLI)", "2026.11.0"));
+        assert!(parse_search(&lines("No package found matching input criteria.")).is_empty());
+        // Nothing found is no error; a table that can't be read is, and so is any other code.
+        assert!(searched(NOT_FOUND, lines("No package found matching input criteria.")).unwrap().is_empty());
+        assert_eq!(searched(0, lines(include_str!("../tests/fixtures/winget-search.txt"))).unwrap().len(), 5);
+        assert_eq!(searched(0, lines("Nome  ID  Versione")).unwrap_err().to_string(), "winget search printed no table");
+        assert!(searched(1, lines("An unexpected error occurred")).is_err());
+    }
+
+    /// Search tables built from a seed, laid out as winget lays them out (padded by console
+    /// columns, with or without the Match and Source columns, behind a spinner or not): each
+    /// parses to the rows it was built from.
+    #[test]
+    fn search_tables_from_a_seed_parse_to_their_rows() {
+        let names = ["Bitwarden", "Bitwarden Directory Connector (CLI)", "鬼谷八荒 Tale", "a", "Übersicht – tool", "jq", "Tag: not a match", "Version 2"];
+        // A line with no id is no package (a note winget prints under the table), and is left out.
+        let ids = ["Bitwarden.Bitwarden", "Bitwarden.DirectoryConnector.CLI", "jqlang.jq", "X.Y", "9PJSDV0VPK04", "Match.Source", ""];
+        let versions = ["2026.11.2", "1.0", "Unknown", "< 3.21", "1.7.1-beta", "2.1.0", "10.0.26100.9626 (WinBuild.160101.0800)"];
+        let matched = ["", "", "Tag: bitwarden", "Moniker: jq", "Command: bw", "Tag: 鬼谷"];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let pad = |s: &str, w: usize| format!("{s}{}", " ".repeat(w - crate::term::cols(s)));
+        for case in 0..2000 {
+            let (with_match, with_source, spinner, trimmed) = (next(2) == 0, next(2) == 0, next(2) == 0, next(2) == 0);
+            let built: Vec<[&str; 5]> = (0..next(7))
+                .map(|_| {
+                    let m = if with_match { matched[next(matched.len())] } else { "" };
+                    [names[next(names.len())], ids[next(ids.len())], versions[next(versions.len())], m, ["winget", "msstore"][next(2)]]
+                })
+                .collect();
+            let heads = ["Name", "Id", "Version", "Match", "Source"];
+            // A column is as wide as its widest cell, and a space.
+            let w: Vec<usize> = (0..5).map(|i| built.iter().map(|r| r[i]).chain([heads[i]]).map(crate::term::cols).max().unwrap() + 1 + next(3)).collect();
+            let shown = |i: usize| i < 3 || (i == 3 && with_match) || (i == 4 && with_source);
+            let line = |cells: &[&str; 5]| (0..5).filter(|&i| shown(i)).map(|i| pad(cells[i], w[i])).collect::<String>();
+            let mut table = vec![format!("{}{}", if spinner { "   - \r   \\ \r   | \r" } else { "" }, line(&heads)), "-".repeat(w.iter().sum())];
+            table.extend(built.iter().map(|r| if trimmed { line(r).trim_end().to_string() } else { line(r) }));
+            let want: Vec<Package> = built
+                .iter()
+                .filter(|r| !r[1].is_empty())
+                .map(|r| Package { name: r[0].into(), id: r[1].into(), version: r[2].into(), available: String::new(), source: "winget".into() })
+                .collect();
+            assert_eq!(parse_search(&table), want, "case {case}: {table:#?}");
+        }
     }
 
     #[test]

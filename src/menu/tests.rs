@@ -932,6 +932,11 @@ fn drive_pick(cands: &[crate::discover::Candidate], keys: &[KeyCode]) -> (Option
 
 /// `drive_pick` with the last screen as it was written, colours and all.
 fn drive_pick_raw(cands: &[crate::discover::Candidate], keys: &[KeyCode]) -> (Option<Vec<usize>>, String) {
+    drive_pick_as(cands, keys, Pick::Many)
+}
+
+/// `drive_pick_raw` for either kind of picker.
+fn drive_pick_as(cands: &[crate::discover::Candidate], keys: &[KeyCode], how: Pick) -> (Option<Vec<usize>>, String) {
     let keys = RefCell::new(keys.iter().map(|&c| KeyEvent::new(c, KeyModifiers::NONE)).collect::<VecDeque<_>>());
     let last = Rc::new(RefCell::new(String::new()));
     let (l1, l2) = (last.clone(), last.clone());
@@ -949,7 +954,7 @@ fn drive_pick_raw(cands: &[crate::discover::Candidate], keys: &[KeyCode]) -> (Op
         size: Box::new(|| (80, 24)),
         open: Box::new(|_| Ok(())),
     };
-    let out = pick(cands, io, Path::new("C:/list/providers.toml"));
+    let out = pick(cands, io, Path::new("C:/list/providers.toml"), how);
     let screen = last.borrow().clone();
     (out, screen)
 }
@@ -968,6 +973,23 @@ fn the_discover_picker_adds_the_selected_rows_or_the_one_under_the_cursor() {
     assert_eq!(drive_pick(&c, &[KeyCode::Char('a'), KeyCode::Enter]).0, Some(vec![0, 1, 2]));
     assert_eq!(drive_pick(&c, &[KeyCode::Char('a'), KeyCode::Char('n'), KeyCode::Up, KeyCode::Enter]).0, Some(vec![2]));
     assert_eq!(drive_pick(&c, &[KeyCode::Char(' '), KeyCode::Esc]).0, None);
+}
+
+#[test]
+fn the_install_picker_gives_the_one_row_under_the_cursor() {
+    let c = [cand("acme"), cand("fabrikam"), cand("zed")];
+    let one = |keys: &[KeyCode]| {
+        let (out, raw) = drive_pick_as(&c, keys, Pick::One);
+        (out, crate::term::strip_ansi(&raw))
+    };
+    let (out, screen) = one(&[KeyCode::Down, KeyCode::Enter]);
+    assert_eq!(out, Some(vec![1]));
+    assert!(screen.contains("install a program") && screen.contains("enter  install ") && screen.contains("INSTALLS AND ADDS · fabrikam"), "{screen}");
+    // Nothing selects here: space, a and n change nothing, and no key for them is shown.
+    let (out, screen) = one(&[KeyCode::Char(' '), KeyCode::Char('a'), KeyCode::Down, KeyCode::Down, KeyCode::Char('n'), KeyCode::Enter]);
+    assert_eq!(out, Some(vec![2]));
+    assert!(!screen.contains("select") && !screen.contains('✓') && !screen.contains("add "), "{screen}");
+    assert_eq!(one(&[KeyCode::Esc]).0, None);
 }
 
 /// A drawn line as its parts, each `colour[text]`: `*` after the colour for bold, and `/` with
@@ -1110,6 +1132,11 @@ fn drawn_looks() -> Vec<(&'static str, String)> {
     out.push(("the last run's log", frame(&r.raw, "any key goes back")));
     let (_, raw) = drive_pick_raw(&[cand("acme"), cand("fabrikam")], &[KeyCode::Char(' '), KeyCode::Down, KeyCode::Esc]);
     out.push(("the picker", frame(&raw, "add programs")));
+    let listed = crate::discover::Candidate { toml: String::new(), ..cand("fabrikam") };
+    let (_, raw) = drive_pick_as(&[cand("acme"), listed.clone()], &[KeyCode::Esc], Pick::One);
+    out.push(("the picker of one program to install", frame(&raw, "install a program")));
+    let (_, raw) = drive_pick_as(&[cand("acme"), listed], &[KeyCode::Down, KeyCode::Esc], Pick::One);
+    out.push(("the picker on a program the list has", frame(&raw, "install a program")));
     // A fresh row of several programs, in the list's two layouts and in the panel.
     let s = Screen::new(60, 0);
     let counts =

@@ -1,0 +1,7 @@
+Name                                Id                               Version   Match
+---------------------------------------------------------------------------------------------
+Bitwarden                           Bitwarden.Bitwarden              2026.11.2 
+Bitwarden Secrets Manager CLI       Bitwarden.BWS                    2.1.0     Tag: bitwarden
+Bitwarden CLI                       Bitwarden.CLI                    2026.11.2 
+Bitwarden Directory Connector       Bitwarden.DirectoryConnector     2026.4.0  
+Bitwarden Directory Connector (CLI) Bitwarden.DirectoryConnector.CLI 2026.11.0 

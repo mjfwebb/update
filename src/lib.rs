@@ -7,6 +7,7 @@ pub mod delivery;
 pub mod discover;
 #[cfg(test)]
 mod guards;
+pub mod install_new;
 pub mod menu;
 pub mod providers;
 pub mod run;
@@ -34,6 +35,7 @@ update <name>@<version>       install that version (also with other names)
 update -a, --all              install every update the menu's a key would pick
 update -l, --list             check every provider and print a table
 update --versions <name>      list the versions <name>@<version> can pick
+update -i, --install <word>   install a new program and add it: a name, a winget id or npm:<package>
 update --discover [--print]   find installed programs your list lacks, and add the ones you pick
 update --completions <shell>  print Tab completion for powershell or bash, for a profile to load
 update --version              print this program's version
@@ -86,7 +88,8 @@ pub fn main(args: Vec<String>) -> Result<i32> {
     }
     // Before the command's own work, which takes seconds: the keys typed meanwhile (Esc twice,
     // a q for the picker) then stay for the screen that reads them. The menu asks as it opens.
-    if matches!(cmd, Cmd::Install { .. } | Cmd::All | Cmd::Discover { print: false }) {
+    // Only the picker of --install drops them, as an Enter there installs a program.
+    if matches!(cmd, Cmd::Install { .. } | Cmd::InstallNew(_) | Cmd::All | Cmd::Discover { print: false }) {
         theme::ask_once();
     }
     let config = providers::config_path();
@@ -112,6 +115,7 @@ pub fn main(args: Vec<String>) -> Result<i32> {
         Cmd::All => cli_all(&ps, &opts),
         Cmd::Discover { print } => discover(&config, print),
         Cmd::Versions(name) => cli_versions(&ps, &name),
+        Cmd::InstallNew(word) => cli_install_new(&config, &word, &opts),
         Cmd::Install { words, .. } => cli_run(&ps, &words.iter().map(String::as_str).collect::<Vec<_>>(), &opts),
         _ => {
             use std::io::IsTerminal;
@@ -325,10 +329,37 @@ fn discover(config: &std::path::Path, print: bool) -> Result<i32> {
     Ok(0)
 }
 
+/// `update --install <word>`: with a console, a word that could be several programs opens the
+/// picker; without one, the programs are printed.
+fn cli_install_new(config: &std::path::Path, word: &str, opts: &run::Opts) -> Result<i32> {
+    let mut choose = |rows: &[discover::Candidate]| {
+        // The picker's screen takes a background that isn't known as dark; the run after it is on
+        // the shell's own screen again, in the colours it would have had.
+        let theme = theme::name();
+        let console = term::Console::alt_screen();
+        // An Enter typed during the search would take the first row before it is seen.
+        drop_keys();
+        let picked = menu::pick(rows, menu::Io::console(), config, menu::Pick::One).map(|p| p[0]);
+        drop(console);
+        theme::take(theme);
+        picked
+    };
+    let tty = term::is_tty();
+    // Raw keys only for the run: the search before it can still be stopped with Ctrl+C.
+    let mut console = None;
+    let mut next_key = || {
+        console.get_or_insert_with(|| tty.then(term::Console::raw_keys));
+        console_key()
+    };
+    let mut say = |line: String| println!("{line}");
+    let io = install_new::Io { search: &install_new::search, choose: if tty { Some(&mut choose) } else { None }, next_key: &mut next_key, say: &mut say };
+    install_new::run(config, word, opts, io)
+}
+
 /// The discover picker on the current screen, then the picked rows added. The names added, or
 /// None when the user cancelled.
 fn pick_and_add(config: &std::path::Path, cands: &[discover::Candidate]) -> Result<Option<String>> {
-    let Some(picked) = menu::pick(cands, menu::Io::console(), config) else { return Ok(None) };
+    let Some(picked) = menu::pick(cands, menu::Io::console(), config, menu::Pick::Many) else { return Ok(None) };
     let rows: Vec<&discover::Candidate> = picked.iter().map(|&i| &cands[i]).collect();
     discover::append(config, &rows)?;
     Ok(Some(rows.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")))

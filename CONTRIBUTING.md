@@ -27,7 +27,7 @@ The README's `docs/demo.avif` (and `docs/demo.gif`, for a browser without AVIF) 
 - `src/step.rs`: steps and progress; `src/term.rs`: output, the log, links; `src/theme.rs`: the dark, light and 16-colour sets and which one a console gets
 - `src/menu/looks.txt`: every line of the menu's screens with its colours. A test compares it; after a change of the look that is meant, run `every_screen_keeps_its_look` with `UPDATE_LOOKS=1` and read the file's diff
 - `src/tool.rs`: programs, PATH, HTTP; `src/sys.rs`: registry, processes, signatures, UAC; `src/tasks.rs`: scheduled tasks stopped around an install
-- `src/discover.rs`: `--discover`; `src/menu/pick.rs`: its picker
+- `src/discover.rs`: `--discover`; `src/install_new.rs`: `--install`; `src/menu/pick.rs`: the picker of both
 - `src/winget.rs`, `src/delivery.rs` (download progress), `src/tab.rs` (finding the menu's tab), `src/versions.rs` (saved version lists), `src/state.rs` (the files kept between runs), `src/startup.rs` (start-at-sign-in choices kept across updates)
 - `src/providers/`: the kinds; `self_update.rs` is the built-in `update` row, `keep_line.rs` carries a config line into a new major version's config, and `fuzz.rs` is the fuzz targets' entry
 - `src/guards.rs`: tests that read the source for the rules in [`docs/audits.md`](docs/audits.md)

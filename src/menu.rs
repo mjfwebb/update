@@ -641,7 +641,7 @@ fn disabled_problem(e: &anyhow::Error) -> String {
 }
 
 mod pick;
-pub use pick::pick;
+pub use pick::{Pick, pick};
 
 #[cfg(test)]
 mod tests;

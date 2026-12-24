@@ -17,9 +17,10 @@ Download `update.exe` from the [latest release](https://github.com/mjfwebb/updat
 update              open the menu
 update git node     update those
 update -a           update everything but new major versions
+update -i bitwarden install a new program and add it to your list
 ```
 
-The first run makes your list of programs. Press `+` in the menu to find the programs you have installed and add them to it.
+The first run makes your list of programs. Press `+` in the menu to find the programs you have installed and add them to it. `update -i` installs one you don't have yet, from winget or npm.
 
 The colours follow your terminal: a dark theme, and a light theme on a light background.
 

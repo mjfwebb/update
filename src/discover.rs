@@ -1,6 +1,6 @@
 //! `update --discover`: rows for the programs installed here that the list doesn't cover yet,
 //! for the user to pick from. Picked rows are added to the end of the list; nothing in it is
-//! changed or removed.
+//! changed or removed. `update --install` builds its rows here too.
 
 use crate::providers::Entry;
 use crate::winget::Package;
@@ -44,22 +44,17 @@ const NPM_SKIP: &[&str] = &["npm", "corepack"];
 
 /// The rows for what `table` and `tools` found that `entries` don't cover, in name order.
 pub fn candidates(entries: &[Entry], table: &[Package], tools: &Tools) -> Vec<Candidate> {
-    let patterns: Vec<Regex> = entries.iter().flat_map(|e| &e.id_patterns).filter_map(|p| Regex::new(p).ok()).collect();
-    let covered = |id: &str| {
-        entries.iter().any(|e| e.id.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(id)) || e.ids.iter().any(|x| x.eq_ignore_ascii_case(id)))
-            || patterns.iter().any(|p| p.is_match(id))
-    };
+    let row_of = winget_rows(entries);
+    let covered = |id: &str| row_of(id).is_some();
     let has_kind = |k: &str| entries.iter().any(|e| e.kind == k);
     let runtimes = Regex::new(RUNTIMES).unwrap();
     let skip = Regex::new(SKIP).unwrap();
-    let mut names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    let mut names = taken_names(entries);
     let mut out = Vec::new();
     let add = |out: &mut Vec<Candidate>, names: &mut Vec<String>, base: String, title: String, detail: String, body: String| {
-        let (title, detail) = (crate::term::sanitize(&title), crate::term::sanitize(&detail));
-        let name = unique(&base, names);
-        names.push(name.clone());
-        let toml = format!("[[provider]]\nname = {}\ntitle = {}\n{body}", quote(&name), quote(&title));
-        out.push(Candidate { name, title, detail, toml });
+        let c = row(names, &base, &title, &detail, &body);
+        names.push(c.name.clone());
+        out.push(c);
     };
 
     // winget lists each package once; a program winget only found installed (no source) can't
@@ -75,20 +70,21 @@ pub fn candidates(entries: &[Entry], table: &[Package], tools: &Tools) -> Vec<Ca
             group.push(p.id.clone());
             continue;
         }
-        let title = if p.name.is_empty() || p.name.ends_with('…') { p.id.clone() } else { p.name.clone() };
-        let body = format!("kind = \"winget\"\nid = {}\n", quote(&p.id));
-        add(&mut out, &mut names, name_from_id(&p.id), title, format!("{} · {}", p.id, p.version), body);
+        let c = winget_row(&names, p);
+        names.push(c.name.clone());
+        out.push(c);
     }
     if !group.is_empty() {
         let body = format!("kind = \"winget-group\"\nid_patterns = [{}]\n", quote_literal(RUNTIMES));
         add(&mut out, &mut names, "runtimes".into(), "Runtimes (VC++ redistributables, .NET)".into(), format!("{} winget packages", group.len()), body);
     }
     for (pkg, version) in &tools.npm {
-        if NPM_SKIP.contains(&pkg.as_str()) || entries.iter().any(|e| e.kind == "npm" && e.package.as_deref() == Some(pkg)) {
+        if NPM_SKIP.contains(&pkg.as_str()) || npm_row_of(entries, pkg).is_some() {
             continue;
         }
-        let body = format!("kind = \"npm\"\npackage = {}\n", quote(pkg));
-        add(&mut out, &mut names, clean(pkg.rsplit('/').next().unwrap_or(pkg)), pkg.clone(), format!("npm {pkg} · {version}"), body);
+        let c = npm_row(&names, pkg, version);
+        names.push(c.name.clone());
+        out.push(c);
     }
     for (found, kind, title) in [
         (tools.scoop, "scoop", "Scoop apps"),
@@ -107,6 +103,54 @@ pub fn candidates(entries: &[Entry], table: &[Package], tools: &Tools) -> Vec<Ca
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// The names a new row can't have: those of `entries`, and the built-in row's, whose place a row
+/// of that name would take.
+pub(crate) fn taken_names(entries: &[Entry]) -> Vec<String> {
+    entries.iter().map(|e| e.name.clone()).chain([crate::providers::self_update::NAME.to_string()]).collect()
+}
+
+/// A lookup of the row in `entries` that covers a winget package id: the row of that id, or else
+/// a group with it among its ids or patterns. A package's own row wins wherever it stands, since
+/// it has the package's settings.
+pub(crate) fn winget_rows<'a>(entries: &'a [Entry]) -> impl Fn(&str) -> Option<&'a Entry> + 'a {
+    let patterns: Vec<Vec<Regex>> = entries.iter().map(|e| e.id_patterns.iter().filter_map(|p| Regex::new(p).ok()).collect()).collect();
+    move |id| {
+        let own = |e: &&Entry| e.id.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(id));
+        let group = |e: &Entry, p: &[Regex]| e.ids.iter().any(|x| x.eq_ignore_ascii_case(id)) || p.iter().any(|p| p.is_match(id));
+        entries.iter().find(own).or_else(|| entries.iter().zip(&patterns).find(|(e, p)| group(e, p)).map(|(e, _)| e))
+    }
+}
+
+/// The name of the npm row in `entries` for `package`.
+pub(crate) fn npm_row_of<'a>(entries: &'a [Entry], package: &str) -> Option<&'a str> {
+    entries.iter().find(|e| e.kind == "npm" && e.package.as_deref() == Some(package)).map(|e| e.name.as_str())
+}
+
+/// A row named `base`, or `base-2`... when `taken` has that name.
+fn row(taken: &[String], base: &str, title: &str, detail: &str, body: &str) -> Candidate {
+    let (title, detail) = (crate::term::sanitize(title), crate::term::sanitize(detail));
+    let name = unique(base, taken);
+    let toml = format!("[[provider]]\nname = {}\ntitle = {}\n{body}", quote(&name), quote(&title));
+    Candidate { name, title, detail, toml }
+}
+
+/// What a winget package is called: its name, or its id when winget gave none or cut it short.
+pub(crate) fn title_of(p: &Package) -> &str {
+    if p.name.is_empty() || p.name.ends_with('…') { &p.id } else { &p.name }
+}
+
+/// The row for one winget package.
+pub(crate) fn winget_row(taken: &[String], p: &Package) -> Candidate {
+    let body = format!("kind = \"winget\"\nid = {}\n", quote(&p.id));
+    row(taken, &name_from_id(&p.id), title_of(p), &format!("{} · {}", p.id, p.version), &body)
+}
+
+/// The row for one global npm package.
+pub(crate) fn npm_row(taken: &[String], pkg: &str, version: &str) -> Candidate {
+    let body = format!("kind = \"npm\"\npackage = {}\n", quote(pkg));
+    row(taken, &clean(pkg.rsplit('/').next().unwrap_or(pkg)), pkg, &format!("npm {pkg} · {version}"), &body)
 }
 
 /// A row name from a winget id: the id without its publisher (`jqlang.jq` is `jq`,
@@ -160,6 +204,11 @@ pub struct Scan {
     pub left_out: Option<String>,
 }
 
+/// The line that says winget's programs are missing, and why.
+pub(crate) fn left_out(e: &anyhow::Error) -> String {
+    format!("winget's programs are left out: {}", crate::step::reason(e))
+}
+
 /// winget's rows, and the line that says why all or some are missing: the scan goes on with
 /// the other tools. Only a failed source named winget counts, since a program of a source
 /// winget couldn't reach comes with no source, and `candidates` takes rows of no other source.
@@ -169,7 +218,7 @@ fn or_left_out(list: Result<crate::winget::Listing>) -> (Vec<Package>, Option<St
             let why = l.failed_sources.iter().any(|s| s.eq_ignore_ascii_case("winget")).then(|| PARTIAL.to_string());
             (l.rows, why)
         }
-        Err(e) => (Vec::new(), Some(format!("winget's programs are left out: {}", crate::step::reason(&e)))),
+        Err(e) => (Vec::new(), Some(left_out(&e))),
     }
 }
 
