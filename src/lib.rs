@@ -88,6 +88,7 @@ pub fn main(args: Vec<String>) -> Result<i32> {
     }
     // Before the command's own work, which takes seconds: the keys typed meanwhile (Esc twice,
     // a q for the picker) then stay for the screen that reads them. The menu asks as it opens.
+    // Only the picker of --install drops them, as an Enter there installs a program.
     if matches!(cmd, Cmd::Install { .. } | Cmd::InstallNew(_) | Cmd::All | Cmd::Discover { print: false }) {
         theme::ask_once();
     }

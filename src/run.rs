@@ -323,7 +323,9 @@ fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, a
         .arg((handle as usize).to_string())
         .arg(log)
         .arg(crate::theme::name())
-        .env("UPDATE_CONFIG", config)
+        // The list too is an argument and not in the environment: a program the install leaves
+        // running would keep a variable, and a list in temp is gone by then.
+        .arg(config)
         .env("PATH", crate::tool::path())
         .stdin(Stdio::piped())
         .spawn(); // allowed: the install child, in a job of its own that a cancel ends
@@ -381,10 +383,12 @@ fn install_child(name: &str, c: &Check, log: &Path, exe: &Path, config: &Path, a
 pub fn install_one(args: &[String]) -> Result<()> {
     use std::io::{Read, Write};
     use std::os::windows::io::FromRawHandle;
-    let [name, handle, log, theme @ ..] = args else { return Err(anyhow!("usage: update __install <name> <result handle> <log> [theme]")) };
-    if let Some(theme) = theme.first() {
+    let [name, handle, log, more @ ..] = args else { return Err(anyhow!("usage: update __install <name> <result handle> <log> [theme] [list]")) };
+    if let Some(theme) = more.first() {
         crate::theme::take(theme);
     }
+    // A parent from before the list was an argument names it in the environment.
+    let config = more.get(1).map_or_else(providers::config_path, PathBuf::from);
     // Made non-inheritable first, so nothing the install starts keeps the pipe open.
     let handle = handle.parse::<usize>().context("the result handle isn't a number")? as std::os::windows::io::RawHandle;
     if !set_inherit(handle, false) {
@@ -403,7 +407,7 @@ pub fn install_one(args: &[String]) -> Result<()> {
         let mut text = String::new();
         std::io::stdin().take(state::MAX_STATE).read_to_string(&mut text).context("couldn't read the check")?;
         let c: Check = serde_json::from_str(&text)?;
-        let ps = providers::load(&providers::config_path())?;
+        let ps = providers::load(&config)?;
         let p = ps.iter().find(|p| &p.meta().name == name).ok_or_else(|| anyhow!("no provider named {name}"))?;
         if c.uninstalling() {
             p.uninstall(&c)?;

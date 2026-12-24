@@ -1,4 +1,4 @@
-//! `update --install <program>`: installs a program the list lacks and adds its row. The word is
+//! `update --install <word>`: installs a program the list lacks and adds its row. The word is
 //! a winget id, `npm:<package>`, or anything to search for; a word that is no exact id is never
 //! installed without a choice.
 
@@ -59,26 +59,36 @@ pub enum Found {
     Nothing,
 }
 
+/// winget's search, and the npm registry's package of exactly a name.
+type Winget<'a> = &'a (dyn Fn(&str) -> Result<Vec<Package>> + Sync);
+type NpmExact<'a> = &'a (dyn Fn(&str) -> Result<Option<(String, String)>> + Sync);
+
 /// Looks `word` up: with `npm:` only in the npm registry, otherwise in winget's source, and in the
 /// registry for a package of exactly that name. When winget fails and npm found the package, the
 /// line that says so comes with the matches. An npm lookup that fails beside winget's answer is
 /// left out without a word: the `npm:` word asks npm alone, and says why.
 pub fn search(word: &str) -> Result<Matches> {
-    // What is installed decides below, so it is read afresh: a list saved before a program was
-    // removed would say the program is still there.
+    let npm = |name: &str| match crate::tool::which("npm") {
+        Some(_) => providers::npm::exact(name),
+        None => bail!("npm isn't installed (not found on PATH)"),
+    };
+    search_with(word, &crate::winget::search, &npm)
+}
+
+/// `search` with the two lookups given.
+fn search_with(word: &str, winget: Winget, npm: NpmExact) -> Result<Matches> {
+    // What is installed decides after the search, so it is read afresh: a list saved before a
+    // program was removed would say the program is still there.
     crate::winget::clear_cache();
     if let Some(pkg) = word.strip_prefix(NPM) {
         if !providers::npm::is_package_name(pkg) {
             bail!("{pkg} is no npm package name");
         }
-        if crate::tool::which("npm").is_none() {
-            bail!("npm isn't installed (not found on PATH)");
-        }
-        return Ok(Matches { npm: providers::npm::exact(pkg)?, ..Default::default() });
+        return Ok(Matches { npm: npm(pkg)?, ..Default::default() });
     }
     let (winget, npm) = std::thread::scope(|s| {
-        let npm = crate::tool::spawn_scoped(s, || if crate::tool::which("npm").is_some() { providers::npm::exact(word).ok().flatten() } else { None });
-        (crate::winget::search(word), npm.join().unwrap_or_default())
+        let npm = crate::tool::spawn_scoped(s, || npm(word).ok().flatten());
+        (winget(word), npm.join().unwrap_or_default())
     });
     match (winget, npm) {
         (Ok(winget), npm) => Ok(Matches { winget, npm, left_out: None }),
@@ -233,7 +243,7 @@ pub fn install_offer(
         Ok(()) => say(format!("{did} {word}. Added it to {} as {}.", config.display(), new.name)),
         Err(e) => {
             say(format!("{did} {word}, but its row couldn't be added to your list: {}", crate::step::reason(&e)));
-            say(format!("The row:\n{}", new.toml));
+            say(format!("The row:\n{}", new.toml.trim_end()));
             return Ok(1);
         }
     }
@@ -282,14 +292,48 @@ mod tests {
     }
 
     #[test]
-    fn a_search_reads_what_is_installed_afresh() {
+    fn a_search_reads_what_is_installed_afresh_and_says_what_winget_left_out() {
         // In a unit test this is a folder of the test process, and no other test uses the file.
         let saved = crate::state::winget_list();
-        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
-        crate::state::write_json(&saved, &crate::winget::Listing::default()).unwrap();
-        // A word that ends the search before any tool runs.
-        assert_eq!(search("npm:../tool").unwrap_err().to_string(), "../tool is no npm package name");
-        assert!(!saved.exists(), "the saved winget list is still there");
+        let save = || {
+            std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+            crate::state::write_json(&saved, &crate::winget::Listing::default()).unwrap();
+        };
+        // Each lookup finds the saved list gone already, whichever word asks.
+        let winget = |_: &str| {
+            assert!(!saved.exists(), "winget was searched with the saved list still there");
+            Ok(vec![pkg("Acme Tool", "Acme.Tool")])
+        };
+        let npm = |name: &str| {
+            assert!(!saved.exists(), "npm was asked with the saved list still there");
+            Ok(Some((name.to_string(), "2.0".to_string())))
+        };
+        let no_winget = |_: &str| Err(anyhow::anyhow!("winget isn't installed"));
+        let no_npm = |_: &str| Err(anyhow::anyhow!("npm isn't installed"));
+        let nothing = |_: &str| Ok(None);
+
+        save();
+        let both = search_with("tool", &winget, &npm).unwrap();
+        assert_eq!((both.winget.len(), both.npm, both.left_out), (1, Some(("tool".into(), "2.0".into())), None));
+        save();
+        let only_npm = search_with("npm:tool", &no_winget, &npm).unwrap();
+        assert_eq!((only_npm.winget.len(), only_npm.npm, only_npm.left_out), (0, Some(("tool".into(), "2.0".into())), None));
+        // A word that is no package name ends the search before any lookup, the saved list gone.
+        save();
+        assert_eq!(search_with("npm:../tool", &winget, &npm).unwrap_err().to_string(), "../tool is no npm package name");
+        assert!(!saved.exists());
+
+        // winget failed: npm's package comes with the reason, and with no package it is the error.
+        let left = search_with("tool", &no_winget, &npm).unwrap();
+        assert_eq!(
+            (left.winget.len(), left.npm.is_some(), left.left_out.as_deref()),
+            (0, true, Some("winget's programs are left out: winget isn't installed"))
+        );
+        assert_eq!(search_with("tool", &no_winget, &nothing).unwrap_err().to_string(), "winget isn't installed");
+        // npm failed: beside winget's answer it is left out, and alone it is the error.
+        let no = search_with("tool", &winget, &no_npm).unwrap();
+        assert_eq!((no.winget.len(), no.npm, no.left_out), (1, None, None));
+        assert_eq!(search_with("npm:tool", &winget, &no_npm).unwrap_err().to_string(), "npm isn't installed");
     }
 
     #[test]

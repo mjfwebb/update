@@ -549,6 +549,8 @@ fn the_list_changes_only_after_the_install_worked() {
     assert_eq!(install_offer(&e, &offer(&e, "fake-long", Some("latest = \"1.0\"\nsleep_ms = 30000\n")), &mut keys).0, 1);
     assert!(seen_running);
     unchanged();
+    // The list in temp is gone after the install, so nothing the install starts may inherit its path.
+    assert!(e.marks().iter().any(|m| m == "fake-long:list-in-env:false"), "{:?}", e.marks());
     assert!(!e.marks().iter().any(|m| m.contains('@')), "{:?}", e.marks());
 
     // A row that doesn't load is never added, and nothing runs.
@@ -564,7 +566,10 @@ fn the_list_changes_only_after_the_install_worked() {
     let taken = offer(&e, "fake-current", Some("latest = \"1.0\"\n"));
     let (code, said) = install_offer(&e, &taken, &mut no_keys);
     assert_eq!(code, 1);
-    assert!(said.starts_with("Installed Acme.fake-current, but its row couldn't be added to your list: ") && said.ends_with(&taken.row.toml), "{said}");
+    assert!(
+        said.starts_with("Installed Acme.fake-current, but its row couldn't be added to your list: ") && said.ends_with(taken.row.toml.trim_end()),
+        "{said}"
+    );
     assert!(e.marks().iter().any(|m| m == "fake-current@1.0"), "{:?}", e.marks());
     unchanged();
 }
