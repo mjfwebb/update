@@ -36,7 +36,7 @@ update <name>@<version>       install that version (also with other names)
 update -a, --all              install every update the menu's a key would pick
 update -l, --list             check every provider and print a table
 update --versions <name>      list the versions <name>@<version> can pick
-update -i, --install <word>...  install new programs and add them: a name, a winget id, npm:<package> or <tool>:<package>
+update -i, --install <word>...  install new programs and add them: a name, a winget id, npm:<package> or <tool>:<package>, each with @<version> if wanted
 update --discover [--print]   find installed programs your list lacks, and add the ones you pick
 update --completions <shell>  print Tab completion for powershell or bash, for a profile to load
 update --version              print this program's version

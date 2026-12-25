@@ -1,7 +1,7 @@
 //! `update --install <word>...`: installs a program the list lacks and adds its row, for each
 //! word in turn. A word is a winget id, `npm:<package>`, or anything to search for, and may end
 //! in `@<version>`; a word that is no exact id is never installed without a choice. A
-//! `<tool>:<package>` word goes to `install_tool`, and is neither searched for nor versioned.
+//! `<tool>:<package>` word goes to `install_tool` with its version, and is not searched for.
 
 use crate::check::Action;
 use crate::discover::{self, Candidate};

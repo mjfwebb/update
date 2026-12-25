@@ -18,9 +18,10 @@ update              open the menu
 update git node     update those
 update -a           update everything but new major versions
 update -i bitwarden install a new program and add it to your list
+update -i jq git@2.47.0 scoop:ripgrep   several, one at a version, one with scoop
 ```
 
-The first run makes your list of programs. Press `+` in the menu to find the programs you have installed and add them to it. `update -i` installs one you don't have yet, from winget or npm.
+The first run makes your list of programs. Press `+` in the menu to find the programs you have installed and add them to it. `update -i` installs one you don't have yet, from winget or npm, or with scoop, cargo, pipx, uv, pnpm, Chocolatey, go or a GitHub CLI extension.
 
 The colours follow your terminal: a dark theme, and a light theme on a light background.
 
