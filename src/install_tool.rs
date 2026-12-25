@@ -471,6 +471,17 @@ mod tests {
                 fresh.display()
             )
         );
+        // A tool that said it installed the package gets no second sentence, and no space
+        // where it would be.
+        let (tool, pkg) = of("scoop:extras/vlc").unwrap();
+        install(&fresh, tool, pkg, Some("3.0.20"), false, &ok, &mut |l| one.push(l)).unwrap();
+        assert_eq!(
+            one[3],
+            format!(
+                "Installed extras/vlc with scoop. Added the row scoop to {}. That row is the one for scoop, which decides whether an update moves a package on from a version it was asked for.",
+                fresh.display()
+            )
+        );
         let _ = std::fs::remove_dir_all(fresh.parent().unwrap());
         assert!(
             lines[1..].iter().all(|l| l.contains(" already, it may not be at ") && l.ends_with(" now.")) && !lines[0].contains(" may not ") && lines.len() == 9,
@@ -566,6 +577,11 @@ mod tests {
         let (code, said) = go(&broken, "pipx:ruff", Some("0.6.0"), false, &breaks).unwrap();
         assert!(code == 1 && said.contains("ruff is installed with pipx, but the row for pipx couldn't be added to your list: "), "{said}");
         assert!(said.ends_with("kind = \"pipx\"\nIf pipx had ruff already, it may not be at 0.6.0 now."), "{said}");
+        // And nothing after the row when the tool said it installed the package.
+        std::fs::write(&broken, text).unwrap();
+        let (code, said) = go(&broken, "scoop:ripgrep", Some("14.1.0"), false, &breaks).unwrap();
+        assert!(code == 1 && said.contains("Installed ripgrep with scoop, but the row for scoop couldn't be added to your list: "), "{said}");
+        assert!(said.ends_with("title = \"Scoop apps\"\nkind = \"scoop\""), "{said}");
         for path in [&config, &broken] {
             let _ = std::fs::remove_dir_all(path.parent().unwrap());
         }
