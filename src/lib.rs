@@ -12,6 +12,7 @@ mod guards;
 pub mod install_new;
 pub mod install_tool;
 pub mod menu;
+pub mod portable;
 pub mod providers;
 pub mod run;
 pub mod startup;

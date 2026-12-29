@@ -319,6 +319,19 @@ fn read_entry(root: &RegKey, hive: winreg::HKEY, path: &str, key: String, wanted
     })
 }
 
+/// The folders of the portable winget package `id` where winget put the folder on PATH, as it
+/// does when it can't make a link to the program.
+pub fn unlinked_portables(id: &str) -> Vec<String> {
+    let folder = |e: UninstallEntry| {
+        let (hive, path) = e.place.split_once('\\')?;
+        let k = RegKey::predef(if hive == "HKCU" { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE }).open_subkey(path).ok()?;
+        let is = |name: &str, want: &str| k.get_value::<String, _>(name).is_ok_and(|v| v.eq_ignore_ascii_case(want));
+        let on_path = k.get_value::<u32, _>("InstallDirectoryAddedToPath").is_ok_and(|n| n == 1);
+        (on_path && is("WinGetInstallerType", "portable") && is("WinGetPackageIdentifier", id)).then_some(e.folder)?
+    };
+    uninstall_entries(true, true).into_iter().filter_map(folder).collect()
+}
+
 /// The one folder an entry's program is in, by its true path (variables, short names and links
 /// resolved), so two can be compared. None when Windows doesn't say, or names several.
 pub fn entry_folder(e: &UninstallEntry) -> Option<String> {
