@@ -5,6 +5,7 @@ pub mod cli;
 pub mod complete;
 pub mod copies;
 pub mod delivery;
+pub mod desktop;
 pub mod discover;
 #[cfg(test)]
 mod guards;
@@ -111,6 +112,7 @@ pub fn main(args: Vec<String>) -> Result<i32> {
         log_dir: run::log_dir(),
         versions: state::versions(),
         keep_startup: true,
+        desktop: (!providers::desktop_icons(&config)?).then(desktop::Desktop::of_this_pc),
         from_menu: false,
     };
     match cmd {

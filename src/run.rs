@@ -104,6 +104,8 @@ pub struct Opts {
     /// Turn back off what an update turned on at sign-in. Off in tests, which must not change
     /// this machine's startup list.
     pub keep_startup: bool,
+    /// The desktops an install adds no icon to. None leaves its icons.
+    pub desktop: Option<crate::desktop::Desktop>,
     /// Started from the menu, which comes back after: the output is centred like the menu, and
     /// Esc says it goes back there. From a shell prompt it starts at the left edge.
     pub from_menu: bool,
@@ -179,6 +181,7 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
         // An update keeps the user's start-at-sign-in choices; a first install keeps its own.
         let installs = !c.uninstalling() || c.removal.as_ref().is_some_and(Removal::installs);
         let startup = (o.keep_startup && c.installed.is_some() && installs).then(crate::startup::snapshot);
+        let icons = o.desktop.as_ref().filter(|_| installs).map(|d| (d, d.before()));
         let r = install_child(&name, &c, &log, &o.exe, &o.config, &mut arm, next_key).unwrap_or_else(|e| Ended::Failed(step::reason(&e)));
         if let Some(before) = startup {
             let (off, failed) = crate::startup::keep_choices(&before);
@@ -187,6 +190,15 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
             }
             if !failed.is_empty() {
                 term::say(&format!("  {YELLOW}! the install turned on {} at sign-in; Task Manager's Startup apps turns it off{RESET}", failed.join(", ")));
+            }
+        }
+        if let Some((desktop, before)) = icons {
+            let (gone, stayed) = desktop.remove_new(&before);
+            if let Some(l) = gone {
+                term::say(&format!("  {DIM}{l}{RESET}"));
+            }
+            if let Some(l) = stayed {
+                term::say(&format!("  {YELLOW}! {l}{RESET}"));
             }
         }
         cancelled = r == Ended::Cancelled;

@@ -203,6 +203,9 @@ struct ConfigFile {
     /// false leaves out the built-in `update` row (this program).
     #[serde(default = "yes")]
     self_update: bool,
+    /// true leaves the desktop icons that installs add.
+    #[serde(default)]
+    desktop_icons: bool,
     #[serde(default)]
     provider: Vec<Entry>,
 }
@@ -337,6 +340,11 @@ fn kind_reads(kind: &str) -> Option<&'static [&'static str]> {
 /// The entries in `path`, as written.
 pub fn entries(path: &Path) -> Result<Vec<Entry>> {
     Ok(read(path)?.provider)
+}
+
+/// Whether the list at `path` lets installs add desktop icons.
+pub fn desktop_icons(path: &Path) -> Result<bool> {
+    Ok(read(path)?.desktop_icons)
 }
 
 /// The providers in `path`, sorted by name, with the built-in `update` row unless the list

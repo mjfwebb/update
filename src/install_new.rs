@@ -242,7 +242,13 @@ fn versioned(word: &str) -> Result<(&str, Option<&str>)> {
 fn run_one(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<End> {
     let (word, version) = versioned(word)?;
     if let Some((tool, pkg)) = install_tool::of(word) {
-        return install_tool::install(config, tool, pkg, version, crate::sys::is_elevated(), io.tool, io.say).map(End::code);
+        let icons = opts.desktop.as_ref().map(|d| (d, d.before()));
+        let r = install_tool::install(config, tool, pkg, version, crate::sys::is_elevated(), io.tool, io.say);
+        if let Some((desktop, before)) = icons {
+            let (gone, stayed) = desktop.remove_new(&before);
+            gone.into_iter().chain(stayed).for_each(&mut *io.say);
+        }
+        return r.map(End::code);
     }
     let shown = term::sanitize(word);
     (io.say)(format!("Looking for {shown}..."));

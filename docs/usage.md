@@ -123,6 +123,8 @@ The header of [`providers.example.toml`](../providers.example.toml) lists every 
 - `copies = "keep"`: no warning when a winget program is installed more than once.
 - `stop_tasks`: scheduled tasks stopped during a winget install or uninstall, and started again after. If update can't tell which ones were running, it starts them all again.
 
+An install or update adds no icon to your desktop: a new one goes to the Recycle Bin, and the run names it. Icons you already have stay. To keep new icons, put `desktop_icons = true` at the top of your list, above the first `[[provider]]`.
+
 A setting the kind doesn't read is an error, so a typo never goes unnoticed.
 
 ## Reporting a bug
