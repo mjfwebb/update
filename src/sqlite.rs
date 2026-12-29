@@ -13,6 +13,11 @@ const READ_ONLY: c_int = 1;
 /// SQLite's own steps that one query may take, far above what a table of a package's files needs:
 /// a query of a file made to never end stops there.
 const MOST_STEPS: c_int = 10_000_000;
+/// A query that gives more rows is an error: the package with the most links seen has 270.
+const MOST_ROWS: usize = 1000;
+/// The longest value, and row, in bytes. A Windows path has at most 32,767 characters.
+const LONGEST: c_int = 256 * 1024;
+const LIMIT_LENGTH: c_int = 0;
 
 type Handle = *mut c_void;
 
@@ -20,6 +25,7 @@ struct Api {
     open: unsafe extern "system" fn(*const c_char, *mut Handle, c_int, *const c_char) -> c_int,
     close: unsafe extern "system" fn(Handle) -> c_int,
     prepare: unsafe extern "system" fn(Handle, *const c_char, c_int, *mut Handle, *mut *const c_char) -> c_int,
+    limit: unsafe extern "system" fn(Handle, c_int, c_int) -> c_int,
     progress: unsafe extern "system" fn(Handle, c_int, Option<unsafe extern "system" fn(Handle) -> c_int>, Handle),
     step: unsafe extern "system" fn(Handle) -> c_int,
     count: unsafe extern "system" fn(Handle) -> c_int,
@@ -52,6 +58,7 @@ impl Api {
             open: function!(c"sqlite3_open_v2"),
             close: function!(c"sqlite3_close"),
             prepare: function!(c"sqlite3_prepare_v2"),
+            limit: function!(c"sqlite3_limit"),
             progress: function!(c"sqlite3_progress_handler"),
             step: function!(c"sqlite3_step"),
             count: function!(c"sqlite3_column_count"),
@@ -75,9 +82,11 @@ fn run(file: &Path, query: &str, flags: c_int) -> Result<Vec<Vec<String>>> {
     // SAFETY: the strings and the places for the handles outlive the calls. `prepare` runs only
     // with an open file, and `read` only with a statement.
     let found = unsafe {
-        if (api.open)(name.as_ptr(), &mut db, flags, std::ptr::null()) == OK
-            && (api.prepare)(db, query.as_ptr(), -1, &mut statement, std::ptr::null_mut()) == OK
-        {
+        let open = (api.open)(name.as_ptr(), &mut db, flags, std::ptr::null()) == OK;
+        if open {
+            (api.limit)(db, LIMIT_LENGTH, LONGEST);
+        }
+        if open && (api.prepare)(db, query.as_ptr(), -1, &mut statement, std::ptr::null_mut()) == OK {
             (api.progress)(db, MOST_STEPS, Some(stop), std::ptr::null_mut());
             read(&api, statement)
         } else {
@@ -104,6 +113,7 @@ unsafe fn read(api: &Api, statement: Handle) -> Result<Vec<Vec<String>>> {
     loop {
         // SAFETY: as the caller promises.
         match unsafe { (api.step)(statement) } {
+            ROW if rows.len() == MOST_ROWS => bail!("more than {MOST_ROWS} rows"),
             ROW => {
                 // SAFETY: the statement is on a row, and each column is below its count.
                 rows.push(unsafe { (0..(api.count)(statement)).map(|i| column(api, statement, i)).collect() });
@@ -150,6 +160,12 @@ mod tests {
         assert!(rows(&file, "SELECT abs(-9223372036854775807 - 1)").is_err(), "an error on the way through the rows");
         let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) FROM n";
         assert!(rows(&file, endless).is_err());
+        let many = |n: usize| format!("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {n}) SELECT i FROM n");
+        assert_eq!(rows(&file, &many(MOST_ROWS)).unwrap().len(), MOST_ROWS);
+        assert!(rows(&file, &many(MOST_ROWS + 1)).is_err());
+        let long = |n: c_int| format!("SELECT hex(zeroblob({}))", n / 2);
+        assert_eq!(rows(&file, &long(LONGEST / 2)).unwrap()[0][0].len(), LONGEST as usize / 2);
+        assert!(rows(&file, &long(LONGEST * 2)).is_err());
         assert!(rows(&t.join("none.db"), "SELECT 1").is_err());
         assert!(!t.join("none.db").exists(), "a read makes no file");
         std::fs::write(t.join("text.db"), "not a database, but long enough to be read as one".repeat(20)).unwrap();
