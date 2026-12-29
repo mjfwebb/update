@@ -88,6 +88,7 @@ pub fn run_check(p: &dyn Provider) -> Check {
             c.detail = clean(f.detail);
             c.select = !f.skip_select;
             c.counts = f.counts;
+            c.copies = f.copies.map(crate::copies::Copies::sanitized);
             c.data = f.data;
         }
         Ok(Err(e)) => c.error = Some(crate::step::reason(&e)),
@@ -127,6 +128,7 @@ pub struct Entry {
     pub notes: Option<bool>,
     pub versions: Option<bool>,
     pub uninstall: Option<bool>,
+    pub copies: Option<String>,
     #[serde(default)]
     pub close_processes: Vec<String>,
     pub close_folder: Option<String>,
@@ -176,6 +178,8 @@ pub struct Entry {
     pub orphan: bool,
     pub marker: Option<String>,
     pub gate: Option<String>,
+    /// A fake installed twice: "shared", "separate" or "unknown" folders.
+    pub twice: Option<String>,
 }
 
 impl Entry {
@@ -295,6 +299,7 @@ fn kind_reads(kind: &str) -> Option<&'static [&'static str]> {
             "notes_url",
             "versions",
             "uninstall",
+            "copies",
             "close_processes",
             "close_folder",
             "close_label",
@@ -310,9 +315,21 @@ fn kind_reads(kind: &str) -> Option<&'static [&'static str]> {
             &["repo", "asset", "page", "link_regex", "registry_name", "signer", "extra", "stop_processes", "keep_node_version", "notes_url", "any_major"]
         }
         "zip" => &["url", "dir", "exe", "signer", "unsigned_files", "task", "version_regex", "expires_days"],
-        "fake" => {
-            &["installed", "latest", "list", "sleep_ms", "fail_check", "fail_install", "panic_install", "orphan", "marker", "gate", "download_mb", "notes_url"]
-        }
+        "fake" => &[
+            "installed",
+            "latest",
+            "list",
+            "sleep_ms",
+            "fail_check",
+            "fail_install",
+            "panic_install",
+            "orphan",
+            "marker",
+            "gate",
+            "download_mb",
+            "notes_url",
+            "twice",
+        ],
         _ => return None,
     })
 }

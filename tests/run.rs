@@ -86,6 +86,32 @@ kind = "fake"
 installed = "1.0"
 latest = "1.1"
 panic_install = true
+
+[[provider]]
+name = "fake-shared"
+title = "Fake, installed twice"
+kind = "fake"
+installed = "2.0"
+latest = "2.0"
+twice = "shared"
+marker = "MARKER"
+
+[[provider]]
+name = "fake-separate"
+kind = "fake"
+installed = "2.0"
+latest = "2.0"
+twice = "separate"
+list = ["2.0"]
+marker = "MARKER"
+
+[[provider]]
+name = "fake-apart"
+kind = "fake"
+installed = "2.0"
+latest = "2.0"
+twice = "unknown"
+marker = "MARKER"
 "#;
 
 /// A run writes its log through one log for the whole process, so runs take turns.
@@ -242,6 +268,39 @@ fn a_picked_version_or_an_uninstall_runs_even_when_current() {
     assert!(run_updates(&ps, Some(vec![c]), &e.opts(false), &mut no_keys).ok);
     assert_eq!(e.marks(), ["fake-current@1.5", "fake-current:uninstalled"]);
     assert!(e.log().contains("→ 1.5 (picked)"));
+}
+
+#[test]
+fn copies_are_cleaned_up_by_the_removal_picked() {
+    let e = Env::new("copies");
+    let names = ["fake-shared", "fake-separate", "fake-apart"];
+    let ps = e.providers(&names);
+    let mut checks: Vec<Check> = ps.iter().map(|p| providers::run_check(p.as_ref())).collect();
+    for c in &mut checks {
+        let copies = c.copies.clone().unwrap();
+        c.removal = Some(copies.fix().unwrap_or(&copies.choices[0]).removal.clone());
+        c.action = Some(update::check::Action::Uninstall);
+    }
+    let out = run_updates(&ps, Some(checks), &e.opts(false), &mut no_keys);
+    assert_eq!(e.marks(), ["fake-shared:cleaned 2.0", "fake-separate:removed 1.0", "fake-apart:uninstalled all"]);
+    let ended: Vec<Ended> = out.results.into_iter().map(|(_, r)| r).collect();
+    assert_eq!(ended, [Ended::CleanedUp, Ended::CleanedUp, Ended::Uninstalled]);
+    let log = e.log();
+    assert!(log.contains("2.0 → clean up") && log.contains("2.0 → remove 1.0"), "{log}");
+}
+
+#[test]
+fn clean_up_says_what_it_would_do_and_does_nothing_without_a_console() {
+    let e = Env::new("clean-up-cli");
+    let (code, out) = e.cli(&["--clean-up", "fake-shared"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("installed twice in the same folder.") && out.contains("then install 2.0 once"), "{out}");
+    let (code, out) = e.cli(&["--clean-up", "fake-apart"]);
+    assert!(code == 1 && out.contains("no fix update can pick"), "{code} {out}");
+    let (code, out) = e.cli(&["--clean-up", "fake-old"]);
+    assert!(code == 0 && out.contains("nothing to clean up"), "{code} {out}");
+    assert_eq!(e.cli(&["--clean-up", "nope"]).0, 1);
+    assert!(e.marks().is_empty());
 }
 
 fn pid_alive(pid: u32) -> bool {
@@ -470,7 +529,7 @@ fn update_by_name_installs_and_fails_with_exit_1() {
     assert_eq!(code, 1);
     let (code, out) = e.cli(&["nope"]);
     assert_eq!(code, 1);
-    assert!(out.contains("no provider named nope. Known: fake-absent, fake-absent-broken, fake-current"), "{out}");
+    assert!(out.contains("no provider named nope. Known: fake-absent, fake-absent-broken, fake-apart, fake-current"), "{out}");
     // An error goes to the console as text, whatever it quotes.
     let (_, out) = e.cli(&["a\x1b]0;pwned\x07"]);
     assert!(out.contains("no provider named a]0;pwned") && !out.contains('\x1b'), "{out:?}");

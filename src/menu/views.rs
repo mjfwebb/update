@@ -1,5 +1,5 @@
-//! The menu's three screens: the list with its details panel, a row's versions, and the
-//! disabled rows.
+//! The menu's four screens: the list with its details panel, a row's versions, a row's copies,
+//! and the disabled rows.
 
 use super::*;
 
@@ -213,7 +213,7 @@ impl Menu<'_> {
                 let (status, color) = long_status(c);
                 let status = if cur.check.is_none() { format!("{status} (last run, checking again…)") } else { status };
                 panel.extend(labelled("Status", pal::DIM, &status, color, wrap_words));
-                if let Some(w) = &c.warning {
+                if let Some(w) = &c.warnings(Place::Menu) {
                     panel.extend(labelled("!", pal::AMBER, w, pal::AMBER, wrap_words));
                 }
                 if let Some(d) = c.detail.as_deref().filter(|d| !d.is_empty()) {
@@ -235,7 +235,7 @@ impl Menu<'_> {
                     keys.push(("v", "pick a version"));
                 }
                 if cur.p.has_uninstall() && c.installed.is_some() {
-                    keys.push(("u", "uninstall"));
+                    keys.push(("u", if c.copies.as_ref().is_some_and(|c| c.fix().is_some()) { "clean up or uninstall" } else { "uninstall" }));
                 }
                 let keys: Vec<(Seg, Seg)> = keys.into_iter().map(|(k, what)| (bold(k, pal::WHITE), seg(what, pal::DIM))).collect();
                 for (i, mut line) in flow(&keys, wrap_w).into_iter().filter(|l| !l.is_empty()).enumerate() {
@@ -258,7 +258,7 @@ impl Menu<'_> {
             0 => (Key::Main, format!("update {}", cur.name)),
             _ => (Key::Main, format!("update {sel} selected")),
         };
-        let footer = match self.confirm {
+        let footer = match &self.confirm {
             None if self.typing => s.key_bar(&[
                 (Key::Strong, "type", "filter by name".into()),
                 (Key::Strong, "↑↓", "move".into()),
@@ -266,12 +266,17 @@ impl Menu<'_> {
                 (Key::Strong, "esc", "clear it".into()),
             ]),
             // Asking before an uninstall: the bar says exactly what y does.
-            Some(i) => {
-                let r = &self.rows[i];
+            Some((i, choice)) => {
+                let r = &self.rows[*i];
                 let have = r.shown().and_then(Check::installed_text).unwrap_or_default();
+                let what = match choice.as_ref().map(|c| &c.removal) {
+                    Some(Removal::One { version, .. }) => version.clone(),
+                    Some(_) => "completely".into(),
+                    None => have,
+                };
                 vec![s.line(
                     &[
-                        bold(format!("  uninstall {} {have}?  ", r.name), pal::RED),
+                        bold(format!("  uninstall {} {what}?  ", r.name), pal::RED),
                         filled("y", pal::RED),
                         seg(" uninstall", pal::DIM),
                         bold("   any other key", pal::WHITE),
@@ -329,14 +334,14 @@ impl Menu<'_> {
                     // Last run's result, all in the faint colour until the fresh one comes back.
                     let spin = if r.ticket.is_some() { format!("{} ", spinner(self.born)) } else { String::new() };
                     segs.push(seg(spin + short_status(o).0, pal::FAINT));
-                    if o.warning.is_some() {
+                    if o.warnings(Place::Menu).is_some() {
                         segs.push(seg(" !", pal::FAINT));
                     }
                 }
                 (Some(c), _) => {
                     let (st, color) = short_status(c);
                     segs.push(seg(st, color));
-                    if c.warning.is_some() {
+                    if c.warnings(Place::Menu).is_some() {
                         segs.push(bold(" !", pal::AMBER));
                     }
                 }
@@ -427,6 +432,48 @@ impl Menu<'_> {
         for p in &panel {
             lines.push(s.line(p, Some(pal::PANEL_BG), 2));
         }
+        s.frame(lines, &footer)
+    }
+
+    /// What to do with a row's several copies (the u key): the safe fix comes first, and the
+    /// panel says what the choice under the cursor does.
+    pub(super) fn copies_screen(&mut self) -> String {
+        let s = &self.scr;
+        let v = self.cpick.as_ref().unwrap();
+        let r = &self.rows[v.row];
+        let title = r.shown().and_then(|c| c.title.as_deref()).unwrap_or(&r.name);
+        let right = self.flash.clone().unwrap_or_default();
+        let mut lines = s.head(&format!("  copies of {}", r.name), &[seg(right, pal::DIM)]);
+        for (i, c) in v.copies.choices.iter().enumerate() {
+            let here = i == v.cursor;
+            for (j, part) in wrap_words(&c.text, s.w.saturating_sub(PANEL_PAD).max(1)).into_iter().enumerate() {
+                let text = if here { bold(part, pal::WHITE) } else { seg(part, pal::TEXT) };
+                let mark = bold(if here && j == 0 { "❯" } else { " " }, pal::ACCENT);
+                lines.push(s.line(&[seg(" ", pal::TEXT), mark, seg("  ", pal::TEXT), text], here.then_some(pal::ROW_BG), 1));
+            }
+        }
+        lines.push(String::new());
+        let mut panel: Vec<Vec<Seg>> = vec![vec![seg("", pal::TEXT)]];
+        panel.extend(panel_title(s, title, &r.name));
+        for (text, color) in [(&v.copies.text, pal::AMBER), (&v.copies.choices[v.cursor].detail, pal::TEXT)] {
+            panel.extend(wrap_words(text, s.w.saturating_sub(PANEL_PAD).max(1)).into_iter().map(|l| vec![seg("  ", pal::TEXT), seg(l, color)]));
+        }
+        panel.push(vec![seg("", pal::TEXT)]);
+        for p in &panel {
+            lines.push(s.line(p, Some(pal::PANEL_BG), 2));
+        }
+        let enter = match &v.copies.choices[v.cursor].removal {
+            Removal::CleanUp { .. } => "clean up",
+            Removal::One { repair, .. } => {
+                if repair.is_some() {
+                    "remove and repair"
+                } else {
+                    "remove it"
+                }
+            }
+            Removal::All => "uninstall",
+        };
+        let footer = s.key_bar(&[(Key::Main, "enter", enter.into()), (Key::Strong, "↑↓", "move".into()), (Key::Strong, "esc", "back".into())]);
         s.frame(lines, &footer)
     }
 

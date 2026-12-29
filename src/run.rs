@@ -1,7 +1,8 @@
 //! Running the installs. Each runs in a child process of this program (`update __install`), so
 //! Esc twice can kill it and everything it started.
 
-use crate::check::Check;
+use crate::check::{Check, Place};
+use crate::copies::Removal;
 use crate::providers::{self, P};
 use crate::state;
 use crate::step;
@@ -34,6 +35,8 @@ pub struct Outcome {
 pub enum Ended {
     Updated,
     Uninstalled,
+    /// A copy of several was removed, or all were and it was installed once.
+    CleanedUp,
     UpToDate,
     NotInstalled,
     CheckFailed,
@@ -44,11 +47,12 @@ pub enum Ended {
 }
 
 impl Ended {
-    /// The install child's result: "updated", "uninstalled" or "failed: <reason>".
+    /// The install child's result: "updated", "uninstalled", "cleaned up" or "failed: <reason>".
     fn from_child(text: &str) -> Ended {
         match text.trim() {
             "updated" => Ended::Updated,
             "uninstalled" => Ended::Uninstalled,
+            "cleaned up" => Ended::CleanedUp,
             // Read from the child: shown as text, whatever it holds.
             t => Ended::Failed(term::sanitize(t.strip_prefix("failed: ").unwrap_or(t))),
         }
@@ -60,7 +64,7 @@ impl Ended {
 
     fn color(&self) -> &'static str {
         match self {
-            Ended::Updated | Ended::Uninstalled => GREEN,
+            Ended::Updated | Ended::Uninstalled | Ended::CleanedUp => GREEN,
             Ended::Failed(_) | Ended::CheckFailed => RED,
             Ended::Cancelled | Ended::Skipped => YELLOW,
             Ended::UpToDate | Ended::NotInstalled => FAINT,
@@ -73,6 +77,7 @@ impl std::fmt::Display for Ended {
         match self {
             Ended::Updated => f.write_str("updated"),
             Ended::Uninstalled => f.write_str("uninstalled"),
+            Ended::CleanedUp => f.write_str("cleaned up"),
             Ended::UpToDate => f.write_str("up to date"),
             Ended::NotInstalled => f.write_str("not installed"),
             Ended::CheckFailed => f.write_str("check failed"),
@@ -158,7 +163,7 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
             results.push((name, Ended::CheckFailed));
             continue;
         }
-        if let Some(w) = c.warning.as_deref().filter(|_| !c.uninstalling()) {
+        if let Some(w) = c.warnings(Place::Run).filter(|_| !c.uninstalling()) {
             term::say(&format!("  {YELLOW}! {w}{RESET}"));
         }
         if !c.update && !o.force && c.version.is_none() && c.action.is_none() {
@@ -172,7 +177,8 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
             continue;
         }
         // An update keeps the user's start-at-sign-in choices; a first install keeps its own.
-        let startup = (o.keep_startup && c.installed.is_some() && !c.uninstalling()).then(crate::startup::snapshot);
+        let installs = !c.uninstalling() || c.removal.as_ref().is_some_and(Removal::installs);
+        let startup = (o.keep_startup && c.installed.is_some() && installs).then(crate::startup::snapshot);
         let r = install_child(&name, &c, &log, &o.exe, &o.config, &mut arm, next_key).unwrap_or_else(|e| Ended::Failed(step::reason(&e)));
         if let Some(before) = startup {
             let (off, failed) = crate::startup::keep_choices(&before);
@@ -187,6 +193,14 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
         match r {
             Ended::Updated => crate::versions::installed_now(&o.versions, &name, c.version.clone().or(c.latest.clone())),
             Ended::Uninstalled => crate::versions::installed_now(&o.versions, &name, None),
+            Ended::CleanedUp => {
+                let left = match &c.removal {
+                    Some(Removal::One { left, .. }) => Some(left.clone()),
+                    Some(Removal::CleanUp { version }) => Some(version.clone()),
+                    Some(Removal::All) | None => None,
+                };
+                crate::versions::installed_now(&o.versions, &name, left);
+            }
             _ => {}
         }
         results.push((name, r));
@@ -208,7 +222,12 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
 /// what the run brings in the colour of that.
 fn heading(name: &str, i: usize, n: usize, c: &Check) -> String {
     let to = if c.uninstalling() {
-        format!(" → {RESET}{YELLOW}uninstall")
+        let what = match &c.removal {
+            Some(Removal::CleanUp { .. }) => "clean up".to_string(),
+            Some(Removal::One { version, .. }) => format!("remove {version}"),
+            Some(Removal::All) | None => "uninstall".to_string(),
+        };
+        format!(" → {RESET}{YELLOW}{what}")
     } else if let Some(v) = &c.version {
         format!(" → {RESET}{GREEN_BOLD}{v}{RESET}{DIM} (picked)")
     } else {
@@ -425,7 +444,7 @@ pub fn install_one(args: &[String]) -> Result<()> {
         let p = ps.iter().find(|p| &p.meta().name == name).ok_or_else(|| anyhow!("no provider named {name}"))?;
         if c.uninstalling() {
             p.uninstall(&c)?;
-            Ok("uninstalled")
+            Ok(if c.removal.as_ref().is_some_and(Removal::leaves_one) { "cleaned up" } else { "uninstalled" })
         } else {
             p.install(&c)?;
             Ok("updated")

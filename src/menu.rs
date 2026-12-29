@@ -3,7 +3,8 @@
 //! dimmed. A row with a fresh check from earlier in the session (see `Session`) isn't checked
 //! again.
 
-use crate::check::{Action, Check, State};
+use crate::check::{Action, Check, Place, State};
+use crate::copies::{Choice, Copies, Removal};
 use crate::providers::{self, P};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -57,7 +58,7 @@ impl Session {
                 Ended::Failed(why) => {
                     self.failed.insert(name.clone(), why.clone());
                 }
-                Ended::Updated | Ended::Uninstalled | Ended::UpToDate => {
+                Ended::Updated | Ended::Uninstalled | Ended::CleanedUp | Ended::UpToDate => {
                     self.failed.remove(name);
                 }
                 Ended::NotInstalled | Ended::CheckFailed | Ended::Cancelled | Ended::Skipped => {}
@@ -148,6 +149,13 @@ struct VersionPick {
     page: usize,
 }
 
+/// What to do with a program's several copies (the u key on such a row).
+struct CopyPick {
+    row: usize,
+    copies: Copies,
+    cursor: usize,
+}
+
 struct Menu<'a> {
     io: Io<'a>,
     paths: &'a Paths,
@@ -161,8 +169,9 @@ struct Menu<'a> {
     vpick: Option<VersionPick>,
     /// The disabled list (e key) is open, with its cursor.
     epick: Option<usize>,
-    /// The row waiting for y to uninstall (u key).
-    confirm: Option<usize>,
+    cpick: Option<CopyPick>,
+    /// The row waiting for y to uninstall (u key), and which of its copies when it has several.
+    confirm: Option<(usize, Option<Choice>)>,
     checked_at: Option<String>,
     saved: BTreeMap<String, serde_json::Value>,
     tx: mpsc::Sender<(u64, Check)>,
@@ -222,6 +231,7 @@ pub fn show(ps: &[P], io: Io, paths: &Paths, session: &mut Session) -> Option<Ve
         flash: off_error.or_else(|| session.flash.take()),
         vpick: None,
         epick: None,
+        cpick: None,
         confirm: None,
         checked_at: session.checked_at.clone(),
         saved,
@@ -298,11 +308,18 @@ impl Menu<'_> {
         ))
     }
 
+    /// Ends the menu with the uninstall of a row, or of some of its copies.
+    fn uninstall(&mut self, row: usize, removal: Option<Removal>) -> Option<Option<Vec<(P, Check)>>> {
+        self.picked(vec![row], move |c| (c.action, c.removal) = (Some(Action::Uninstall), removal.clone()))
+    }
+
     fn draw(&mut self) {
         let text = if self.vpick.is_some() {
             self.version_screen()
         } else if self.epick.is_some() {
             self.enable_screen()
+        } else if self.cpick.is_some() {
+            self.copies_screen()
         } else {
             self.main_screen()
         };
@@ -372,12 +389,31 @@ impl Menu<'_> {
         if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
             return Some(None);
         }
-        if let Some(i) = self.confirm.take() {
+        if let Some((i, choice)) = self.confirm.take() {
             if ch != Some('y') {
                 self.flash = Some(format!("kept {}", self.rows[i].name));
                 return None;
             }
-            return self.picked(vec![i], |c| c.action = Some(Action::Uninstall));
+            return self.uninstall(i, choice.map(|c| c.removal));
+        }
+        if let Some(v) = &mut self.cpick {
+            let n = v.copies.choices.len();
+            match (k.code, ch) {
+                (KeyCode::Up, _) | (_, Some('k')) => v.cursor = v.cursor.saturating_sub(1),
+                (KeyCode::Down, _) | (_, Some('j')) => v.cursor = (v.cursor + 1).min(n - 1),
+                (KeyCode::Esc, _) | (_, Some('q')) => self.cpick = None,
+                (KeyCode::Enter, _) => {
+                    let (row, choice) = (v.row, v.copies.choices[v.cursor].clone());
+                    self.cpick = None;
+                    if !choice.ask {
+                        return self.uninstall(row, Some(choice.removal));
+                    }
+                    // It removes something for good, so it is asked about as any uninstall is.
+                    self.confirm = Some((row, Some(choice)));
+                }
+                _ => {}
+            }
+            return None;
         }
         if let Some(cur) = self.epick {
             let n = self.hidden.len();
@@ -562,8 +598,10 @@ impl Menu<'_> {
                     self.flash = Some(format!("{} can't be uninstalled from here", r.name));
                 } else if r.shown().is_none_or(|c| c.installed.is_none()) {
                     self.flash = Some(format!("{} isn't installed", r.name));
+                } else if let Some(copies) = r.shown().and_then(|c| c.copies.clone()).filter(|c| !c.choices.is_empty()) {
+                    self.cpick = Some(CopyPick { row: self.cursor, copies, cursor: 0 });
                 } else {
-                    self.confirm = Some(self.cursor);
+                    self.confirm = Some((self.cursor, None));
                 }
             }
             (_, Some('d')) => {

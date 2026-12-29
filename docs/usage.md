@@ -32,6 +32,7 @@ update -a, --all              install every update the menu's a key would pick
 update -l, --list             check every provider and print a table
 update --versions <name>      list the versions <name>@<version> can pick
 update -i, --install <word>...  install new programs and add them: a name, a winget id, npm:<package> or <tool>:<package>, each with @<version> if wanted
+update --clean-up <name>      leave one copy of a program that is installed twice
 update --discover [--print]   find installed programs your list lacks, and add the ones you pick
 update --completions <shell>  print Tab completion for powershell or bash, for a profile to load
 update --version              print this program's version
@@ -46,7 +47,9 @@ A bare word is always a program: its name from your list, or with `--install` on
 
 A word with the prefix, in small letters, of a tool whose packages are all one row of your list installs one package with that tool's own command: `scoop:ripgrep` (`scoop install`), `cargo:bat` (`cargo install --locked`), `pipx:ruff`, `uv:ruff` (`uv tool install`), `pnpm:typescript` (`pnpm add -g`), `choco:git` (`choco install -y`), `go:golang.org/x/tools/cmd/stringer` (`go install`, at `@latest`) and `gh:owner/gh-name` (`gh extension install`). The tool's row (`kind = "scoop"` and so on) is added to the end of your list when no row there has that kind. The word must be a plain package name of the tool (for `pipx:` and `uv:` with `-` in place of a dot). It may end in `@<version>` too (`cargo:bat@0.24.0`, `go:golang.org/x/tools/cmd/stringer@v0.24.0`, `gh:owner/gh-name@v1.0.0` for a tag): the version goes to the tool as it is written, in the tool's own way of asking for one, and the tool says when it has none such. A package the tool already has is replaced or kept by the tool's own rule (cargo, uv, pnpm and go replace it; pipx, gh and scoop keep it). Later, the row of cargo, pipx, pnpm and go moves the package to the newest version all the same, uv and gh keep it at the version asked for, and scoop and Chocolatey decide by their own rules. The tool's output shows only when it fails, and Esc doesn't stop it (Ctrl+C does).
 
-Exit codes: 1 when an install failed, a check failed under `--all`, a name is not in your list, `--install` found no program, couldn't use the version a word asked for, was given a word its tool can't take, or couldn't add the row of one it installed, or your list doesn't load; 2 for a mistake in the command line, when `--install` needs you to pick a program and printed the choices instead, or when the menu has no console and no Windows Terminal to open in.
+`--clean-up` is for a winget program whose row says it is installed more than once. It says what it will do and waits for a `y`; [Installed twice](#installed-twice) says what that is.
+
+Exit codes: 1 when an install failed, a check failed under `--all`, a name is not in your list, `--install` found no program, couldn't use the version a word asked for, was given a word its tool can't take, or couldn't add the row of one it installed, `--clean-up` knows no safe fix, or your list doesn't load; 2 for a mistake in the command line, when `--install` needs you to pick a program and printed the choices instead, when `--clean-up` has no console to ask on, or when the menu has no console and no Windows Terminal to open in.
 
 ## Keys
 
@@ -59,7 +62,7 @@ Exit codes: 1 when an install failed, a check failed under `--all`, a name is no
 | Enter | install the selected rows, or the row under the cursor |
 | `v` | pick a version, older ones too (winget and npm rows) |
 | `o` | open the release notes |
-| `u` | uninstall, after `y` (winget and npm rows) |
+| `u` | uninstall, after `y` (winget and npm rows); for a program installed more than once, pick what to remove |
 | `d` / `e` | disable a row / enable one again |
 | `r` | check again |
 | `l` | show the last run's log |
@@ -71,6 +74,16 @@ During a run, Esc twice cancels it. Keys typed while `--discover`, `+` or `--ins
 The colours follow the console's background: a dark set, or a light set on a light background. Where the program can't find out the background, as in a Git Bash window of its own, a run from the command line uses the terminal's own colours, and the menu is dark. `UPDATE_THEME=light` or `UPDATE_THEME=dark` picks a set by hand.
 
 A row with an update or a failed check has its name in bold. An amber `major update` is a new major version, which `a` leaves out. An amber `!` on a row is a warning. The details panel says what it is.
+
+## Installed twice
+
+A winget program can be listed twice by Windows, and its row then has an amber `!`. `u` opens what can be done, with the safe fix first when there is one. Enter runs a fix that leaves nothing broken at once; the other choices ask for a `y`.
+
+- **In the same folder**, such as 7-Zip from its `.exe` setup and then from winget's MSI: the copies share their files, so removing one would break the other. Clean up uninstalls every copy and installs the program once, for the same user or the whole PC as before, at the version the menu names. It first checks that winget has that version for this PC, and removes nothing when it hasn't, or when winget's version changed since you picked it. If the program comes back in another folder than it was in, the run says so. A row with `extra`, `verb` or `keep_line_in` has no clean-up, as its install needs more than winget's own. The program is gone in between, so let the run finish: after a cancel, install it again from its row (Enter, or `v` when the row still shows a version). Settings the uninstaller removes, such as file associations, may need setting again.
+- **In folders of their own**, such as an old 32-bit Audacity beside the 64-bit one: the older copy is uninstalled, and the newer one is then installed over itself at its own version. The two can share a Start menu shortcut and file types, which the old uninstaller takes from both. That repair needs the very setup the newer copy came from: when that was an MSI, when winget no longer has that version as the same kind of setup for the same architecture, when the .exe files in its folder don't tell the architecture, or when the row has `extra`, `verb` or `keep_line_in`, the older copy goes without it, after a `y`. A Start menu shortcut that is lost all the same is named in the run; lost file types are not checked. With three copies or more there is no fix to run at once: you pick each one to remove.
+- **When update can't tell** where a copy is, when only some of the copies share a folder, when one copy's folder is inside another's, or when winget can't tell the versions apart, only uninstalling every copy is offered.
+
+`a` and `--all` never remove a copy. `copies = "keep"` on the row turns the warning off, for copies you want.
 
 ## Your list
 
@@ -107,6 +120,7 @@ The header of [`providers.example.toml`](../providers.example.toml) lists every 
 
 - `any_major = true`: the program numbers by year, so a new major version is an ordinary update.
 - `close_processes`: programs that must be closed before a winget install.
+- `copies = "keep"`: no warning when a winget program is installed more than once.
 - `stop_tasks`: scheduled tasks stopped during a winget install or uninstall, and started again after. If update can't tell which ones were running, it starts them all again.
 
 A setting the kind doesn't read is an error, so a typo never goes unnoticed.
