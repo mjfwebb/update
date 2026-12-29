@@ -315,9 +315,10 @@ fn not_applied(p: &Package, said: &str) -> String {
     )
 }
 
-/// Removes the only copy.
+/// Removes the only copy, and waits until it is gone.
 pub fn uninstall(id: &str) -> Result<()> {
-    uninstall_with(id, "", &[])
+    uninstall_with(id, "", &[])?;
+    copies::wait_gone(&this_pc(id, false))
 }
 
 /// `winget uninstall` with `which` naming the copies, as winget refuses when there are several.
@@ -339,7 +340,11 @@ fn uninstall_with(id: &str, what: &str, which: &[&str]) -> Result<()> {
 
 /// Removes copies of `id` as `removal` says; a clean-up then installs version `latest`.
 pub fn remove_copies(id: &str, removal: &Removal, latest: &str, plain: bool) -> Result<()> {
-    copies::remove(&ThisPc { id, plain, scope: Default::default(), files: Default::default() }, id, removal, latest)
+    copies::remove(&this_pc(id, plain), id, removal, latest)
+}
+
+fn this_pc(id: &str, plain: bool) -> ThisPc<'_> {
+    ThisPc { id, plain, scope: Default::default(), files: Default::default() }
 }
 
 struct ThisPc<'a> {
@@ -362,7 +367,7 @@ fn files_of(copies: &[Copy]) -> Vec<(std::path::PathBuf, u64)> {
 impl copies::Pc for ThisPc<'_> {
     fn copies(&self) -> Result<Vec<Copy>> {
         clear_cache();
-        Ok(copies::of(&table()?, self.id))
+        Ok(copies::installed(&table()?, self.id))
     }
 
     fn count(&self) -> Result<usize> {
@@ -1134,5 +1139,33 @@ Alternatively, cancel to abandon.
         left.sort();
         assert_eq!(left, ["acme.toolx.1.0", "other.1.0"]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A program of this user whose uninstaller returns at once and removes its entry
+    /// six seconds later.
+    #[test]
+    #[ignore = "adds a pretend program to Windows' list and uninstalls it with winget"]
+    fn an_uninstaller_that_goes_on_after_it_returned_is_waited_for() {
+        let _steps = step::test_lock();
+        let key = format!("update-test-{}", std::process::id());
+        let place = format!(r"{}\{key}", sys::UNINSTALL);
+        let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        let (k, _) = hkcu.create_subkey(&place).unwrap();
+        let later = format!(r"Start-Sleep 6; Remove-Item 'HKCU:\{place}'");
+        let quiet = format!("cmd.exe /c start /min powershell.exe -NoProfile -WindowStyle Hidden -Command {later}");
+        for (name, value) in
+            [("DisplayName", key.as_str()), ("DisplayVersion", "1.0"), ("Publisher", "update"), ("UninstallString", &quiet), ("QuietUninstallString", &quiet)]
+        {
+            k.set_value(name, &value).unwrap();
+        }
+        clear_cache();
+        let listed = || table().unwrap().into_iter().find(|p| p.name == key);
+        let id = listed().map(|p| p.id);
+        let done = id.as_ref().map(|id| uninstall(id).map_err(|e| e.to_string()));
+        let after = listed();
+        let _ = hkcu.delete_subkey_all(&place);
+        clear_cache();
+        assert_eq!(done, Some(Ok(())), "{id:?}");
+        assert!(after.is_none(), "the next check still lists it: {after:?}");
     }
 }

@@ -268,7 +268,7 @@ fn shortest(latest: &str, copies: &[Copy]) -> String {
 
 /// What a removal does to this PC; tests pass their own.
 pub trait Pc {
-    /// The copies there are now; none when there are fewer than two.
+    /// Every copy there is now, a single one too.
     fn copies(&self) -> Result<Vec<Copy>>;
     /// How many entries winget lists now, a single one included.
     fn count(&self) -> Result<usize>;
@@ -346,6 +346,21 @@ pub fn remove(pc: &dyn Pc, id: &str, removal: &Removal, latest: &str) -> Result<
         }
         Removal::CleanUp { version } => clean_up(pc, &copies, version),
     }
+}
+
+/// Waits for the uninstaller of a program's only copy when winget still lists it, and fails when it
+/// stays listed: a check made before the end would keep it in the cached list.
+pub fn wait_gone(pc: &dyn Pc) -> Result<()> {
+    // The uninstall itself went well, so a list that can't be read fails nothing.
+    let left = pc.copies().unwrap_or_default();
+    if left.is_empty() {
+        return Ok(());
+    }
+    pc.settle(&left);
+    if pc.count().is_ok_and(|n| n > 0) {
+        bail!("it is still listed, though the uninstaller said it worked. It may need a restart, or still be at work");
+    }
+    Ok(())
 }
 
 /// ": <reason>" of what failed, or that nothing said so.
@@ -689,13 +704,35 @@ mod tests {
     }
 
     #[test]
+    fn a_single_copy_is_waited_for_only_while_it_is_listed() {
+        let after = |copies: Vec<Copy>, counts: &[usize]| {
+            let p = pc(copies, counts);
+            let e = wait_gone(&p).err().map(|e| e.to_string()).unwrap_or_default();
+            (p.settled.get(), p.counts.borrow().len(), e)
+        };
+        let one = || audacity()[1..].to_vec();
+        // Gone at once: no wait, and the list isn't read again.
+        assert_eq!(after(Vec::new(), &[9]), (0, 1, String::new()));
+        assert_eq!(after(one(), &[0]), (1, 0, String::new()));
+        let (settled, _, e) = after(one(), &[1]);
+        assert!(settled == 1 && e.starts_with("it is still listed"), "{e}");
+    }
+
+    #[test]
     fn a_removal_is_done_only_as_it_was_picked() {
         let old = one("3.0.2", "3.7.8", None);
-        // Now one copy, or copies that share a folder; winget has a newer version by now, or no
+        // Now no copy or one, or copies that share a folder; winget has a newer version by now, or no
         // longer the one to repair with.
         let newer = Removal::CleanUp { version: "26.05".into() };
         let repair = one("3.0.2", "3.7.8", Some("3.7.8"));
-        for (copies, r) in [(Vec::new(), &old), (seven(), &old), (Vec::new(), &Removal::All), (seven(), &newer), (audacity(), &repair)] {
+        for (copies, r) in [
+            (Vec::new(), &old),
+            (seven(), &old),
+            (audacity()[1..].to_vec(), &old),
+            (audacity()[1..].to_vec(), &Removal::All),
+            (seven(), &newer),
+            (audacity(), &repair),
+        ] {
             let (did, e) = run(&pc(copies, &[]), r);
             assert!(did.is_empty() && e.contains("nothing was removed"), "{did:?} {e}");
         }
