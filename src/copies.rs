@@ -373,6 +373,7 @@ mod tests {
         counts: RefCell<Vec<usize>>,
         did: RefCell<Vec<String>>,
         settled: Cell<usize>,
+        never_settles: bool,
     }
     impl Pc for FakePc {
         fn copies(&self) -> Result<Vec<Copy>> {
@@ -390,7 +391,7 @@ mod tests {
         }
         fn settle(&self, gone: &[Copy]) -> Result<()> {
             self.settled.set(gone.len());
-            bail!("still busy")
+            if self.never_settles { bail!("still busy") } else { Ok(()) }
         }
         fn install(&self, over: bool) -> Result<()> {
             self.did.borrow_mut().push(if over { "install over" } else { "install" }.into());
@@ -413,6 +414,9 @@ mod tests {
         let p = pc(seven(), &[1]);
         assert_eq!(run(&p, &Removal::CleanUp), (vec!["uninstall all".into(), "install".into()], String::new()));
         assert_eq!(p.settled.get(), 2);
+        // An uninstaller that never seems to end doesn't keep the program from coming back.
+        let p = FakePc { never_settles: true, ..pc(seven(), &[1]) };
+        assert_eq!(run(&p, &Removal::CleanUp).0, ["uninstall all", "install"]);
         let (_, e) = run(&pc(seven(), &[2]), &Removal::CleanUp);
         assert!(e.contains("still listed 2 times"), "{e}");
     }
@@ -443,9 +447,12 @@ mod tests {
     fn one_copy_goes_by_its_version_and_only_while_the_check_holds() {
         let old = Removal::One { version: "3.0.2".into(), left: "3.7.8".into() };
         let p = pc(audacity(), &[1]);
-        let (did, _) = run(&p, &old);
-        assert_eq!(did, ["uninstall 3.0.2"]);
+        assert_eq!(run(&p, &old), (vec!["uninstall 3.0.2".into()], String::new()));
         assert_eq!(p.settled.get(), 1, "only the copy that goes is waited for");
+        for (left, why) in [(2, "still listed"), (0, "no copy is listed")] {
+            let (_, e) = run(&pc(audacity(), &[left]), &old);
+            assert!(e.contains(why), "{e}");
+        }
         // The PC changed after the check: now one copy, or copies that share a folder.
         for copies in [Vec::new(), seven()] {
             let (did, e) = run(&pc(copies, &[]), &old);

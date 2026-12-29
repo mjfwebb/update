@@ -276,6 +276,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn copies_warn_with_the_fix_of_the_place_unless_they_are_kept() {
+        let copy = |v: &str| crate::copies::Copy { name: "Tool".into(), version: v.into(), folders: vec!["one".into()] };
+        let copies = crate::copies::plan(vec![copy("1"), copy("2")], "a.a", "2");
+        let mut c = Check { name: "tool".into(), warning: Some("close it".into()), copies, ..Default::default() };
+        let at = |c: &Check, p: Place| c.warnings(p).unwrap();
+        assert_eq!(at(&c, Place::Menu), "close it; Tool is installed twice in the same folder · press u to fix");
+        assert!(at(&c, Place::Shell).ends_with("· update --clean-up tool fixes it"));
+        assert!(at(&c, Place::Run).ends_with("in the same folder"));
+        c.copies.as_mut().unwrap().quiet = true;
+        assert_eq!(at(&c, Place::Menu), "close it");
+        c.warning = None;
+        assert_eq!(c.warnings(Place::Menu), None);
+    }
+
+    #[test]
     fn a_new_major_version_is_held_unless_any_major() {
         let found = |i: &str, l: &str, update| Found { installed: Some(i.into()), latest: Some(l.into()), update, ..Default::default() };
         let mut f = found("1.9", "2.0", true);
