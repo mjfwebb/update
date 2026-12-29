@@ -254,6 +254,24 @@ pub const UNINSTALL_WOW: &str = r"Software\WOW6432Node\Microsoft\Windows\Current
 
 /// The installed programs whose display name matches `re`, from the per-user and machine lists.
 pub fn installed_programs(re: &regex::Regex, user: bool, machine: bool) -> Vec<Installed> {
+    let all = uninstall_entries(user, machine).into_iter();
+    all.filter(|e| re.is_match(&e.name)).map(|e| Installed { name: e.name, version: e.version }).collect()
+}
+
+/// One entry of Windows' list of installed programs, as the registry has it.
+#[derive(Debug, Clone)]
+pub struct UninstallEntry {
+    /// The entry's registry key: a product code for an MSI.
+    pub key: String,
+    pub name: String,
+    pub version: String,
+    /// Where it says it is installed; many entries don't.
+    pub folder: Option<String>,
+    pub msi: bool,
+}
+
+/// Every named entry of the per-user and machine lists.
+pub fn uninstall_entries(user: bool, machine: bool) -> Vec<UninstallEntry> {
     let mut found = Vec::new();
     let mut places = Vec::new();
     if user {
@@ -268,12 +286,76 @@ pub fn installed_programs(re: &regex::Regex, user: bool, machine: bool) -> Vec<I
         for k in root.enum_keys().flatten() {
             let Ok(sub) = root.open_subkey(&k) else { continue };
             let Ok(name) = sub.get_value::<String, _>("DisplayName") else { continue };
-            if re.is_match(&name) {
-                found.push(Installed { name, version: sub.get_value::<String, _>("DisplayVersion").unwrap_or_default() });
-            }
+            found.push(UninstallEntry {
+                name,
+                version: sub.get_value::<String, _>("DisplayVersion").unwrap_or_default(),
+                folder: sub.get_value::<String, _>("InstallLocation").ok().map(|f| f.trim().trim_matches('"').to_string()).filter(|f| !f.is_empty()),
+                msi: sub.get_value::<u32, _>("WindowsInstaller").is_ok_and(|n| n == 1),
+                key: k,
+            });
         }
     }
     found
+}
+
+/// The folders an MSI put files in, from Windows Installer's own records: its entry in the list
+/// of programs often names none.
+pub fn msi_folders(product_code: &str) -> Vec<String> {
+    let Some(product) = packed_guid(product_code) else { return Vec::new() };
+    let mut found = std::collections::BTreeSet::new();
+    let data = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData";
+    let Ok(users) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(data) else { return Vec::new() };
+    for user in users.enum_keys().flatten() {
+        if users.open_subkey(format!(r"{user}\Products\{product}")).is_err() {
+            continue;
+        }
+        let Ok(components) = users.open_subkey(format!(r"{user}\Components")) else { continue };
+        for c in components.enum_keys().flatten() {
+            let Ok(path) = components.open_subkey(&c).and_then(|k| k.get_value::<String, _>(&product)) else { continue };
+            found.extend(component_folder(&path));
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// "{23170F69-40C1-2702-2606-000001000000}" as Windows Installer's records spell it,
+/// "96F071321C0420726260000010000000": the first three parts back to front, then each pair.
+fn packed_guid(code: &str) -> Option<String> {
+    let parts: Vec<&str> = code.strip_prefix('{')?.strip_suffix('}')?.split('-').collect();
+    if parts.iter().map(|p| p.len()).ne([8, 4, 4, 4, 12]) || !parts.iter().all(|p| p.chars().all(|c| c.is_ascii_hexdigit())) {
+        return None;
+    }
+    let back = |s: &str| s.chars().rev().collect::<String>();
+    let start = parts[..3].iter().map(|p| back(p)).collect::<String>();
+    let end = parts[3..].concat().as_bytes().chunks(2).map(|b| back(&String::from_utf8_lossy(b))).collect::<String>();
+    Some((start + &end).to_uppercase())
+}
+
+/// The folder of a component's path. A registry component ("21:\Software\...") has none, and a
+/// file Windows shares between programs has a ? for its colon.
+fn component_folder(path: &str) -> Option<String> {
+    let b = path.as_bytes();
+    if b.len() < 4 || !b[0].is_ascii_alphabetic() || !matches!(b[1], b':' | b'?') || b[2] != b'\\' {
+        return None;
+    }
+    let (folder, _) = path.rsplit_once('\\')?;
+    (folder.len() > 2).then(|| folder.replacen('?', ":", 1))
+}
+
+/// The files Windows deletes at its next start, because they were in use when an uninstaller
+/// removed them.
+pub fn deleted_at_restart() -> Vec<String> {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager")
+        .and_then(|k| k.get_value::<Vec<String>, _>("PendingFileRenameOperations"))
+        .map(|v| pending_deletes(&v))
+        .unwrap_or_default()
+}
+
+/// Of pairs (a file, its new name), the files with no new name.
+fn pending_deletes(pairs: &[String]) -> Vec<String> {
+    let path = |s: &String| s.split_once(r"\??\").map(|(_, p)| p.to_string());
+    pairs.chunks(2).filter(|p| p.get(1).is_none_or(|to| to.is_empty())).filter_map(|p| path(&p[0])).collect()
 }
 
 /// A string value from `HKLM\...\Key\Value` or `HKCU\...`.
@@ -678,6 +760,27 @@ fn authenticode(file: &Path, revocation: bool) -> Result<(i32, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_msis_folders_come_from_its_components() {
+        // 7-Zip 26.06's product code, and its key as the registry had it.
+        assert_eq!(packed_guid("{23170F69-40C1-2702-2606-000001000000}").as_deref(), Some("96F071321C0420726260000010000000"));
+        for bad in ["7-Zip", "{23170F69-40C1-2702-2606}", "{2317éF9-40C1-2702-2606-000001000000}"] {
+            assert_eq!(packed_guid(bad), None, "{bad}");
+        }
+        assert_eq!(component_folder(r"C:\Program Files\7-Zip\7z.dll").as_deref(), Some(r"C:\Program Files\7-Zip"));
+        assert_eq!(component_folder(r"C?\Shared\x.dll").as_deref(), Some(r"C:\Shared"));
+        for none in [r"21:\Software\7-Zip\Path", r"C:\x.dll", "", "C:"] {
+            assert_eq!(component_folder(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn only_a_file_with_no_new_name_is_deleted_at_restart() {
+        // A move, a delete, and a delete whose empty name the registry read dropped at the end.
+        let v = [r"\??\C:\a", r"!\??\C:\b", r"\??\C:\7-Zip\7-zip.dll", "", r"*1\??\C:\c"].map(String::from);
+        assert_eq!(pending_deletes(&v), [r"C:\7-Zip\7-zip.dll", r"C:\c"]);
+    }
 
     #[test]
     fn a_temp_folder_goes_on_an_error_unless_kept() {

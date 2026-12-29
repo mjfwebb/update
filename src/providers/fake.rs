@@ -3,6 +3,7 @@
 
 use super::{Entry, Meta, Provider};
 use crate::check::{self, Check, Found};
+use crate::copies::{self, Copy, Removal};
 use crate::step;
 use anyhow::{Result, bail};
 use std::io::Write;
@@ -62,6 +63,14 @@ impl Provider for Fake {
             f.update = check::newer(l, i);
         }
         f.hold_major(false);
+        if let Some(how) = &self.e.twice {
+            let copy = |version: &str, folder: &str| Copy { name: format!("Fake {version}"), version: version.into(), folders: vec![folder.into()] };
+            let mut two = vec![copy("2.0", r"C:\Fake"), copy("1.0", if how == "shared" { r"C:\Fake" } else { r"C:\Old fake" })];
+            if how == "unknown" {
+                two[1].folders.clear();
+            }
+            f.copies = copies::plan(two, "fake", f.latest.as_deref().unwrap_or_default());
+        }
         Ok(f)
     }
 
@@ -131,7 +140,13 @@ impl Provider for Fake {
     fn has_uninstall(&self) -> bool {
         self.e.marker.is_some()
     }
-    fn uninstall(&self, _c: &Check) -> Result<()> {
-        step::step("remove", || self.mark(&format!("{}:uninstalled", self.meta.name)))
+    fn uninstall(&self, c: &Check) -> Result<()> {
+        let what = match &c.removal {
+            None => "uninstalled".to_string(),
+            Some(Removal::CleanUp) => "cleaned".into(),
+            Some(Removal::One { version, .. }) => format!("removed {version}"),
+            Some(Removal::All) => "uninstalled all".into(),
+        };
+        step::step("remove", || self.mark(&format!("{}:{what}", self.meta.name)))
     }
 }

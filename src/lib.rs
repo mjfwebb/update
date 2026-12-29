@@ -3,6 +3,7 @@
 pub mod check;
 pub mod cli;
 pub mod complete;
+pub mod copies;
 pub mod delivery;
 pub mod discover;
 #[cfg(test)]
@@ -37,6 +38,7 @@ update -a, --all              install every update the menu's a key would pick
 update -l, --list             check every provider and print a table
 update --versions <name>      list the versions <name>@<version> can pick
 update -i, --install <word>...  install new programs and add them: a name, a winget id, npm:<package> or <tool>:<package>, each with @<version> if wanted
+update --clean-up <name>      leave one copy of a program that is installed twice
 update --discover [--print]   find installed programs your list lacks, and add the ones you pick
 update --completions <shell>  print Tab completion for powershell or bash, for a profile to load
 update --version              print this program's version
@@ -90,7 +92,7 @@ pub fn main(args: Vec<String>) -> Result<i32> {
     // Before the command's own work, which takes seconds: the keys typed meanwhile (Esc twice)
     // then stay for the run that reads them. The menu asks as it opens. A picker drops them,
     // as an Enter there adds or installs a row that was never seen.
-    if matches!(cmd, Cmd::Install { .. } | Cmd::InstallNew(_) | Cmd::All | Cmd::Discover { print: false }) {
+    if matches!(cmd, Cmd::Install { .. } | Cmd::InstallNew(_) | Cmd::CleanUp(_) | Cmd::All | Cmd::Discover { print: false }) {
         theme::ask_once();
     }
     let config = providers::config_path();
@@ -116,6 +118,7 @@ pub fn main(args: Vec<String>) -> Result<i32> {
         Cmd::All => cli_all(&ps, &opts),
         Cmd::Discover { print } => discover(&config, print),
         Cmd::Versions(name) => cli_versions(&ps, &name),
+        Cmd::CleanUp(name) => cli_clean_up(&ps, &name, &opts),
         Cmd::InstallNew(words) => cli_install_new(&config, &words, &opts),
         Cmd::Install { words, .. } => cli_run(&ps, &words.iter().map(String::as_str).collect::<Vec<_>>(), &opts),
         _ => {
@@ -224,6 +227,51 @@ fn cli_run(ps: &[providers::P], words: &[&str], opts: &run::Opts) -> Result<i32>
         c.version = Some(v.to_string());
     }
     run_with_keys(&picked, checks, opts)
+}
+
+/// `update --clean-up <name>`: does the fix the menu's u key offers first for a program that is
+/// installed more than once, after a y. Exit 1 when it failed or there is no safe fix, 2 when
+/// there is no console to answer on.
+fn cli_clean_up(ps: &[providers::P], name: &str, opts: &run::Opts) -> Result<i32> {
+    let picked = find(ps, &[name])?;
+    term::say("Checking...");
+    let mut c = providers::run_checks(&picked).remove(0);
+    if c.error.is_some() {
+        term::say(&format!("{name}: {}", c.state_text()));
+        return Ok(1);
+    }
+    let Some(copies) = c.copies.clone() else {
+        term::say(&format!("{name} isn't installed more than once, so there is nothing to clean up."));
+        return Ok(0);
+    };
+    term::say(&format!("{}.", copies.text));
+    let Some(fix) = copies.fix() else {
+        term::say("update can't tell which copy is safe to remove. Windows' Settings, Apps, Installed apps removes one by hand.");
+        return Ok(1);
+    };
+    term::say(&format!("{}. {}", fix.text, fix.detail));
+    if !term::is_tty() {
+        term::say("Run this in a console to say yes to it.");
+        return Ok(2);
+    }
+    let console = term::Console::raw_keys();
+    // A y typed during the check answers nothing.
+    drop_keys();
+    term::say("Go on? y does it, any other key leaves everything as it is.");
+    let yes = loop {
+        if let Event::Key(k) = crossterm::event::read()?
+            && k.kind == KeyEventKind::Press
+        {
+            break k.code == crossterm::event::KeyCode::Char('y') && k.modifiers.is_empty();
+        }
+    };
+    drop(console);
+    if !yes {
+        term::say("Nothing was changed.");
+        return Ok(0);
+    }
+    (c.action, c.removal) = (Some(check::Action::Uninstall), Some(fix.removal.clone()));
+    run_with_keys(&picked, vec![c], opts)
 }
 
 /// With no console (run from a pipe, or from a tool that captures the output), the menu opens

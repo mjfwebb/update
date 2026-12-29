@@ -16,6 +16,8 @@ pub enum Cmd {
     All,
     List,
     Versions(String),
+    /// Leaves one copy of a program installed more than once.
+    CleanUp(String),
     /// Programs the list lacks, each by a word to search for, a winget id, `npm:<package>` or
     /// `<tool>:<package>`.
     /// At least one word, and none twice.
@@ -34,6 +36,7 @@ pub enum Flag {
     List,
     Versions,
     Install,
+    CleanUp,
     Discover,
     Print,
     Completions,
@@ -48,6 +51,7 @@ pub const FLAGS: &[(Flag, &[&str])] = &[
     (Flag::List, &["--list", "-l"]),
     (Flag::Versions, &["--versions"]),
     (Flag::Install, &["--install", "-i"]),
+    (Flag::CleanUp, &["--clean-up"]),
     (Flag::Discover, &["--discover"]),
     (Flag::Print, &["--print"]),
     (Flag::Completions, &["--completions"]),
@@ -122,6 +126,12 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
             _ => Err("usage: update --versions <name>".into()),
         };
     }
+    if cmd == Flag::CleanUp {
+        return match (&names[..], force) {
+            ([n], false) => Ok(Cmd::CleanUp(n.clone())),
+            _ => Err("usage: update --clean-up <name>".into()),
+        };
+    }
     if cmd == Flag::Install {
         if names.is_empty() || force || names.iter().any(|n| n.is_empty()) {
             return Err("usage: update --install <word>...".into());
@@ -146,7 +156,7 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
         Flag::Discover => Cmd::Discover { print: flags.contains(&Flag::Print) },
         Flag::Completions => Cmd::Completions(shell.unwrap_or_default()),
         Flag::Version => Cmd::Version,
-        Flag::Versions | Flag::Install | Flag::Force | Flag::Print | Flag::Help => unreachable!("not a command, or handled above"),
+        Flag::Versions | Flag::Install | Flag::CleanUp | Flag::Force | Flag::Print | Flag::Help => unreachable!("not a command, or handled above"),
     })
 }
 
@@ -171,6 +181,7 @@ mod tests {
         assert_eq!(p("-a"), Ok(Cmd::All));
         assert_eq!(p("--versions node"), Ok(Cmd::Versions("node".into())));
         assert_eq!(p("node --versions"), Ok(Cmd::Versions("node".into())));
+        assert_eq!(p("--clean-up 7zip"), Ok(Cmd::CleanUp("7zip".into())));
         assert_eq!(p("--install bitwarden"), Ok(Cmd::InstallNew(vec!["bitwarden".into()])));
         assert_eq!(p("npm:@acme/tool -i"), Ok(Cmd::InstallNew(vec!["npm:@acme/tool".into()])));
         // Several words, in the order given, and one given twice only once. A word in other
@@ -202,6 +213,9 @@ mod tests {
         assert_eq!(err("-a -f"), "--force doesn't go with --all");
         assert_eq!(err("--versions"), "usage: update --versions <name>");
         assert_eq!(err("--versions a b"), "usage: update --versions <name>");
+        for line in ["--clean-up", "--clean-up a b", "--clean-up a -f"] {
+            assert_eq!(err(line), "usage: update --clean-up <name>");
+        }
         assert_eq!(err("--install"), "usage: update --install <word>...");
         assert_eq!(parse(&["--install".to_string(), String::new()]), Err("usage: update --install <word>...".into()));
         assert_eq!(err("--install a -f"), "usage: update --install <word>...");

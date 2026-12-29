@@ -1,5 +1,6 @@
 //! What a check finds, and comparing versions.
 
+use crate::copies::{Copies, Removal};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -22,6 +23,8 @@ pub struct Found {
     pub data: Value,
     /// A row of several programs: installed and latest are counts ("16 tools", "3 newer").
     pub counts: bool,
+    /// The program is installed more than once.
+    pub copies: Option<Copies>,
 }
 
 impl Found {
@@ -84,6 +87,22 @@ pub struct Check {
     /// Set by the menu's u key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<Action>,
+    /// See `Found::copies`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copies: Option<Copies>,
+    /// Which copies an uninstall removes, picked from `copies`. None: the only one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removal: Option<Removal>,
+}
+
+/// Where a warning is read, which decides how it names the fix for several copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Menu,
+    /// Text from the command line.
+    Shell,
+    /// The lines of a run, which already does something.
+    Run,
 }
 
 /// What an install does instead of updating.
@@ -147,10 +166,21 @@ impl Check {
         }
     }
 
-    /// The state in words, and the warning after it.
+    /// The check's warning, and the one about several copies with how to fix that.
+    pub fn warnings(&self, place: Place) -> Option<String> {
+        let copies = self.copies.as_ref().filter(|c| !c.quiet).map(|c| match (c.fix().is_some(), place) {
+            (true, Place::Menu) => format!("{} · press u to fix", c.text),
+            (true, Place::Shell) => format!("{} · update {} {} fixes it", c.text, crate::cli::long(crate::cli::Flag::CleanUp), self.name),
+            _ => c.text.clone(),
+        });
+        let all: Vec<String> = self.warning.iter().filter(|w| !w.is_empty()).cloned().chain(copies).collect();
+        (!all.is_empty()).then(|| all.join("; "))
+    }
+
+    /// The state in words, and the warnings after it.
     pub fn status(&self) -> String {
         let s = self.state_text();
-        match self.warning.as_deref().filter(|w| !w.is_empty()) {
+        match self.warnings(Place::Shell) {
             Some(w) => format!("{s} · {w}"),
             None => s,
         }

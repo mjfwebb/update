@@ -163,6 +163,39 @@ faint[      NAME          INSTALLED  AVAILABLE  STATUS]
 ~panel
 red*[  uninstall fake-major 1.0?  ]onkey*/red[ y ]dim[ uninstall]white*[   any other key]dim[ keeps it]
 
+=== a program installed twice
+  accent*[update]dim[  1 provider]                                                    dim[no updates]dim[ · checked HH:MM]
+
+faint[      NAME         INSTALLED  AVAILABLE  STATUS]
+ accent*/row[❯] faint/row[·]  text/row[fake-shared  ]dim/row[2.0        ]           faint/row[current]amber*/row[ !]~row
+      faint[list: PATH]
+
+~panel
+    white*/panel[Fake, installed twice]                                                            faint/panel[fake-shared]~panel
+  dim/panel[  Version   ]text/panel[2.0]~panel
+  dim/panel[  Status    ]dim/panel[up to date]~panel
+  amber/panel[  !         ]amber/panel[Fake is installed twice in the same folder · press u to fix]~panel
+  dim/panel[  Source    ]text/panel[nowhere]~panel
+  dim/panel[  Install   ]text/panel[pretends]~panel
+  dim/panel[  Keys      ]white*/panel[u]dim/panel[ clean up or uninstall]~panel
+~panel
+  onkey*/accent[ enter ]white*[ update fake-shared]   white*[space]dim[ select]   white*[a]dim[ all updates]   white*[n]dim[ none]   white*[↑↓]dim[ move]   white*[/]dim[ filter]
+  dim[d]dim[ disable]   dim[e]dim[ enable (0 off)]   dim[r]dim[ recheck]   dim[l]dim[ last run]   dim[+]dim[ add programs]   dim[q]dim[ quit]
+
+=== a program's copies
+  accent*[update]dim[  copies of fake-shared]
+
+  accent*/row[❯]  white*/row[Clean up: uninstall both, then install 2.0 once]~row
+     text[Uninstall Fake completely]
+
+~panel
+    white*/panel[Fake, installed twice]                                                            faint/panel[fake-shared]~panel
+    amber/panel[Fake is installed twice in the same folder]~panel
+    text/panel[The copies share their files, so removing one would break the other. Fake is gone until the]~panel
+    text/panel[install at the end.]~panel
+~panel
+  onkey*/accent[ enter ]white*[ clean up]   white*[↑↓]dim[ move]   white*[esc]dim[ back]
+
 === a row's versions
   accent*[update]dim[  pick a version of fake-major]                                                  dim[4 versions]
 

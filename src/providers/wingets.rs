@@ -2,6 +2,7 @@
 
 use super::{Entry, Meta, Provider};
 use crate::check::{self, Check, Found};
+use crate::copies::Removal;
 use crate::{step, sys, winget};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
@@ -17,6 +18,8 @@ pub struct Winget {
     notes: bool,
     versions: bool,
     uninstall: bool,
+    /// Several copies are wanted, so they are no warning.
+    keep_copies: bool,
     notes_url: Option<String>,
     close: Close,
     keep_line: Option<super::keep_line::KeepLine>,
@@ -86,6 +89,11 @@ impl Winget {
             notes: e.notes.unwrap_or(true),
             versions: e.versions.unwrap_or(true),
             uninstall: e.uninstall.unwrap_or(true),
+            keep_copies: match e.copies.as_deref() {
+                None => false,
+                Some("keep") => true,
+                Some(v) => bail!("{}: copies is \"keep\" or left out, not {v:?}", e.name),
+            },
             notes_url: e.notes_url.clone(),
             close: Close::new(e),
             keep_line: super::keep_line::KeepLine::new(e)?,
@@ -120,6 +128,12 @@ impl Provider for Winget {
             None => winget::check(&self.id, self.any_major)?,
         };
         self.close.warn(&mut f);
+        if let Some(c) = &mut f.copies {
+            c.quiet = self.keep_copies;
+            if !self.uninstall {
+                c.choices.clear();
+            }
+        }
         Ok(f)
     }
 
@@ -151,8 +165,15 @@ impl Provider for Winget {
     fn has_uninstall(&self) -> bool {
         self.uninstall
     }
-    fn uninstall(&self, _c: &Check) -> Result<()> {
-        crate::tasks::stopped_around(&self.stop_tasks, || winget::uninstall(&self.id))
+    fn uninstall(&self, c: &Check) -> Result<()> {
+        let Some(removal) = &c.removal else {
+            return crate::tasks::stopped_around(&self.stop_tasks, || winget::uninstall(&self.id));
+        };
+        // It installs again, so what blocks an install stops it before anything is removed.
+        if *removal == Removal::CleanUp {
+            self.close.step()?;
+        }
+        crate::tasks::stopped_around(&self.stop_tasks, || winget::remove_copies(&self.id, &self.extra, removal))
     }
 }
 
@@ -237,6 +258,13 @@ fn gone_text(id: &str, t: &[winget::Package]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_is_keep_or_an_error() {
+        let e = |v: &str| Entry { name: "x".into(), kind: "winget".into(), id: Some("a.b".into()), copies: Some(v.into()), ..Default::default() };
+        assert!(Winget::new(&e("keep")).unwrap().keep_copies);
+        assert!(Winget::new(&e("kept")).err().unwrap().to_string().contains("not \"kept\""));
+    }
 
     #[test]
     fn a_group_takes_its_ids_in_any_case_and_its_patterns() {

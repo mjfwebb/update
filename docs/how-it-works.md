@@ -37,6 +37,12 @@ An update keeps your start-at-sign-in choices: whatever was off in Task Manager'
 
 `keep_line_in` on a `winget` row carries a config line, such as a database path, into the config a new major version installs in a new folder.
 
+## Copies
+
+winget lists a program once for each entry in Windows' list of installed programs. For an id with several, update finds each entry's folder: its `InstallLocation`, or for an MSI without one, the folders of its files in Windows Installer's records. Folders that are the same, or inside one another, mean shared files.
+
+A clean-up reads the entries again first, and removes nothing when they changed since the check. It then runs `winget uninstall --all-versions`, waits until the entries are gone and the folder is still (an uninstaller can go on after it returned), and runs `winget install`. Once one entry is gone the install runs even if another couldn't be removed, since the shared files went with the first. If Windows will delete one of the files at its next start, because it was in use, the run fails and says so. An old copy in a folder of its own goes with `winget uninstall --version`.
+
 ## zip rows
 
 A `zip` row needs a server that sends `Last-Modified`. Before its first install, a zip counts as new when its date is more than a day after the installed build's.

@@ -111,6 +111,31 @@ notes_url = "http://example.invalid/releases"
 name = "check-throws"
 kind = "fake"
 fail_check = "page layout changed"
+
+[[provider]]
+name = "fake-shared"
+title = "Fake, installed twice"
+kind = "fake"
+installed = "2.0"
+latest = "2.0"
+twice = "shared"
+marker = "MARKER"
+
+[[provider]]
+name = "fake-separate"
+kind = "fake"
+installed = "2.0"
+latest = "2.0"
+twice = "separate"
+marker = "MARKER"
+
+[[provider]]
+name = "fake-apart"
+kind = "fake"
+installed = "2.0"
+latest = "2.0"
+twice = "unknown"
+marker = "MARKER"
 "#;
 
 /// A test's own folder, removed when it ends.
@@ -479,6 +504,35 @@ fn u_asks_first_and_only_y_uninstalls() {
     assert!(r.out.is_none());
     assert!(r.screens.iter().any(|s| s.contains("kept fake-major")));
     assert!(r.screens.iter().any(|s| s.contains("fake-old can't be uninstalled from here")));
+}
+
+#[test]
+fn u_on_a_program_installed_twice_offers_the_fix_first() {
+    use crate::copies::Removal;
+    let d = Dir::new("menu-copies");
+    let ps = fakes(&d, &["fake-shared"]);
+    let r = drive(&ps, vec![key('u'), code(KeyCode::Enter)], &paths(&d), 0);
+    assert!(r.screens[r.screens.len() - 2].contains("Fake is installed twice in the same folder · press u to fix"), "{}", r.screens[0]);
+    let list = r.last();
+    assert!(list.contains("❯  Clean up: uninstall both, then install 2.0 once") && list.contains("Uninstall Fake completely"), "{list}");
+    let c = &r.out.unwrap()[0].1;
+    assert_eq!((c.action, &c.removal), (Some(crate::check::Action::Uninstall), &Some(Removal::CleanUp)));
+    // The old copy goes with one Enter. Another choice asks first, and any key but y keeps all.
+    let ps = fakes(&d, &["fake-separate"]);
+    let picked = |keys: Vec<KeyEvent>| drive(&ps, keys, &paths(&d), 0).out.map(|o| o[0].1.removal.clone().unwrap());
+    let (down, enter) = (code(KeyCode::Down), code(KeyCode::Enter));
+    let one = |version: &str, left: &str| Some(Removal::One { version: version.into(), left: left.into() });
+    assert_eq!(picked(vec![key('u'), enter]), one("1.0", "2.0"));
+    assert_eq!(picked(vec![key('u'), down, enter, key('y')]), one("2.0", "1.0"));
+    assert_eq!(picked(vec![key('u'), down, enter, enter, key('q')]), None);
+    assert_eq!(picked(vec![key('u'), down, down, down, enter, key('y')]), Some(Removal::All));
+    assert_eq!(picked(vec![key('u'), code(KeyCode::Esc), key('q')]), None);
+    // With no safe fix, nothing goes without the question.
+    let ps = fakes(&d, &["fake-apart"]);
+    let r = drive(&ps, vec![key('u'), enter, key('n'), key('q')], &paths(&d), 0);
+    assert!(r.out.is_none());
+    assert!(!r.raw.contains("press u to fix"));
+    assert!(r.screens.iter().any(|s| s.contains("uninstall fake-apart completely?")));
 }
 
 #[test]
@@ -1085,6 +1139,9 @@ fn drawn_looks() -> Vec<(&'static str, String)> {
     out.push(("a filter that matches", frame(&typing, "/ o▏")));
     out.push(("a filter that matches nothing", frame(&typing, "nothing matches")));
     out.push(("the uninstall question", frame(&sized(&five, vec![down, down, key('u'), key('n'), key('q')], 100), "uninstall fake-major 1.0?")));
+    let twice = sized(&fakes(&d, &["fake-shared"]), vec![key('u'), esc, key('q')], 100);
+    out.push(("a program installed twice", frame(&twice, "press u to fix")));
+    out.push(("a program's copies", frame(&twice, "copies of")));
     out.push(("a row's versions", frame(&sized(&five, vec![down, down, key('v'), esc, key('q')], 100), "pick a version of")));
     out.push(("the disabled rows", frame(&sized(&five, vec![key('d'), key('d'), key('e'), esc, key('q')], 100), "disabled providers")));
     // The rows disabled above come back.
