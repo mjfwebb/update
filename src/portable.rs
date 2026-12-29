@@ -24,8 +24,8 @@ pub fn warning(id: &str) -> Option<String> {
     text(&misnamed(&links, &tool::which))
 }
 
-/// The links of the package `id` when the entry `k`, named `key`, is its own and says that winget
-/// put the folder on PATH in their place. Empty when winget's records can't be read.
+/// The links winget recorded for the package `id`, when the entry `k`, named `key`, is its own and
+/// says that winget put the folder on PATH. Empty when the record can't be read.
 fn missing_links(k: &RegKey, key: &str, id: &str) -> Vec<Link> {
     let value = |name: &str| k.get_value::<String, _>(name).unwrap_or_default();
     let on_path = k.get_value::<u32, _>("InstallDirectoryAddedToPath").is_ok_and(|n| n == 1);
@@ -43,23 +43,29 @@ fn missing_links(k: &RegKey, key: &str, id: &str) -> Vec<Link> {
     own.into_iter().chain(rows).filter_map(link).collect()
 }
 
-/// The commands that aren't found, each with what runs in its place.
+/// The commands that aren't found, each with the name its program does run by.
 fn misnamed(links: &[Link], which: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, String)> {
-    let one = |l: &Link| {
-        let command = l.link.file_stem()?.to_str()?;
-        if which(command).is_some() {
-            return None;
+    let mut found = Vec::new();
+    for l in links {
+        let name = |p: &Path| p.file_stem().and_then(|s| s.to_str()).map(str::to_string);
+        let (Some(command), Some(runs), Some(file)) = (name(&l.link), name(&l.target), l.target.file_name().and_then(|f| f.to_str())) else { continue };
+        let is_target = |w: PathBuf| sys::normalize(&w) == sys::normalize(&l.target);
+        let pair = (command, runs);
+        // The same package can be there for this user and for the whole PC.
+        if which(&pair.0).is_none() && which(file).is_some_and(is_target) && !found.contains(&pair) {
+            found.push(pair);
         }
-        let found = which(l.target.file_name()?.to_str()?).is_some_and(|w| sys::normalize(&w) == sys::normalize(&l.target));
-        let runs = if found { l.target.file_stem()?.to_str()?.to_string() } else { l.target.display().to_string() };
-        Some((command.to_string(), runs))
-    };
-    links.iter().filter_map(one).collect()
+    }
+    found
 }
 
 fn text(found: &[(String, String)]) -> Option<String> {
-    let each: Vec<String> =
-        found.iter().map(|(command, runs)| format!("\"{command}\" isn't a command, as winget made no link for it: run \"{runs}\" in a new terminal")).collect();
+    const NAMED: usize = 3;
+    let mut each: Vec<String> =
+        found.iter().take(NAMED).map(|(command, runs)| format!("\"{command}\" isn't found as a command: run \"{runs}\" in a new terminal")).collect();
+    if found.len() > NAMED {
+        each.push(format!("and {} more", found.len() - NAMED));
+    }
     (!each.is_empty()).then(|| each.join("; "))
 }
 
@@ -73,8 +79,16 @@ mod tests {
 
     #[test]
     fn only_a_command_that_isnt_found_is_told() {
-        let links = [link("codex", "codex-x64.exe"), link("setup", "setup.exe"), link("jq", "jq-x64.exe"), link("part", r"in\part-x64.exe")];
-        // C:\p is on PATH, jq has a command from elsewhere, and another part-x64 is found first.
+        let links = [
+            link("codex", "codex-x64.exe"),
+            link("setup", "setup.exe"),
+            link("jq", "jq-x64.exe"),
+            link("part", r"in\part-x64.exe"),
+            link("gone", r"gone.txt"),
+            link("codex", "codex-x64.exe"),
+        ];
+        // C:\p is on PATH, jq has a command from elsewhere, another part-x64 is found first, and gone
+        // is no longer there. codex is recorded twice.
         let which = |name: &str| match name {
             "jq" => Some(PathBuf::from(r"C:\bin\jq.cmd")),
             "part-x64.exe" => Some(PathBuf::from(r"C:\other\part-x64.exe")),
@@ -83,10 +97,11 @@ mod tests {
             _ => None,
         };
         let found = misnamed(&links, &which);
-        let own = |a: &str, b: &str| (a.to_string(), b.to_string());
-        assert_eq!(found, [own("codex", "codex-x64"), own("part", r"C:\p\in\part-x64.exe")]);
-        assert_eq!(text(&found[..1]).unwrap(), "\"codex\" isn't a command, as winget made no link for it: run \"codex-x64\" in a new terminal");
+        assert_eq!(found, [("codex".to_string(), "codex-x64".to_string())]);
+        assert_eq!(text(&found).unwrap(), "\"codex\" isn't found as a command: run \"codex-x64\" in a new terminal");
         assert_eq!(text(&[]), None);
+        assert!(!text(&vec![found[0].clone(); 3]).unwrap().contains("more"));
+        assert!(text(&vec![found[0].clone(); 5]).unwrap().ends_with("; and 2 more"));
     }
 
     /// A registry key of the test's own, removed after it.
@@ -128,6 +143,6 @@ mod tests {
         assert_eq!(links("Acme.Tool"), []);
         set("WinGetInstallerType", "portable");
         k.set_value("InstallDirectoryAddedToPath", &0u32).unwrap();
-        assert_eq!(links("Acme.Tool"), [], "winget made the links");
+        assert_eq!(links("Acme.Tool"), [], "the folder isn't on PATH");
     }
 }

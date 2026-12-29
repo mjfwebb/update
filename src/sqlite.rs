@@ -10,6 +10,9 @@ const OK: c_int = 0;
 const ROW: c_int = 100;
 const DONE: c_int = 101;
 const READ_ONLY: c_int = 1;
+/// SQLite's own steps that one query may take, far above what a table of a package's files needs:
+/// a query of a file made to never end stops there.
+const MOST_STEPS: c_int = 10_000_000;
 
 type Handle = *mut c_void;
 
@@ -17,6 +20,7 @@ struct Api {
     open: unsafe extern "system" fn(*const c_char, *mut Handle, c_int, *const c_char) -> c_int,
     close: unsafe extern "system" fn(Handle) -> c_int,
     prepare: unsafe extern "system" fn(Handle, *const c_char, c_int, *mut Handle, *mut *const c_char) -> c_int,
+    progress: unsafe extern "system" fn(Handle, c_int, Option<unsafe extern "system" fn(Handle) -> c_int>, Handle),
     step: unsafe extern "system" fn(Handle) -> c_int,
     count: unsafe extern "system" fn(Handle) -> c_int,
     text: unsafe extern "system" fn(Handle, c_int) -> *const u8,
@@ -48,6 +52,7 @@ impl Api {
             open: function!(c"sqlite3_open_v2"),
             close: function!(c"sqlite3_close"),
             prepare: function!(c"sqlite3_prepare_v2"),
+            progress: function!(c"sqlite3_progress_handler"),
             step: function!(c"sqlite3_step"),
             count: function!(c"sqlite3_column_count"),
             text: function!(c"sqlite3_column_text"),
@@ -73,6 +78,7 @@ fn run(file: &Path, query: &str, flags: c_int) -> Result<Vec<Vec<String>>> {
         if (api.open)(name.as_ptr(), &mut db, flags, std::ptr::null()) == OK
             && (api.prepare)(db, query.as_ptr(), -1, &mut statement, std::ptr::null_mut()) == OK
         {
+            (api.progress)(db, MOST_STEPS, Some(stop), std::ptr::null_mut());
             read(&api, statement)
         } else {
             Err(anyhow::anyhow!("can't read {}", file.display()))
@@ -84,6 +90,11 @@ fn run(file: &Path, query: &str, flags: c_int) -> Result<Vec<Vec<String>>> {
         (api.close)(db);
     }
     found
+}
+
+/// Ends the query that has taken `MOST_STEPS`.
+unsafe extern "system" fn stop(_: Handle) -> c_int {
+    1
 }
 
 /// # Safety
@@ -137,6 +148,8 @@ mod tests {
         assert_eq!(rows(&file, "SELECT * FROM t ORDER BY b").unwrap(), [["ü", "3", ""], ["", "4", "x"]]);
         assert!(rows(&file, "SELECT * FROM other").is_err());
         assert!(rows(&file, "SELECT abs(-9223372036854775807 - 1)").is_err(), "an error on the way through the rows");
+        let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) FROM n";
+        assert!(rows(&file, endless).is_err());
         assert!(rows(&t.join("none.db"), "SELECT 1").is_err());
         assert!(!t.join("none.db").exists(), "a read makes no file");
         std::fs::write(t.join("text.db"), "not a database, but long enough to be read as one".repeat(20)).unwrap();
