@@ -566,7 +566,10 @@ fn offers_installer(out: &[String]) -> bool {
     out.iter().any(|l| l.trim_start().starts_with("Installer Url:")) || out.iter().any(|l| l.trim_start().starts_with("Store Product Id:"))
 }
 
+/// Runs a winget command that installs or uninstalls. The saved list goes first: this program can
+/// be closed before the command ends, and the list would then outlive the change.
 fn run_args(args: &[String]) -> Result<(i32, Vec<String>)> {
+    clear_cache();
     tool::run_code("winget", &args.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
@@ -1159,6 +1162,18 @@ Alternatively, cancel to abandon.
         left.sort();
         assert_eq!(left, ["acme.toolx.1.0", "other.1.0"]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_saved_list_goes_before_winget_changes_anything() {
+        // Held by the tests that use the file.
+        let _steps = step::test_lock();
+        let saved = crate::state::winget_list();
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        crate::state::write_json(&saved, &Listing::default()).unwrap();
+        // It changes nothing, and a PC without winget fails it after the list went.
+        let _ = run_args(&["--version".to_string()]);
+        assert!(!saved.exists());
     }
 
     /// A program in this user's list, whose uninstaller returns at once and then runs `later`.

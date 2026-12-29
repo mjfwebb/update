@@ -68,7 +68,7 @@ The colours are for a dark background. As the menu opens, and at the start of a 
 - `%APPDATA%\update\providers.toml`: your list. A `providers.toml` next to the exe is never used.
 - `%LOCALAPPDATA%\update\logs`: the last 30 runs, as a plain `.log` to share and a coloured `.ansi` copy that `l` shows.
 - `%LOCALAPPDATA%\update\cache\last-checks.json`: the menu's last results.
-- `%LOCALAPPDATA%\update\cache\winget-list.json`: `winget list`, shared by the checks for two minutes. An install or uninstall through winget clears it, as does any run that fails or is cancelled. When a program with one copy is uninstalled, the run waits until `winget list` no longer has it, and fails when it still does after about two minutes.
+- `%LOCALAPPDATA%\update\cache\winget-list.json`: `winget list`, shared by the checks for two minutes. An install or uninstall through winget clears it before and after, as does one that fails or is cancelled, and `r` in the menu. When a program with one copy is uninstalled, the run waits until `winget list` no longer has it, and fails when it still does after about two minutes.
 - `%LOCALAPPDATA%\update\disabled.json`: the rows turned off with `d`. One that doesn't parse is left for you to fix.
 - `%LOCALAPPDATA%\update\versions.json`: version lists, printed at once by `--versions` and refreshed in the background; one older than a day is fetched first.
 - `.update-etag` in a `zip` row's program folder: the ETag of its last install.

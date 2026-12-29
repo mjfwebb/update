@@ -117,6 +117,8 @@ impl Io<'static> {
 pub struct Paths {
     /// The last run's results ('None' to neither read nor save them).
     pub cache: Option<PathBuf>,
+    /// The saved `winget list`, which r drops ('None' to leave it).
+    pub winget_list: Option<PathBuf>,
     /// The disabled providers.
     pub disabled: Option<PathBuf>,
     /// Where providers are added, for the line under the rows.

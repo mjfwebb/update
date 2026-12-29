@@ -64,7 +64,7 @@ Exit codes: 1 when an install failed, a check failed under `--all`, a name is no
 | `o` | open the release notes |
 | `u` | uninstall, after `y` (winget and npm rows); for a program installed more than once, pick what to remove |
 | `d` / `e` | disable a row / enable one again |
-| `r` | check again |
+| `r` | check again, with a fresh list from winget |
 | `l` | show the last run's log |
 | `+` | find installed programs your list lacks, and add them |
 | `q` or Esc | quit; Ctrl+C also quits the menu |
