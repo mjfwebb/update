@@ -35,6 +35,8 @@ In a run, the `update` row goes last, since it replaces the exe the other instal
 
 An update keeps your start-at-sign-in choices: whatever was off in Task Manager's Startup apps before it, or not there at all, is turned off again after it, and the run says so. A first install keeps the installer's choice.
 
+Installers have no common switch for a desktop icon, so after each install a run compares the shortcuts (`.lnk` files) on your desktop and on the shared one with those from before the run, and moves the new ones to the Recycle Bin. Where Windows has no bin, as for a desktop on a network share, they are deleted. When an icon that was there is gone, a new one can be the same icon under a new name, so from then on the run's new icons stay. An icon that comes after the run's last install has ended, such as one a program makes at its first start, stays too.
+
 `keep_line_in` on a `winget` row carries a config line, such as a database path, into the config a new major version installs in a new folder.
 
 ## Copies

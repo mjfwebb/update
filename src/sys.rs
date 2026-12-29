@@ -428,6 +428,41 @@ fn names_folder(link: &[u8], folder: &str) -> bool {
     String::from_utf8_lossy(link).to_lowercase().contains(&want) || (0..2).any(|i| link.get(i..).is_some_and(|b| wide(b).contains(&want)))
 }
 
+/// This user's desktop, wherever OneDrive or a policy put it, and the one all users share.
+pub fn desktops() -> Vec<PathBuf> {
+    use windows_sys::Win32::UI::Shell::{CSIDL_COMMON_DESKTOPDIRECTORY, CSIDL_DESKTOPDIRECTORY, SHGetFolderPathW};
+    let path = |id: u32| {
+        // The size the call writes at most. The newer SHGetKnownFolderPath gives a string to free,
+        // with a function whose DLL would then load at every start of this program.
+        let mut buf = [0u16; 260];
+        // SAFETY: the buffer has the length the call asks for, and lives until it returns.
+        let ok = unsafe { SHGetFolderPathW(std::ptr::null_mut(), id as i32, std::ptr::null_mut(), 0, buf.as_mut_ptr()) } == 0;
+        let len = buf.iter().position(|c| *c == 0).filter(|n| ok && *n > 0)?;
+        Some(PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&buf[..len])))
+    };
+    [CSIDL_DESKTOPDIRECTORY, CSIDL_COMMON_DESKTOPDIRECTORY].into_iter().filter_map(path).collect()
+}
+
+/// Moves a file to the Recycle Bin, without a question or a UAC prompt. Where Windows keeps none
+/// (a network folder, or a bin turned off) the file is deleted.
+pub fn recycle(file: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::UI::Shell::*;
+    // A list of paths, which an empty one ends.
+    let mut from = wide(&file.to_string_lossy());
+    from.push(0);
+    // SAFETY: the struct is zeroed plain data, and the list it points to lives until the call
+    // returns.
+    let code = unsafe {
+        let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.as_ptr();
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16;
+        SHFileOperationW(&mut op)
+    };
+    // It can return 0 with the file still there.
+    if code == 0 && !file.exists() { Ok(()) } else { Err(std::io::Error::other(format!("Windows didn't remove it (code {code})"))) }
+}
+
 /// Every file under a folder with its size, to see whether something changed it. Links to other
 /// folders are not followed.
 pub fn files_under(dir: &Path) -> Vec<(PathBuf, u64)> {

@@ -13,6 +13,9 @@ const EXE: &str = env!("CARGO_BIN_EXE_update");
 const FAKES: &str = r#"
 self_update = false
 
+# The built program's own runs leave this PC's desktop alone.
+desktop_icons = true
+
 [[provider]]
 name = "fake-current"
 kind = "fake"
@@ -146,6 +149,7 @@ impl Env {
             log_dir: self.dir.join("logs"),
             versions: self.dir.join("versions.json"),
             keep_startup: false,
+            desktop: None,
             from_menu: false,
         }
     }
@@ -978,4 +982,121 @@ fn the_check_and_result_never_sit_in_temp_and_a_big_check_gets_through() {
     assert!(out.ok, "{:?}", out.results);
     assert_eq!(out.results[0].1, Ended::Updated);
     assert!(seen.is_empty(), "a temp folder held the install's files: {seen:?}");
+}
+
+/// The icons on a desktop of the test's own.
+fn icons(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn an_install_adds_no_desktop_icon_unless_the_list_says_so() {
+    let e = Env::new("icons");
+    let desktop = e.dir.join("Desktop");
+    std::fs::create_dir(&desktop).unwrap();
+    std::fs::write(desktop.join("Mine.lnk"), "").unwrap();
+    // The fake's marker is the icon its install makes.
+    let icon = desktop.join("App.lnk").to_string_lossy().replace('\\', "\\\\");
+    std::fs::write(
+        e.config(),
+        format!("[[provider]]\nname = \"app\"\nkind = \"fake\"\ninstalled = \"1.0\"\nlatest = \"1.1\"\nlist = [\"1.1\"]\nmarker = \"{icon}\"\n"),
+    )
+    .unwrap();
+    assert!(!providers::list(&e.config()).unwrap().desktop_icons);
+    let clean = Some(update::desktop::Desktop::new(vec![desktop.clone()], |f| std::fs::remove_file(f)));
+    let ps = e.providers(&["app"]);
+
+    let out = run_updates(&ps, None, &Opts { desktop: clean.clone(), ..e.opts(false) }, &mut no_keys);
+    assert!(out.ok, "{:?}", out.results);
+    assert_eq!(icons(&desktop), ["Mine.lnk"]);
+    assert!(e.log().contains("removed from the desktop: App (desktop_icons = true"), "{}", e.log());
+
+    // An uninstall adds no program, so it leaves the desktop as it finds it.
+    let mut c = providers::run_checks(&ps).remove(0);
+    c.action = Some(update::check::Action::Uninstall);
+    let out = run_updates(&ps, Some(vec![c]), &Opts { desktop: clean.clone(), ..e.opts(false) }, &mut no_keys);
+    assert_eq!(out.results[0].1, Ended::Uninstalled);
+    assert_eq!(icons(&desktop), ["App.lnk", "Mine.lnk"]);
+    std::fs::remove_file(desktop.join("App.lnk")).unwrap();
+
+    // The setting on: the icon stays, and a later run with it off leaves the one that was there.
+    let out = run_updates(&ps, None, &e.opts(false), &mut no_keys);
+    assert!(out.ok, "{:?}", out.results);
+    assert_eq!(icons(&desktop), ["App.lnk", "Mine.lnk"]);
+    let out = run_updates(&ps, None, &Opts { desktop: clean, ..e.opts(true) }, &mut no_keys);
+    assert!(out.ok, "{:?}", out.results);
+    assert_eq!(icons(&desktop), ["App.lnk", "Mine.lnk"]);
+}
+
+#[test]
+fn an_icon_of_the_users_that_comes_back_during_the_next_install_stays() {
+    let e = Env::new("late-icon");
+    let desktop = e.dir.join("Desktop");
+    std::fs::create_dir(&desktop).unwrap();
+    let mine = desktop.join("Mine.lnk");
+    std::fs::write(&mine, "").unwrap();
+    let path = |f: &std::path::Path| f.to_string_lossy().replace('\\', "\\\\");
+    let row = |name: &str, marker: &std::path::Path| {
+        format!("[[provider]]\nname = \"{name}\"\nkind = \"fake\"\ninstalled = \"1.0\"\nlatest = \"1.1\"\nmarker = \"{}\"\n", path(marker))
+    };
+    std::fs::write(e.config(), row("a", &e.dir.join("a.txt")) + &row("b", &mine)).unwrap();
+    // The icon goes during a's install; b's install writes it again.
+    let mut went = false;
+    let mut keys = || {
+        if !went {
+            std::fs::remove_file(&mine).unwrap();
+            went = true;
+        }
+        None
+    };
+    let clean = update::desktop::Desktop::new(vec![desktop.clone()], |f| std::fs::remove_file(f));
+    let out = run_updates(&e.providers(&["a", "b"]), None, &Opts { desktop: Some(clean), ..e.opts(false) }, &mut keys);
+    assert!(out.ok, "{:?}", out.results);
+    assert!(std::fs::read_to_string(&mine).unwrap().contains("b@1.1"));
+}
+
+#[test]
+fn a_tools_package_adds_no_desktop_icon_either() {
+    let e = Env::new("tool-icons");
+    let desktop = e.dir.join("Desktop");
+    std::fs::create_dir(&desktop).unwrap();
+    let opts = Opts { desktop: Some(update::desktop::Desktop::new(vec![desktop.clone()], |f| std::fs::remove_file(f))), ..e.opts(false) };
+    // Also when the tool fails after it made one.
+    for code in [0, 1] {
+        let tool = |_: &str, _: &[String]| {
+            std::fs::write(desktop.join("App.lnk"), "").unwrap();
+            Ok((code, vec!["done".to_string()]))
+        };
+        let mut said = Vec::new();
+        let io = update::install_new::Io { search: &|_| unreachable!(), choose: None, next_key: &mut no_keys, tool: &tool, say: &mut |l| said.push(l) };
+        let r = update::install_new::run_all(&e.config(), &["choco:app".to_string()], &opts, io);
+        assert_eq!(r.is_ok(), code == 0, "{r:?}");
+        assert!(icons(&desktop).is_empty());
+        assert!(said.last().unwrap().starts_with("removed from the desktop: App ("), "{said:?}");
+    }
+}
+
+#[test]
+fn an_icon_that_comes_back_with_the_next_word_stays() {
+    let e = Env::new("word-icons");
+    let desktop = e.dir.join("Desktop");
+    std::fs::create_dir(&desktop).unwrap();
+    let mine = desktop.join("Mine.lnk");
+    std::fs::write(&mine, "").unwrap();
+    let opts = Opts { desktop: Some(update::desktop::Desktop::new(vec![desktop.clone()], |f| std::fs::remove_file(f))), ..e.opts(false) };
+    // The first word's install takes the icon, the second's writes it again.
+    let tool = |_: &str, _: &[String]| {
+        if mine.exists() {
+            std::fs::remove_file(&mine).unwrap()
+        } else {
+            std::fs::write(&mine, "").unwrap()
+        }
+        Ok((0, vec!["done".to_string()]))
+    };
+    let io = update::install_new::Io { search: &|_| unreachable!(), choose: None, next_key: &mut no_keys, tool: &tool, say: &mut |_| {} };
+    let words = ["choco:a".to_string(), "choco:b".to_string()];
+    assert_eq!(update::install_new::run_all(&e.config(), &words, &opts, io).unwrap(), 0);
+    assert_eq!(icons(&desktop), ["Mine.lnk"]);
 }

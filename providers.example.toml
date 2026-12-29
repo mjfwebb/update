@@ -5,6 +5,9 @@
 # A built-in `update` row updates this program from its GitHub releases; `self_update = false`,
 # above the first [[provider]], leaves it out.
 #
+# A shortcut that is new on the desktop after an install goes to the Recycle Bin. `desktop_icons = true`,
+# above the first [[provider]], leaves it there.
+#
 # Every provider has:
 #   name    the row's name, and the name for `update <name>` (letters, digits, - _ .)
 #   title   what the program is called, for people (default: the name)

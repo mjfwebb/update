@@ -104,6 +104,8 @@ pub struct Opts {
     /// Turn back off what an update turned on at sign-in. Off in tests, which must not change
     /// this machine's startup list.
     pub keep_startup: bool,
+    /// The desktops an install adds no icon to. None leaves its icons.
+    pub desktop: Option<crate::desktop::Desktop>,
     /// Started from the menu, which comes back after: the output is centred like the menu, and
     /// Esc says it goes back there. From a shell prompt it starts at the left edge.
     pub from_menu: bool,
@@ -146,6 +148,7 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
     // One for the run: a second Esc cancels the install that runs then, also when the first
     // came during the program before it.
     let mut arm = Arm::default();
+    let desktop = o.desktop.as_ref().map(crate::desktop::Desktop::from_now);
     let n = ps.len();
     let mut order: Vec<_> = ps.iter().zip(checks).collect();
     // The self-update swaps the exe that every later install's child runs from, so it goes last.
@@ -187,6 +190,15 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
             }
             if !failed.is_empty() {
                 term::say(&format!("  {YELLOW}! the install turned on {} at sign-in; Task Manager's Startup apps turns it off{RESET}", failed.join(", ")));
+            }
+        }
+        if let Some(desktop) = desktop.as_ref().filter(|_| installs) {
+            let (gone, stayed) = desktop.remove_new();
+            if let Some(l) = gone {
+                term::say(&format!("  {DIM}{l}{RESET}"));
+            }
+            if let Some(l) = stayed {
+                term::say(&format!("  {YELLOW}! {l}{RESET}"));
             }
         }
         cancelled = r == Ended::Cancelled;

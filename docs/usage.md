@@ -123,6 +123,8 @@ The header of [`providers.example.toml`](../providers.example.toml) lists every 
 - `copies = "keep"`: no warning when a winget program is installed more than once.
 - `stop_tasks`: scheduled tasks stopped during a winget install or uninstall, and started again after. If update can't tell which ones were running, it starts them all again.
 
+After each install or update, a shortcut that is new on your desktop goes to the Recycle Bin, and the run names it. That is any shortcut newer than the command, so also one you make yourself while it runs. Icons you already have stay. [How it works](how-it-works.md#runs) names the exceptions. Installers for the whole PC use the desktop that all users share: if your account may not delete there, the run says that the icon stayed. To keep new icons, put `desktop_icons = true` at the top of your list, above the first `[[provider]]`.
+
 A setting the kind doesn't read is an error, so a typo never goes unnoticed.
 
 ## Reporting a bug
