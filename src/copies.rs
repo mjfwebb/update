@@ -10,6 +10,7 @@ use crate::{step, sys};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::time::Duration;
 
 /// What a check says about a program with several copies.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -111,6 +112,9 @@ pub fn of(rows: &[Package], id: &str) -> Vec<Copy> {
 /// Every install of `id` in winget's table, a single one too.
 pub fn installed(rows: &[Package], id: &str) -> Vec<Copy> {
     let mine: Vec<&Package> = rows.iter().filter(|p| p.id.eq_ignore_ascii_case(id)).collect();
+    if mine.is_empty() {
+        return Vec::new();
+    }
     located(&mine, &sys::uninstall_entries(true, true), &sys::entry_folder)
 }
 
@@ -268,7 +272,7 @@ fn shortest(latest: &str, copies: &[Copy]) -> String {
 
 /// What a removal does to this PC; tests pass their own.
 pub trait Pc {
-    /// Every copy there is now, a single one too.
+    /// The copies there are now; none when there are fewer than two.
     fn copies(&self) -> Result<Vec<Copy>>;
     /// How many entries winget lists now, a single one included.
     fn count(&self) -> Result<usize>;
@@ -348,19 +352,33 @@ pub fn remove(pc: &dyn Pc, id: &str, removal: &Removal, latest: &str) -> Result<
     }
 }
 
-/// Waits for the uninstaller of a program's only copy when winget still lists it, and fails when it
-/// stays listed: a check made before the end would keep it in the cached list.
-pub fn wait_gone(pc: &dyn Pc) -> Result<()> {
-    // The uninstall itself went well, so a list that can't be read fails nothing.
-    let left = pc.copies().unwrap_or_default();
-    if left.is_empty() {
-        return Ok(());
+/// After the uninstall of a program's only copy, waits until winget no longer lists it: a check
+/// made while the uninstaller is still at work would keep the program in the cached list. `look`
+/// gives the copies winget lists now, `listed` whether Windows lists one of them, and `pause`
+/// waits, or says false when the time is up.
+pub fn wait_gone(look: &dyn Fn() -> Result<Vec<Copy>>, listed: &dyn Fn(&[Copy]) -> bool, pause: &dyn Fn(Duration) -> bool) -> Result<()> {
+    let mut failed = false;
+    loop {
+        let left = match look() {
+            Ok(left) if left.is_empty() => return Ok(()),
+            Ok(left) => left,
+            // The uninstall itself went well, so a list that can't be read twice fails nothing.
+            Err(_) if failed => return Ok(()),
+            Err(_) => Vec::new(),
+        };
+        failed = left.is_empty();
+        // Windows' list costs far less to read than winget's, so winget is asked again when the
+        // entry is gone, or after a while when no entry is known.
+        let entry = listed(&left);
+        loop {
+            if !pause(if entry { Duration::from_millis(500) } else { Duration::from_secs(3) }) {
+                bail!("it is still listed, though the uninstaller said it worked. It may need a restart, or still be at work");
+            }
+            if !entry || !listed(&left) {
+                break;
+            }
+        }
     }
-    pc.settle(&left);
-    if pc.count().is_ok_and(|n| n > 0) {
-        bail!("it is still listed, though the uninstaller said it worked. It may need a restart, or still be at work");
-    }
-    Ok(())
 }
 
 /// ": <reason>" of what failed, or that nothing said so.
@@ -704,35 +722,51 @@ mod tests {
     }
 
     #[test]
-    fn a_single_copy_is_waited_for_only_while_it_is_listed() {
-        let after = |copies: Vec<Copy>, counts: &[usize]| {
-            let p = pc(copies, counts);
-            let e = wait_gone(&p).err().map(|e| e.to_string()).unwrap_or_default();
-            (p.settled.get(), p.counts.borrow().len(), e)
-        };
-        let one = || audacity()[1..].to_vec();
-        // Gone at once: no wait, and the list isn't read again.
-        assert_eq!(after(Vec::new(), &[9]), (0, 1, String::new()));
-        assert_eq!(after(one(), &[0]), (1, 0, String::new()));
-        let (settled, _, e) = after(one(), &[1]);
-        assert!(settled == 1 && e.starts_with("it is still listed"), "{e}");
+    fn a_program_is_waited_for_until_it_is_no_longer_listed() {
+        /// Runs it with what winget lists at each look (None: it fails), how many times Windows
+        /// still lists the entry, and how many pauses there is time for. Returns the pauses made
+        /// in ms, the looks left, and the error.
+        fn after(looks: &[Option<usize>], entry: usize, time: usize) -> (Vec<u128>, usize, String) {
+            let (looks, entry, pauses) = (RefCell::new(looks.to_vec()), Cell::new(entry), RefCell::new(Vec::new()));
+            let look = || match looks.borrow_mut().remove(0) {
+                Some(n) => Ok(audacity()[..n].to_vec()),
+                None => bail!("no list"),
+            };
+            let listed = |c: &[Copy]| {
+                let on = !c.is_empty() && entry.get() > 0;
+                entry.set(entry.get().saturating_sub(1));
+                on
+            };
+            let pause = |d: Duration| {
+                let left = pauses.borrow().len() < time;
+                if left {
+                    pauses.borrow_mut().push(d.as_millis());
+                }
+                left
+            };
+            let e = wait_gone(&look, &listed, &pause).err().map(|e| e.to_string()).unwrap_or_default();
+            (pauses.take(), looks.borrow().len(), e)
+        }
+        let ok = String::new;
+        assert_eq!(after(&[Some(0), Some(9)], 0, 9), (vec![], 1, ok()), "gone at once");
+        assert_eq!(after(&[Some(1), Some(0)], 3, 9), (vec![500; 3], 0, ok()), "winget is asked again when the entry is gone");
+        assert_eq!(after(&[Some(1), Some(1), Some(0)], 0, 9), (vec![3000; 2], 0, ok()), "no entry is known");
+        assert_eq!(after(&[None, Some(1), Some(0)], 0, 9), (vec![3000; 2], 0, ok()), "a list that fails is read again");
+        assert_eq!(after(&[None, None], 0, 9), (vec![3000], 0, ok()));
+        for entry in [0, 99] {
+            let (pauses, _, e) = after(&[Some(1); 5], entry, 4);
+            assert!(pauses.len() == 4 && e.starts_with("it is still listed"), "{pauses:?} {e}");
+        }
     }
 
     #[test]
     fn a_removal_is_done_only_as_it_was_picked() {
         let old = one("3.0.2", "3.7.8", None);
-        // Now no copy or one, or copies that share a folder; winget has a newer version by now, or no
+        // Now one copy, or copies that share a folder; winget has a newer version by now, or no
         // longer the one to repair with.
         let newer = Removal::CleanUp { version: "26.05".into() };
         let repair = one("3.0.2", "3.7.8", Some("3.7.8"));
-        for (copies, r) in [
-            (Vec::new(), &old),
-            (seven(), &old),
-            (audacity()[1..].to_vec(), &old),
-            (audacity()[1..].to_vec(), &Removal::All),
-            (seven(), &newer),
-            (audacity(), &repair),
-        ] {
+        for (copies, r) in [(Vec::new(), &old), (seven(), &old), (Vec::new(), &Removal::All), (seven(), &newer), (audacity(), &repair)] {
             let (did, e) = run(&pc(copies, &[]), r);
             assert!(did.is_empty() && e.contains("nothing was removed"), "{did:?} {e}");
         }
