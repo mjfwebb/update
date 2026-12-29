@@ -405,10 +405,10 @@ impl Menu<'_> {
                 (KeyCode::Enter, _) => {
                     let (row, choice) = (v.row, v.copies.choices[v.cursor].clone());
                     self.cpick = None;
-                    if choice.fix {
+                    if !choice.ask {
                         return self.uninstall(row, Some(choice.removal));
                     }
-                    // It leaves less than the fix does, so it is asked about as any uninstall is.
+                    // It removes something for good, so it is asked about as any uninstall is.
                     self.confirm = Some((row, Some(choice)));
                 }
                 _ => {}

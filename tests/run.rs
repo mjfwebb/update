@@ -102,6 +102,7 @@ kind = "fake"
 installed = "2.0"
 latest = "2.0"
 twice = "separate"
+list = ["2.0"]
 marker = "MARKER"
 
 [[provider]]

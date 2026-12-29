@@ -462,9 +462,15 @@ impl Menu<'_> {
         for p in &panel {
             lines.push(s.line(p, Some(pal::PANEL_BG), 2));
         }
-        let enter = match v.copies.choices[v.cursor].removal {
+        let enter = match &v.copies.choices[v.cursor].removal {
             Removal::CleanUp { .. } => "clean up",
-            Removal::One { .. } => "remove it",
+            Removal::One { repair, .. } => {
+                if repair.is_some() {
+                    "remove and repair"
+                } else {
+                    "remove it"
+                }
+            }
             Removal::All => "uninstall",
         };
         let footer = s.key_bar(&[(Key::Main, "enter", enter.into()), (Key::Strong, "↑↓", "move".into()), (Key::Strong, "esc", "back".into())]);

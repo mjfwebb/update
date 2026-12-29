@@ -196,10 +196,12 @@ pub fn parse_search(lines: &[String]) -> Vec<Package> {
 
 /// The check of a winget package. `any_major`: the program's major version is not a
 /// compatibility promise (a program numbered by year).
-pub fn check(id: &str, any_major: bool) -> Result<Found> {
+/// `plain`: the row asks for nothing of its own, so a copy can be installed over itself.
+pub fn check(id: &str, any_major: bool, plain: bool) -> Result<Found> {
     let l = listing()?;
     let mut f = check_listing(&l, id, any_major);
-    f.copies = copies::plan(copies::of(&l.rows, id), id, f.latest.as_deref().unwrap_or_default());
+    let offered = || if plain { versions(id).unwrap_or_default() } else { Vec::new() };
+    f.copies = copies::plan(copies::of(&l.rows, id), id, f.latest.as_deref().unwrap_or_default(), &offered);
     Ok(f)
 }
 
@@ -336,12 +338,14 @@ fn uninstall_with(id: &str, what: &str, which: &[&str]) -> Result<()> {
 }
 
 /// Removes copies of `id` as `removal` says; a clean-up then installs version `latest`.
-pub fn remove_copies(id: &str, removal: &Removal, latest: &str) -> Result<()> {
-    copies::remove(&ThisPc { id, scope: Default::default(), files: Default::default() }, id, removal, latest)
+pub fn remove_copies(id: &str, removal: &Removal, latest: &str, plain: bool) -> Result<()> {
+    copies::remove(&ThisPc { id, plain, scope: Default::default(), files: Default::default() }, id, removal, latest)
 }
 
 struct ThisPc<'a> {
     id: &'a str,
+    /// See `check`.
+    plain: bool,
     /// The scope to install again with, found while the program is still there.
     scope: std::cell::Cell<Option<&'static str>>,
     /// The files there were before the uninstall.
@@ -366,7 +370,12 @@ impl copies::Pc for ThisPc<'_> {
         Ok(table()?.iter().filter(|p| p.id.eq_ignore_ascii_case(self.id)).count())
     }
 
-    fn ready(&self, copies: &[Copy], latest: &str) -> Result<()> {
+    fn versions(&self) -> Vec<String> {
+        // Inside an install: under a limit, so it is captured, not shown, and can't hang it.
+        if self.plain { tool::with_default_limit(crate::providers::LOOKUP_LIMIT, || versions(self.id)).unwrap_or_default() } else { Vec::new() }
+    }
+
+    fn ready(&self, copies: &[Copy], version: &str, pinned: bool) -> Result<()> {
         step::step("check that it can be installed again", || {
             let users: Vec<bool> = copies.iter().filter_map(|c| c.entry.as_ref().map(|e| e.1)).collect();
             let (scope, other) = match users[..] {
@@ -379,7 +388,7 @@ impl copies::Pc for ThisPc<'_> {
                 }
                 _ => bail!("one copy is for this user and another for the whole PC, so update can't tell which to install again. Nothing was removed"),
             };
-            self.scope.set(again(self.id, scope, other, latest, |s| show_installer(self.id, s))?);
+            self.scope.set(again(self.id, scope, other, version, |s| show_installer(self.id, s, pinned.then_some(version)))?);
             *self.files.borrow_mut() = files_of(copies);
             Ok(())
         })
@@ -415,16 +424,26 @@ impl copies::Pc for ThisPc<'_> {
         *self.files.borrow() == files_of(copies)
     }
 
-    fn install(&self, over: bool) -> Result<()> {
-        install(self.id, "install", &again_args(self.scope.get(), over), None)
+    fn install(&self, over: bool, version: Option<&str>) -> Result<()> {
+        install(self.id, "install", &again_args(self.scope.get(), over, version), None)
     }
 
     fn listed(&self, copies: &[Copy]) -> bool {
         copies::any_listed(copies, &sys::uninstall_entries(true, true))
     }
 
-    fn has_files(&self, folder: &str) -> bool {
-        !sys::files_under(Path::new(folder)).is_empty()
+    fn is_in(&self, folder: &str) -> bool {
+        // An entry that names no folder can't say it moved, so then the old folder must hold a
+        // program: an uninstaller leaves settings and logs, which are none.
+        let now = table().ok().and_then(|t| copies::installed(&t, self.id).pop()?.folder);
+        match now {
+            Some(f) => sys::normalize(Path::new(&f)) == sys::normalize(Path::new(folder)),
+            None => sys::files_under(Path::new(folder)).iter().any(|(f, _)| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))),
+        }
+    }
+
+    fn shortcuts(&self, folder: &str) -> Vec<String> {
+        sys::start_menu_shortcuts(folder)
     }
 
     fn doomed(&self, folders: &[String]) -> Vec<String> {
@@ -437,12 +456,13 @@ impl copies::Pc for ThisPc<'_> {
     }
 }
 
-fn again_args(scope: Option<&str>, over: bool) -> Vec<String> {
+fn again_args(scope: Option<&str>, over: bool, version: Option<&str>) -> Vec<String> {
     let mut args: Vec<String> = scope.map(|s| ["--scope", s].map(String::from).to_vec()).unwrap_or_default();
     if over {
         // Without it, winget leaves a version it still finds listed as it is.
         args.push("--force".into());
     }
+    args.extend(version.into_iter().flat_map(|v| ["--version".to_string(), v.to_string()]));
     args
 }
 
@@ -455,10 +475,13 @@ const SETTLED: Duration = Duration::from_secs(3);
 const SETTLED_LISTED: Duration = Duration::from_secs(20);
 
 /// `winget show` with the installer it would pick, for one scope when one is given.
-fn show_installer(id: &str, scope: Option<&str>) -> Result<Vec<String>> {
+fn show_installer(id: &str, scope: Option<&str>, version: Option<&str>) -> Result<Vec<String>> {
     let mut args = vec!["show", "--id", id, "--exact"];
     if let Some(s) = scope {
         args.extend(["--scope", s]);
+    }
+    if let Some(v) = version {
+        args.extend(["--version", v]);
     }
     args.extend(COMMON);
     // Inside an install step: under a limit, so it is captured, not shown, and can't hang it.
@@ -929,8 +952,9 @@ Some ARP thing       ARP-Machine-X64-x     Unknown
         let ask = |latest: &str, fits: &[Option<&str>]| again("x.x", "machine", "user", latest, |s| Ok(if fits.contains(&s) { yes("1.0") } else { no() }));
         assert_eq!(ask("1.0.0.0", &[Some("machine"), None]).unwrap(), Some("machine"));
         assert_eq!(ask("1.0", &[None]).unwrap(), None, "the package names no scope");
-        assert_eq!(again_args(Some("machine"), true), ["--scope", "machine", "--force"]);
-        assert!(again_args(None, false).is_empty());
+        assert_eq!(again_args(Some("machine"), true, None), ["--scope", "machine", "--force"]);
+        assert_eq!(again_args(None, true, Some("3.7.8")), ["--force", "--version", "3.7.8"]);
+        assert!(again_args(None, false, None).is_empty());
         let e = |r: Result<Option<&'static str>>| r.unwrap_err().to_string();
         assert!(e(ask("1.0", &[Some("user"), None])).contains("only an installer for the user"));
         assert!(e(ask("1.0", &[])).contains("no installer"));

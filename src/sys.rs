@@ -359,6 +359,28 @@ fn true_path(p: &Path) -> Option<String> {
     Some(s.strip_prefix(r"\\?\").filter(|s| !s.starts_with("UNC")).map(str::to_string).unwrap_or(s))
 }
 
+/// The names of the Start menu's shortcuts, of all users and of this one, that name `folder`.
+pub fn start_menu_shortcuts(folder: &str) -> Vec<String> {
+    let menus = [r"%ProgramData%\Microsoft\Windows\Start Menu", r"%APPDATA%\Microsoft\Windows\Start Menu"];
+    let links = menus.iter().flat_map(|m| files_under(Path::new(&expand_env(m))));
+    let mut found: Vec<String> = links
+        .filter(|(f, size)| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) && *size < 1 << 20)
+        .filter(|(f, _)| std::fs::read(f).is_ok_and(|b| names_folder(&b, folder)))
+        .filter_map(|(f, _)| Some(f.file_stem()?.to_string_lossy().into_owned()))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Whether a shortcut file holds a path in `folder`. It has its target as text, in the PC's
+/// 8-bit letters, in UTF-16 or in both.
+fn names_folder(link: &[u8], folder: &str) -> bool {
+    let want = format!("{}\\", folder.trim_end_matches('\\')).to_lowercase();
+    let wide = |b: &[u8]| String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()).to_lowercase();
+    // A UTF-16 text can start at an odd byte.
+    String::from_utf8_lossy(link).to_lowercase().contains(&want) || (0..2).any(|i| link.get(i..).is_some_and(|b| wide(b).contains(&want)))
+}
+
 /// Every file under a folder with its size, to see whether something changed it. Links to other
 /// folders are not followed.
 pub fn files_under(dir: &Path) -> Vec<(PathBuf, u64)> {
@@ -900,6 +922,17 @@ mod tests {
         assert_eq!(of(&[r"C:\Windows Kits"]).as_deref(), Some(r"C:\Windows Kits"));
         // This PC's own places: each variable is one Windows sets.
         assert!(common_places().under.len() >= 6 && common_places().roots.len() >= 6);
+    }
+
+    #[test]
+    fn a_shortcut_names_its_folder_in_either_text() {
+        let path = r"C:\Program Files\Tool\tool.exe";
+        let wide: Vec<u8> = path.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for link in [path.as_bytes().to_vec(), wide.clone(), [vec![1], wide].concat()] {
+            assert!(names_folder(&link, r"c:\program files\tool"));
+            assert!(!names_folder(&link, r"C:\Program Files\Too") && !names_folder(&link, r"C:\Program Files (x86)\Tool"));
+        }
+        assert!(!names_folder(&[], r"C:\x"));
     }
 
     #[test]

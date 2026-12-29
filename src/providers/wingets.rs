@@ -136,7 +136,7 @@ impl Provider for Winget {
                 f.hold_major(self.any_major);
                 f
             }
-            None => winget::check(&self.id, self.any_major)?,
+            None => winget::check(&self.id, self.any_major, self.plain_install)?,
         };
         self.close.warn(&mut f);
         if let Some(c) = &mut f.copies {
@@ -185,7 +185,7 @@ impl Provider for Winget {
         if removal.installs() {
             self.close.step()?;
         }
-        crate::tasks::stopped_around(&self.stop_tasks, || winget::remove_copies(&self.id, removal, c.latest.as_deref().unwrap_or_default()))
+        crate::tasks::stopped_around(&self.stop_tasks, || winget::remove_copies(&self.id, removal, c.latest.as_deref().unwrap_or_default(), self.plain_install))
     }
 }
 
@@ -281,7 +281,7 @@ mod tests {
     #[test]
     fn a_row_with_an_install_of_its_own_is_never_cleaned_up() {
         let e = Entry { name: "x".into(), kind: "winget".into(), id: Some("a.b".into()), ..Default::default() };
-        let one = Removal::One { version: "1".into(), left: "2".into() };
+        let one = Removal::One { version: "1".into(), left: "2".into(), repair: None };
         let may = |e: Entry| {
             let w = Winget::new(&e).unwrap();
             [w.may(&Removal::CleanUp { version: "2".into() }), w.may(&one), w.may(&Removal::All)]

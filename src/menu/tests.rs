@@ -127,6 +127,15 @@ kind = "fake"
 installed = "2.0"
 latest = "2.0"
 twice = "separate"
+list = ["2.0"]
+marker = "MARKER"
+
+[[provider]]
+name = "fake-norepair"
+kind = "fake"
+installed = "2.0"
+latest = "2.0"
+twice = "separate"
 marker = "MARKER"
 
 [[provider]]
@@ -518,12 +527,18 @@ fn u_on_a_program_installed_twice_offers_the_fix_first() {
     let c = &r.out.unwrap()[0].1;
     assert_eq!((c.action, &c.removal), (Some(crate::check::Action::Uninstall), &Some(Removal::CleanUp { version: "2.0".into() })));
     // The old copy goes with one Enter. Another choice asks first, and any key but y keeps all.
+    let mut ps_none = fakes(&d, &["fake-norepair"]);
     let ps = fakes(&d, &["fake-separate"]);
     let picked = |keys: Vec<KeyEvent>| drive(&ps, keys, &paths(&d), 0).out.map(|o| o[0].1.removal.clone().unwrap());
     let (down, enter) = (code(KeyCode::Down), code(KeyCode::Enter));
-    let one = |version: &str, left: &str| Some(Removal::One { version: version.into(), left: left.into() });
-    assert_eq!(picked(vec![key('u'), enter]), one("1.0", "2.0"));
-    assert_eq!(picked(vec![key('u'), down, enter, key('y')]), one("2.0", "1.0"));
+    let one =
+        |version: &str, left: &str, repair: Option<&str>| Some(Removal::One { version: version.into(), left: left.into(), repair: repair.map(str::to_string) });
+    assert_eq!(picked(vec![key('u'), enter]), one("1.0", "2.0", Some("2.0")));
+    // Where the copy that stays can't be repaired, the old one asks too.
+    let ps_list = std::mem::take(&mut ps_none);
+    let r = drive(&ps_list, vec![key('u'), enter, key('n'), key('q')], &paths(&d), 0);
+    assert!(r.out.is_none() && r.screens.iter().any(|s| s.contains("uninstall fake-norepair 1.0?")), "{}", r.last());
+    assert_eq!(picked(vec![key('u'), down, enter, key('y')]), one("2.0", "1.0", None));
     assert_eq!(picked(vec![key('u'), down, enter, enter, key('q')]), None);
     assert_eq!(picked(vec![key('u'), down, down, down, enter, key('y')]), Some(Removal::All));
     assert_eq!(picked(vec![key('u'), code(KeyCode::Esc), key('q')]), None);
