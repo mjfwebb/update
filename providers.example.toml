@@ -5,6 +5,9 @@
 # A built-in `update` row updates this program from its GitHub releases; `self_update = false`,
 # above the first [[provider]], leaves it out.
 #
+# A shortcut that is new on the desktop after an install goes to the Recycle Bin. `desktop_icons = true`,
+# above the first [[provider]], leaves it there.
+#
 # Every provider has:
 #   name    the row's name, and the name for `update <name>` (letters, digits, - _ .)
 #   title   what the program is called, for people (default: the name)
@@ -33,6 +36,8 @@
 #                       stop_tasks    scheduled tasks ('\Folder\Task') stopped during an install
 #                                     or uninstall, such as a helper that holds a driver open,
 #                                     and started again after; one not running stays stopped
+#                       copies        "keep" when the program is meant to be installed more than
+#                                     once, so the row doesn't warn about it
 #                       notes, versions, uninstall
 #                                     false turns off the o, v or u key (all on by default)
 #                       notes_url     a fixed release notes link instead of winget's

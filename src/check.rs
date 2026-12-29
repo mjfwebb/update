@@ -1,5 +1,6 @@
 //! What a check finds, and comparing versions.
 
+use crate::copies::{Copies, Removal};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -22,6 +23,8 @@ pub struct Found {
     pub data: Value,
     /// A row of several programs: installed and latest are counts ("16 tools", "3 newer").
     pub counts: bool,
+    /// The program is installed more than once.
+    pub copies: Option<Copies>,
 }
 
 impl Found {
@@ -84,6 +87,22 @@ pub struct Check {
     /// Set by the menu's u key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<Action>,
+    /// See `Found::copies`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copies: Option<Copies>,
+    /// Which copies an uninstall removes, picked from `copies`. None: the only one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removal: Option<Removal>,
+}
+
+/// Where a warning is read, which decides how it names the fix for several copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Menu,
+    /// Text from the command line.
+    Shell,
+    /// The lines of a run, which already does something.
+    Run,
 }
 
 /// What an install does instead of updating.
@@ -147,10 +166,21 @@ impl Check {
         }
     }
 
-    /// The state in words, and the warning after it.
+    /// The check's warning, and the one about several copies with how to fix that.
+    pub fn warnings(&self, place: Place) -> Option<String> {
+        let copies = self.copies.as_ref().filter(|c| !c.quiet).map(|c| match (c.fix().is_some(), place) {
+            (true, Place::Menu) => format!("{} · press u to fix", c.text),
+            (true, Place::Shell) => format!("{} · update {} {} fixes it", c.text, crate::cli::long(crate::cli::Flag::CleanUp), self.name),
+            _ => c.text.clone(),
+        });
+        let all: Vec<String> = self.warning.iter().filter(|w| !w.is_empty()).cloned().chain(copies).collect();
+        (!all.is_empty()).then(|| all.join("; "))
+    }
+
+    /// The state in words, and the warnings after it.
     pub fn status(&self) -> String {
         let s = self.state_text();
-        match self.warning.as_deref().filter(|w| !w.is_empty()) {
+        match self.warnings(Place::Shell) {
             Some(w) => format!("{s} · {w}"),
             None => s,
         }
@@ -244,6 +274,21 @@ pub fn major_warning(installed: &str, latest: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_warn_with_the_fix_of_the_place_unless_they_are_kept() {
+        let copy = |v: &str| crate::copies::Copy { name: "Tool".into(), version: v.into(), folder: Some("one".into()), entry: None };
+        let copies = crate::copies::plan(vec![copy("1"), copy("2")], "a.a", "2", &|_| None);
+        let mut c = Check { name: "tool".into(), warning: Some("close it".into()), copies, ..Default::default() };
+        let at = |c: &Check, p: Place| c.warnings(p).unwrap();
+        assert_eq!(at(&c, Place::Menu), "close it; Tool is installed twice in the same folder · press u to fix");
+        assert!(at(&c, Place::Shell).ends_with("· update --clean-up tool fixes it"));
+        assert!(at(&c, Place::Run).ends_with("in the same folder"));
+        c.copies.as_mut().unwrap().quiet = true;
+        assert_eq!(at(&c, Place::Menu), "close it");
+        c.warning = None;
+        assert_eq!(c.warnings(Place::Menu), None);
+    }
 
     #[test]
     fn a_new_major_version_is_held_unless_any_major() {

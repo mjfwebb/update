@@ -88,6 +88,7 @@ pub fn run_check(p: &dyn Provider) -> Check {
             c.detail = clean(f.detail);
             c.select = !f.skip_select;
             c.counts = f.counts;
+            c.copies = f.copies.map(crate::copies::Copies::sanitized);
             c.data = f.data;
         }
         Ok(Err(e)) => c.error = Some(crate::step::reason(&e)),
@@ -127,6 +128,7 @@ pub struct Entry {
     pub notes: Option<bool>,
     pub versions: Option<bool>,
     pub uninstall: Option<bool>,
+    pub copies: Option<String>,
     #[serde(default)]
     pub close_processes: Vec<String>,
     pub close_folder: Option<String>,
@@ -176,6 +178,8 @@ pub struct Entry {
     pub orphan: bool,
     pub marker: Option<String>,
     pub gate: Option<String>,
+    /// A fake installed twice: "shared", "separate" or "unknown" folders.
+    pub twice: Option<String>,
 }
 
 impl Entry {
@@ -199,6 +203,9 @@ struct ConfigFile {
     /// false leaves out the built-in `update` row (this program).
     #[serde(default = "yes")]
     self_update: bool,
+    /// true leaves the desktop icons that installs add.
+    #[serde(default)]
+    desktop_icons: bool,
     #[serde(default)]
     provider: Vec<Entry>,
 }
@@ -295,6 +302,7 @@ fn kind_reads(kind: &str) -> Option<&'static [&'static str]> {
             "notes_url",
             "versions",
             "uninstall",
+            "copies",
             "close_processes",
             "close_folder",
             "close_label",
@@ -310,9 +318,21 @@ fn kind_reads(kind: &str) -> Option<&'static [&'static str]> {
             &["repo", "asset", "page", "link_regex", "registry_name", "signer", "extra", "stop_processes", "keep_node_version", "notes_url", "any_major"]
         }
         "zip" => &["url", "dir", "exe", "signer", "unsigned_files", "task", "version_regex", "expires_days"],
-        "fake" => {
-            &["installed", "latest", "list", "sleep_ms", "fail_check", "fail_install", "panic_install", "orphan", "marker", "gate", "download_mb", "notes_url"]
-        }
+        "fake" => &[
+            "installed",
+            "latest",
+            "list",
+            "sleep_ms",
+            "fail_check",
+            "fail_install",
+            "panic_install",
+            "orphan",
+            "marker",
+            "gate",
+            "download_mb",
+            "notes_url",
+            "twice",
+        ],
         _ => return None,
     })
 }
@@ -322,16 +342,28 @@ pub fn entries(path: &Path) -> Result<Vec<Entry>> {
     Ok(read(path)?.provider)
 }
 
+/// A list as the program runs it.
+pub struct List {
+    pub ps: Vec<P>,
+    /// Installs may add desktop icons.
+    pub desktop_icons: bool,
+}
+
 /// The providers in `path`, sorted by name, with the built-in `update` row unless the list
 /// turns it off or has a row of that name.
 pub fn load(path: &Path) -> Result<Vec<P>> {
+    Ok(list(path)?.ps)
+}
+
+/// `load`, with the settings at the top of the list that a run needs.
+pub fn list(path: &Path) -> Result<List> {
     let file = read(path)?;
     let mut ps = build_all(path, file.provider)?;
     if file.self_update && !ps.iter().any(|p| p.meta().name == self_update::NAME) {
         ps.push(Arc::new(self_update::SelfUpdate::new()));
         ps.sort_by(|a, b| a.meta().name.cmp(&b.meta().name));
     }
-    Ok(ps)
+    Ok(List { ps, desktop_icons: file.desktop_icons })
 }
 
 fn build_all(path: &Path, mut entries: Vec<Entry>) -> Result<Vec<P>> {

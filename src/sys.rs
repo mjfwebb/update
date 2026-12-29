@@ -254,6 +254,40 @@ pub const UNINSTALL_WOW: &str = r"Software\WOW6432Node\Microsoft\Windows\Current
 
 /// The installed programs whose display name matches `re`, from the per-user and machine lists.
 pub fn installed_programs(re: &regex::Regex, user: bool, machine: bool) -> Vec<Installed> {
+    let named = entries_named(user, machine, &|name| re.is_match(name));
+    named.into_iter().map(|e| Installed { name: e.name, version: e.version }).collect()
+}
+
+/// One entry of Windows' list of installed programs, as the registry has it.
+#[derive(Debug, Clone)]
+pub struct UninstallEntry {
+    /// The entry's registry key: a product code for an MSI.
+    pub key: String,
+    /// Where the key is, which tells apart two of one name (the 32-bit list has its own).
+    pub place: String,
+    /// Installed for this user alone.
+    pub user: bool,
+    pub name: String,
+    pub version: String,
+    /// Where it says it is installed; many entries don't.
+    pub folder: Option<String>,
+    pub msi: bool,
+}
+
+/// Every named entry of the per-user and machine lists.
+pub fn uninstall_entries(user: bool, machine: bool) -> Vec<UninstallEntry> {
+    entries_named(user, machine, &|_| true)
+}
+
+/// The entry at a place, as `UninstallEntry` has it.
+pub fn uninstall_entry(place: &str) -> Option<UninstallEntry> {
+    let (hive, path) = place.split_once('\\')?;
+    let (path, key) = path.rsplit_once('\\')?;
+    let hive = if hive == "HKCU" { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE };
+    read_entry(&RegKey::predef(hive).open_subkey(path).ok()?, hive, path, key.to_string(), &|_| true)
+}
+
+fn entries_named(user: bool, machine: bool, wanted: &dyn Fn(&str) -> bool) -> Vec<UninstallEntry> {
     let mut found = Vec::new();
     let mut places = Vec::new();
     if user {
@@ -265,15 +299,246 @@ pub fn installed_programs(re: &regex::Regex, user: bool, machine: bool) -> Vec<I
     }
     for (hive, path) in places {
         let Ok(root) = RegKey::predef(hive).open_subkey(path) else { continue };
-        for k in root.enum_keys().flatten() {
-            let Ok(sub) = root.open_subkey(&k) else { continue };
-            let Ok(name) = sub.get_value::<String, _>("DisplayName") else { continue };
-            if re.is_match(&name) {
-                found.push(Installed { name, version: sub.get_value::<String, _>("DisplayVersion").unwrap_or_default() });
+        found.extend(root.enum_keys().flatten().filter_map(|k| read_entry(&root, hive, path, k, wanted)));
+    }
+    found
+}
+
+/// The entry `key` of a list, when it has a name that is `wanted`: only then is the rest read.
+fn read_entry(root: &RegKey, hive: winreg::HKEY, path: &str, key: String, wanted: &dyn Fn(&str) -> bool) -> Option<UninstallEntry> {
+    let sub = root.open_subkey(&key).ok()?;
+    let name = sub.get_value::<String, _>("DisplayName").ok().filter(|n| wanted(n))?;
+    Some(UninstallEntry {
+        name,
+        version: sub.get_value::<String, _>("DisplayVersion").unwrap_or_default(),
+        folder: sub.get_value::<String, _>("InstallLocation").ok().map(|f| f.trim().trim_matches('"').to_string()).filter(|f| !f.is_empty()),
+        msi: sub.get_value::<u32, _>("WindowsInstaller").is_ok_and(|n| n == 1),
+        user: hive == HKEY_CURRENT_USER,
+        place: format!(r"{}\{path}\{key}", if hive == HKEY_CURRENT_USER { "HKCU" } else { "HKLM" }),
+        key,
+    })
+}
+
+/// The one folder an entry's program is in, by its true path (variables, short names and links
+/// resolved), so two can be compared. None when Windows doesn't say, or names several.
+pub fn entry_folder(e: &UninstallEntry) -> Option<String> {
+    let said = match &e.folder {
+        Some(f) => vec![expand_env(f)],
+        None if e.msi => msi_folders(&e.key),
+        None => Vec::new(),
+    };
+    program_folder(said.iter().filter_map(|f| true_path(Path::new(f))).collect(), &common_places())
+}
+
+/// Folders where many programs put files, so being there says nothing of where a program is.
+struct CommonPlaces {
+    /// Nothing under these is a program's own folder.
+    under: Vec<String>,
+    /// These hold programs' folders and are none themselves.
+    roots: Vec<String>,
+}
+
+fn common_places() -> CommonPlaces {
+    let all = |v: &[&str]| v.iter().map(|p| expand_env(p)).filter(|p| !p.contains('%')).map(|p| normalize(Path::new(&p))).collect();
+    CommonPlaces {
+        under: all(&[
+            "%SystemRoot%",
+            "%ProgramData%",
+            "%PUBLIC%",
+            r"%APPDATA%\Microsoft",
+            r"%USERPROFILE%\Desktop",
+            "%CommonProgramFiles%",
+            "%CommonProgramFiles(x86)%",
+        ]),
+        roots: all(&["%SystemDrive%", "%ProgramFiles%", "%ProgramFiles(x86)%", "%USERPROFILE%", "%APPDATA%", "%LOCALAPPDATA%", r"%LOCALAPPDATA%\Programs"]),
+    }
+}
+
+/// Of the folders a program has files in, the one that holds the others, once the common ones
+/// are left out.
+fn program_folder(folders: Vec<String>, common: &CommonPlaces) -> Option<String> {
+    let inside = |f: &str, of: &str| f.strip_prefix(of).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'));
+    let own: Vec<(String, String)> = folders
+        .into_iter()
+        .map(|f| (normalize(Path::new(&f)), f))
+        .filter(|(n, _)| !common.under.iter().any(|c| inside(n, c)) && !common.roots.contains(n) && n.contains('\\'))
+        .collect();
+    let top = own.iter().min_by_key(|(n, _)| n.len())?;
+    own.iter().all(|(n, _)| inside(n, &top.0)).then(|| top.1.trim_end_matches('\\').to_string())
+}
+
+fn true_path(p: &Path) -> Option<String> {
+    // A relative path would be read against this program's own folder.
+    let full = p.is_absolute().then(|| std::fs::canonicalize(p).ok())??;
+    let s = full.to_string_lossy().into_owned();
+    Some(s.strip_prefix(r"\\?\").filter(|s| !s.starts_with("UNC")).map(str::to_string).unwrap_or(s))
+}
+
+/// Whether a file is a program, and not the uninstaller, which can stay behind alone.
+pub fn is_program(file: &Path) -> bool {
+    let name = file.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    name.ends_with(".exe") && !name.starts_with("unins")
+}
+
+/// The architecture of the programs in a folder, as winget names it. None when they differ, or
+/// there are none.
+pub fn architecture(folder: &Path) -> Option<&'static str> {
+    let programs = std::fs::read_dir(folder).ok()?.flatten().map(|f| f.path()).filter(|f| is_program(f));
+    let mut found: Vec<Option<&'static str>> = programs.map(|f| machine(&f)).collect();
+    found.dedup();
+    if let [one] = found[..] { one } else { None }
+}
+
+/// The machine an .exe is built for, from its header.
+fn machine(exe: &Path) -> Option<&'static str> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(exe).ok()?;
+    let (mut at, mut head) = ([0; 4], [0; 6]);
+    f.seek(SeekFrom::Start(0x3c)).ok()?;
+    f.read_exact(&mut at).ok()?;
+    f.seek(SeekFrom::Start(u32::from_le_bytes(at).into())).ok()?;
+    f.read_exact(&mut head).ok()?;
+    match (&head[..4], u16::from_le_bytes([head[4], head[5]])) {
+        (b"PE\0\0", 0x014c) => Some("x86"),
+        (b"PE\0\0", 0x8664) => Some("x64"),
+        (b"PE\0\0", 0xaa64) => Some("arm64"),
+        _ => None,
+    }
+}
+
+/// The Start menu's shortcuts, of all users and of this one, that name `folder`.
+pub fn start_menu_shortcuts(folder: &str) -> Vec<String> {
+    let menus = [r"%ProgramData%\Microsoft\Windows\Start Menu", r"%APPDATA%\Microsoft\Windows\Start Menu"];
+    let links = menus.iter().flat_map(|m| files_under(Path::new(&expand_env(m))));
+    let mut found: Vec<String> = links
+        .filter(|(f, size)| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) && *size < 1 << 20)
+        .filter(|(f, _)| std::fs::read(f).is_ok_and(|b| names_folder(&b, folder)))
+        .map(|(f, _)| f.to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Whether a shortcut file holds a path in `folder`. It has its target as text, in the PC's
+/// 8-bit letters, in UTF-16 or in both.
+fn names_folder(link: &[u8], folder: &str) -> bool {
+    let want = format!("{}\\", folder.trim_end_matches('\\')).to_lowercase();
+    let wide = |b: &[u8]| String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()).to_lowercase();
+    // A UTF-16 text can start at an odd byte.
+    String::from_utf8_lossy(link).to_lowercase().contains(&want) || (0..2).any(|i| link.get(i..).is_some_and(|b| wide(b).contains(&want)))
+}
+
+/// This user's desktop, wherever OneDrive or a policy put it, and the one all users share.
+pub fn desktops() -> Vec<PathBuf> {
+    use windows_sys::Win32::UI::Shell::{CSIDL_COMMON_DESKTOPDIRECTORY, CSIDL_DESKTOPDIRECTORY, SHGetFolderPathW};
+    let path = |id: u32| {
+        // The size the call writes at most. The newer SHGetKnownFolderPath gives a string to free,
+        // with a function whose DLL would then load at every start of this program.
+        let mut buf = [0u16; 260];
+        // SAFETY: the buffer has the length the call asks for, and lives until it returns.
+        let ok = unsafe { SHGetFolderPathW(std::ptr::null_mut(), id as i32, std::ptr::null_mut(), 0, buf.as_mut_ptr()) } == 0;
+        let len = buf.iter().position(|c| *c == 0).filter(|n| ok && *n > 0)?;
+        Some(PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&buf[..len])))
+    };
+    [CSIDL_DESKTOPDIRECTORY, CSIDL_COMMON_DESKTOPDIRECTORY].into_iter().filter_map(path).collect()
+}
+
+/// Moves a file to the Recycle Bin, without a question or a UAC prompt. Where Windows keeps none
+/// (a network folder, or a bin turned off) the file is deleted.
+pub fn recycle(file: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::UI::Shell::*;
+    // A list of paths, which an empty one ends.
+    let mut from = wide(&file.to_string_lossy());
+    from.push(0);
+    // SAFETY: the struct is zeroed plain data, and the list it points to lives until the call
+    // returns.
+    let code = unsafe {
+        let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.as_ptr();
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16;
+        SHFileOperationW(&mut op)
+    };
+    // It can return 0 with the file still there.
+    if code == 0 && !file.exists() { Ok(()) } else { Err(std::io::Error::other(format!("Windows didn't remove it (code {code})"))) }
+}
+
+/// Every file under a folder with its size, to see whether something changed it. Links to other
+/// folders are not followed.
+pub fn files_under(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => dirs.push(e.path()),
+                _ => found.push((e.path(), e.metadata().map(|m| m.len()).unwrap_or(0))),
             }
         }
     }
+    found.sort();
     found
+}
+
+/// The folders an MSI put files in, from Windows Installer's own records: its entry in the list
+/// of programs often names none.
+pub fn msi_folders(product_code: &str) -> Vec<String> {
+    let Some(product) = packed_guid(product_code) else { return Vec::new() };
+    let mut found = std::collections::BTreeSet::new();
+    let data = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData";
+    let Ok(users) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(data) else { return Vec::new() };
+    for user in users.enum_keys().flatten() {
+        if users.open_subkey(format!(r"{user}\Products\{product}")).is_err() {
+            continue;
+        }
+        let Ok(components) = users.open_subkey(format!(r"{user}\Components")) else { continue };
+        for c in components.enum_keys().flatten() {
+            let Ok(path) = components.open_subkey(&c).and_then(|k| k.get_value::<String, _>(&product)) else { continue };
+            found.extend(component_folder(&path));
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// "{23170F69-40C1-2702-2606-000001000000}" as Windows Installer's records spell it,
+/// "96F071321C0420726260000010000000": the first three parts back to front, then each pair.
+fn packed_guid(code: &str) -> Option<String> {
+    let parts: Vec<&str> = code.strip_prefix('{')?.strip_suffix('}')?.split('-').collect();
+    if parts.iter().map(|p| p.len()).ne([8, 4, 4, 4, 12]) || !parts.iter().all(|p| p.chars().all(|c| c.is_ascii_hexdigit())) {
+        return None;
+    }
+    let back = |s: &str| s.chars().rev().collect::<String>();
+    let start = parts[..3].iter().map(|p| back(p)).collect::<String>();
+    let end = parts[3..].concat().as_bytes().chunks(2).map(|b| back(&String::from_utf8_lossy(b))).collect::<String>();
+    Some((start + &end).to_uppercase())
+}
+
+/// The folder of a component's path. A registry component ("21:\Software\...") has none. A ? marks
+/// a file that programs share: "C:\?WINDOWS\system32\x.dll", or in place of the colon.
+fn component_folder(path: &str) -> Option<String> {
+    let b = path.as_bytes();
+    if b.len() < 4 || !b[0].is_ascii_alphabetic() || !matches!(b[1], b':' | b'?') || b[2] != b'\\' {
+        return None;
+    }
+    let rest = path[3..].trim_start_matches('?');
+    let (folder, _) = rest.rsplit_once('\\')?;
+    Some(format!(r"{}:\{folder}", &path[..1]))
+}
+
+/// The files Windows deletes at its next start, because they were in use when an uninstaller
+/// removed them.
+pub fn deleted_at_restart() -> Vec<String> {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager")
+        .and_then(|k| k.get_value::<Vec<String>, _>("PendingFileRenameOperations"))
+        .map(|v| pending_deletes(&v))
+        .unwrap_or_default()
+}
+
+/// Of pairs (a file, its new name), the files with no new name.
+fn pending_deletes(pairs: &[String]) -> Vec<String> {
+    let path = |s: &String| s.split_once(r"\??\").map(|(_, p)| p.to_string());
+    pairs.chunks(2).filter(|p| p.get(1).is_none_or(|to| to.is_empty())).filter_map(|p| path(&p[0])).collect()
 }
 
 /// A string value from `HKLM\...\Key\Value` or `HKCU\...`.
@@ -678,6 +943,118 @@ fn authenticode(file: &Path, revocation: bool) -> Result<(i32, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_msis_folders_come_from_its_components() {
+        // 7-Zip 26.06's product code, and its key as the registry had it.
+        assert_eq!(packed_guid("{23170F69-40C1-2702-2606-000001000000}").as_deref(), Some("96F071321C0420726260000010000000"));
+        for bad in ["7-Zip", "{23170F69-40C1-2702-2606}", "{2317éF9-40C1-2702-2606-000001000000}"] {
+            assert_eq!(packed_guid(bad), None, "{bad}");
+        }
+        assert_eq!(component_folder(r"C:\Program Files\7-Zip\7z.dll").as_deref(), Some(r"C:\Program Files\7-Zip"));
+        // As this kind of record really looks, and as Microsoft's documentation has it.
+        assert_eq!(component_folder(r"C:\?WINDOWS\SysWOW64\vccorlib120.dll").as_deref(), Some(r"C:\WINDOWS\SysWOW64"));
+        assert_eq!(component_folder(r"C?\Shared\x.dll").as_deref(), Some(r"C:\Shared"));
+        for none in [r"21:\Software\7-Zip\Path", r"C:\x.dll", "", "C:"] {
+            assert_eq!(component_folder(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn a_folder_spelled_two_ways_is_one_folder() {
+        let d = TempDir(Some(temp().join(format!("update-true-path-{}", std::process::id()))));
+        let dir = d.0.clone().unwrap();
+        std::fs::create_dir_all(dir.join("Tool")).unwrap();
+        let entry = |f: &str| UninstallEntry {
+            key: String::new(),
+            place: String::new(),
+            user: false,
+            name: String::new(),
+            version: String::new(),
+            folder: Some(f.into()),
+            msi: false,
+        };
+        let plain = entry_folder(&entry(&dir.join("Tool").to_string_lossy())).unwrap();
+        assert!(!plain.starts_with(r"\\?\") && plain.ends_with("Tool"), "{plain:?}");
+        let other = dir.join("x").join("..").join("TOOL").to_string_lossy().to_uppercase() + r"\";
+        assert_eq!(entry_folder(&entry(&other)).as_deref(), Some(plain.as_str()));
+        assert_eq!(entry_folder(&entry("%SystemRoot%")), None, "a variable is expanded, and Windows' folder is no program's");
+        assert_eq!(entry_folder(&entry(&dir.join("gone").to_string_lossy())), None);
+        assert_eq!(entry_folder(&entry("src")), None, "a relative path says nothing");
+        // Every file counts, however deep.
+        std::fs::create_dir_all(dir.join(r"Tool\a\b")).unwrap();
+        std::fs::File::create(dir.join(r"Tool\a\b\f")).unwrap();
+        assert_eq!(files_under(&dir.join("Tool")), [(dir.join(r"Tool\a\b\f"), 0)]);
+        assert!(files_under(&dir.join("gone")).is_empty());
+    }
+
+    #[test]
+    fn a_programs_folder_is_the_one_that_holds_its_files_or_none() {
+        let v = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let common = CommonPlaces { under: v(&[r"c:\windows", r"c:\programdata"]), roots: v(&["c:", r"c:\program files"]) };
+        let of = |p: &[&str]| program_folder(v(p), &common);
+        let tool = Some(r"C:\Program Files\Tool".to_string());
+        assert_eq!(of(&[r"C:\Program Files\Tool\Lang", r"C:\Program Files\Tool\"]), tool);
+        // Files in places all programs share say nothing.
+        assert_eq!(of(&[r"C:\WINDOWS\Fonts", r"C:\ProgramData\Start Menu\Tool", r"C:\Program Files", r"C:\", r"C:\Program Files\Tool"]), tool);
+        assert_eq!(of(&[r"C:\Program Files\Tool", r"C:\Program Files\Tool 2"]), None, "which of two is it?");
+        for none in [&[][..], &[r"C:\Windows\System32"], &[r"C:\"], &[r"C:\Program Files\"]] {
+            assert_eq!(of(none), None, "{none:?}");
+        }
+        assert_eq!(of(&[r"C:\Windows Kits"]).as_deref(), Some(r"C:\Windows Kits"));
+        // This PC's own places: each variable is one Windows sets.
+        assert!(common_places().under.len() >= 6 && common_places().roots.len() >= 6);
+    }
+
+    #[test]
+    fn a_shortcut_names_its_folder_in_either_text() {
+        let path = r"C:\Program Files\Tool\tool.exe";
+        let wide: Vec<u8> = path.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for link in [path.as_bytes().to_vec(), wide.clone(), [vec![1], wide].concat()] {
+            assert!(names_folder(&link, r"c:\program files\tool"));
+            assert!(!names_folder(&link, r"C:\Program Files\Too") && !names_folder(&link, r"C:\Program Files (x86)\Tool"));
+        }
+        assert!(!names_folder(&[], r"C:\x"));
+    }
+
+    #[test]
+    fn a_folder_has_the_architecture_all_its_programs_share() {
+        let d = std::env::temp_dir().join(format!("update-arch-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let exe = |name: &str, machine: u16| {
+            let mut b = vec![0; 0x46];
+            b[0x3c] = 0x40;
+            b[0x40..0x44].copy_from_slice(b"PE\0\0");
+            b[0x44..].copy_from_slice(&machine.to_le_bytes());
+            std::fs::write(d.join(name), b).unwrap();
+        };
+        // An uninstaller is 32-bit whatever it uninstalls.
+        exe("unins000.exe", 0x014c);
+        assert_eq!(architecture(&d), None);
+        exe("a.exe", 0x8664);
+        exe("b.exe", 0x8664);
+        assert_eq!(architecture(&d), Some("x64"));
+        exe("c.exe", 0x014c);
+        assert_eq!(architecture(&d), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_entry_is_found_again_at_its_place() {
+        // This PC's own list, whatever is in it.
+        for e in uninstall_entries(true, true) {
+            let again = uninstall_entry(&e.place).unwrap_or_else(|| panic!("{} is gone", e.place));
+            assert_eq!((again.place, again.key, again.name, again.msi, again.user), (e.place, e.key, e.name, e.msi, e.user));
+        }
+        assert!(uninstall_entry("HKCU").is_none() && uninstall_entry(&format!(r"HKCU\{UNINSTALL}\no such entry")).is_none());
+    }
+
+    #[test]
+    fn only_a_file_with_no_new_name_is_deleted_at_restart() {
+        // A move, a delete, and a delete whose empty name the registry read dropped at the end.
+        let v = [r"\??\C:\a", r"!\??\C:\b", r"\??\C:\7-Zip\7-zip.dll", "", r"*1\??\C:\c"].map(String::from);
+        assert_eq!(pending_deletes(&v), [r"C:\7-Zip\7-zip.dll", r"C:\c"]);
+    }
 
     #[test]
     fn a_temp_folder_goes_on_an_error_unless_kept() {

@@ -174,6 +174,7 @@ pub fn run_all<'f>(config: &Path, words: &[String], opts: &run::Opts, io: Io<'_,
     if let [word] = words {
         return run(config, word, opts, io);
     }
+    let opts = &run::Opts { desktop: opts.desktop.as_ref().map(crate::desktop::Desktop::from_now), ..opts.clone() };
     let Io { search, mut choose, next_key, tool, say } = io;
     let mut one = |word: &str, say: &mut (dyn FnMut(String) + 'f)| {
         run_one(config, word, opts, Io { search, choose: choose.as_deref_mut(), next_key: &mut *next_key, tool, say })
@@ -242,7 +243,13 @@ fn versioned(word: &str) -> Result<(&str, Option<&str>)> {
 fn run_one(config: &Path, word: &str, opts: &run::Opts, io: Io) -> Result<End> {
     let (word, version) = versioned(word)?;
     if let Some((tool, pkg)) = install_tool::of(word) {
-        return install_tool::install(config, tool, pkg, version, crate::sys::is_elevated(), io.tool, io.say).map(End::code);
+        let desktop = opts.desktop.as_ref().map(crate::desktop::Desktop::from_now);
+        let r = install_tool::install(config, tool, pkg, version, crate::sys::is_elevated(), io.tool, io.say);
+        if let Some(desktop) = desktop {
+            let (gone, stayed) = desktop.remove_new();
+            gone.into_iter().chain(stayed).for_each(&mut *io.say);
+        }
+        return r.map(End::code);
     }
     let shown = term::sanitize(word);
     (io.say)(format!("Looking for {shown}..."));

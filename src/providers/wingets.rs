@@ -2,6 +2,7 @@
 
 use super::{Entry, Meta, Provider};
 use crate::check::{self, Check, Found};
+use crate::copies::Removal;
 use crate::{step, sys, winget};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
@@ -17,6 +18,11 @@ pub struct Winget {
     notes: bool,
     versions: bool,
     uninstall: bool,
+    /// Uninstalling and installing the program leaves it as it was: nothing in the row says that
+    /// its install needs more than winget's own.
+    plain_install: bool,
+    /// Several copies are wanted, so they are no warning.
+    keep_copies: bool,
     notes_url: Option<String>,
     close: Close,
     keep_line: Option<super::keep_line::KeepLine>,
@@ -86,12 +92,25 @@ impl Winget {
             notes: e.notes.unwrap_or(true),
             versions: e.versions.unwrap_or(true),
             uninstall: e.uninstall.unwrap_or(true),
+            plain_install: e.extra.is_empty() && e.verb.is_none() && e.keep_line_in.is_none(),
+            keep_copies: match e.copies.as_deref() {
+                None => false,
+                Some("keep") => true,
+                Some(v) => bail!("{}: copies is \"keep\" or left out, not {v:?}", e.name),
+            },
             notes_url: e.notes_url.clone(),
             close: Close::new(e),
             keep_line: super::keep_line::KeepLine::new(e)?,
             stop_tasks: e.stop_tasks.clone(),
             id,
         })
+    }
+}
+
+impl Winget {
+    /// Whether the row's settings leave room for a removal of copies.
+    fn may(&self, r: &Removal) -> bool {
+        self.uninstall && (self.plain_install || !r.installs())
     }
 }
 
@@ -117,9 +136,13 @@ impl Provider for Winget {
                 f.hold_major(self.any_major);
                 f
             }
-            None => winget::check(&self.id, self.any_major)?,
+            None => winget::check(&self.id, self.any_major, self.plain_install)?,
         };
         self.close.warn(&mut f);
+        if let Some(c) = &mut f.copies {
+            c.quiet = self.keep_copies;
+            c.choices.retain(|x| self.may(&x.removal));
+        }
         Ok(f)
     }
 
@@ -151,8 +174,18 @@ impl Provider for Winget {
     fn has_uninstall(&self) -> bool {
         self.uninstall
     }
-    fn uninstall(&self, _c: &Check) -> Result<()> {
-        crate::tasks::stopped_around(&self.stop_tasks, || winget::uninstall(&self.id))
+    fn uninstall(&self, c: &Check) -> Result<()> {
+        let Some(removal) = &c.removal else {
+            return crate::tasks::stopped_around(&self.stop_tasks, || winget::uninstall(&self.id));
+        };
+        if !self.may(removal) {
+            bail!("the list's settings for {} don't allow that, so nothing was removed", self.meta.name);
+        }
+        // It installs again, so what blocks an install stops it before anything is removed.
+        if removal.installs() {
+            self.close.step()?;
+        }
+        crate::tasks::stopped_around(&self.stop_tasks, || winget::remove_copies(&self.id, removal, c.latest.as_deref().unwrap_or_default(), self.plain_install))
     }
 }
 
@@ -237,6 +270,30 @@ fn gone_text(id: &str, t: &[winget::Package]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_is_keep_or_an_error() {
+        let e = |v: &str| Entry { name: "x".into(), kind: "winget".into(), id: Some("a.b".into()), copies: Some(v.into()), ..Default::default() };
+        assert!(Winget::new(&e("keep")).unwrap().keep_copies);
+        assert!(Winget::new(&e("kept")).err().unwrap().to_string().contains("not \"kept\""));
+    }
+
+    #[test]
+    fn a_row_with_an_install_of_its_own_is_never_cleaned_up() {
+        let e = Entry { name: "x".into(), kind: "winget".into(), id: Some("a.b".into()), ..Default::default() };
+        let one = Removal::One { version: "1".into(), left: "2".into(), repair: None };
+        let repair = Removal::One { version: "1".into(), left: "2".into(), repair: Some(crate::copies::Repair { version: "2".into(), args: Vec::new() }) };
+        let may = |e: Entry| {
+            let w = Winget::new(&e).unwrap();
+            [w.may(&Removal::CleanUp { version: "2".into() }), w.may(&repair), w.may(&one), w.may(&Removal::All)]
+        };
+        assert_eq!(may(e.clone()), [true; 4]);
+        assert_eq!(may(Entry { extra: vec!["-u".into()], ..e.clone() }), [false, false, true, true]);
+        assert_eq!(may(Entry { verb: Some("install".into()), ..e.clone() }), [false, false, true, true]);
+        let kept = Entry { keep_line_in: Some(r"C:\x\*.cfg".into()), keep_line: Some("^a".into()), ..e.clone() };
+        assert_eq!(may(kept), [false, false, true, true]);
+        assert_eq!(may(Entry { uninstall: Some(false), ..e }), [false; 4]);
+    }
 
     #[test]
     fn a_group_takes_its_ids_in_any_case_and_its_patterns() {

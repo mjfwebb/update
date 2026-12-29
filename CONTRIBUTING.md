@@ -13,7 +13,7 @@ pwsh -File install.ps1
 
 `install.ps1` builds `update.exe` into `~\bin`; Rust changes need it again. CI runs `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` (debug and release), `cargo test --locked` and `cargo deny check`, on `main` and on every pull request except one that changes only top-level Markdown and `docs/` files that no code or test reads.
 
-Unit tests drive the menu with scripted keys and fake providers (a kind that exists only in debug builds); parsers are checked against real tool output. `tests/run.rs` runs the built program end to end. No test changes a real program. `cargo test -- --ignored` also downloads nvm-windows' setup and checks its signature, stops and starts scheduled tasks of its own (under `\update-test\`, removed after), and adds and removes an entry in your start-at-sign-in list.
+Unit tests drive the menu with scripted keys and fake providers (a kind that exists only in debug builds); parsers are checked against real tool output. `tests/run.rs` runs the built program end to end. No test changes a real program. `cargo test -- --ignored` also downloads nvm-windows' setup and checks its signature, stops and starts scheduled tasks of its own (under `\update-test\`, removed after), adds and removes an entry in your start-at-sign-in list, and puts an empty shortcut in the Recycle Bin.
 
 `fuzz/` feeds random bytes to the parsers of other programs' output and the progress bars drawn from it (`src/providers/fuzz.rs`), which must never panic. It needs nightly, [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), and, on Windows, the folder that holds Visual Studio's `clang_rt.asan_dynamic-x86_64.dll` on PATH: `cargo +nightly fuzz run tool_output -- -max_total_time=300`.
 
@@ -28,7 +28,8 @@ The README's `docs/demo.avif` (and `docs/demo.gif`, for a browser without AVIF) 
 - `src/menu/looks.txt`: every line of the menu's screens with its colours. A test compares it; after a change of the look that is meant, run `every_screen_keeps_its_look` with `UPDATE_LOOKS=1` and read the file's diff
 - `src/tool.rs`: programs, PATH, HTTP; `src/sys.rs`: registry, processes, signatures, UAC; `src/tasks.rs`: scheduled tasks stopped around an install
 - `src/discover.rs`: `--discover`; `src/install_new.rs`: `--install`, and `src/install_tool.rs` its `<tool>:<package>` words; `src/menu/pick.rs`: the picker of both
-- `src/winget.rs`, `src/delivery.rs` (download progress), `src/tab.rs` (finding the menu's tab), `src/versions.rs` (saved version lists), `src/state.rs` (the files kept between runs), `src/startup.rs` (start-at-sign-in choices kept across updates)
+- `src/copies.rs`: a program installed more than once, and cleaning that up
+- `src/winget.rs`, `src/delivery.rs` (download progress), `src/tab.rs` (finding the menu's tab), `src/versions.rs` (saved version lists), `src/state.rs` (the files kept between runs), `src/startup.rs` (start-at-sign-in choices kept across updates), `src/desktop.rs` (no new desktop icons)
 - `src/providers/`: the kinds; `self_update.rs` is the built-in `update` row, `keep_line.rs` carries a config line into a new major version's config, and `fuzz.rs` is the fuzz targets' entry
 - `src/guards.rs`: tests that read the source for the rules in [`docs/audits.md`](docs/audits.md)
 

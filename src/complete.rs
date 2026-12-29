@@ -30,7 +30,7 @@ pub fn candidates(names: &[String], typed: &[String], current: &str) -> Vec<Stri
             }
             None => out.extend(cli::FLAGS.iter().map(|(f, n)| (*f, n[0])).filter(|(f, _)| *f != Flag::Print).map(|(_, n)| n)),
         }
-    } else if cmd.is_none() || (cmd == Some(Flag::Versions) && named == 0) {
+    } else if cmd.is_none() || (matches!(cmd, Some(Flag::Versions | Flag::CleanUp)) && named == 0) {
         out.extend(names.iter().map(String::as_str));
     }
     let lower = current.to_lowercase();
@@ -85,7 +85,7 @@ mod tests {
     fn flags_are_offered_where_they_can_go() {
         let names = v(&["acme", "acorn"]);
         let all = candidates(&names, &[], "--");
-        assert_eq!(all, v(&["--all", "--list", "--versions", "--install", "--discover", "--completions", "--force", "--version", "--help"]));
+        assert_eq!(all, v(&["--all", "--list", "--versions", "--install", "--clean-up", "--discover", "--completions", "--force", "--version", "--help"]));
         assert_eq!(candidates(&names, &v(&["acme"]), "-"), v(&["--force", "--versions"]));
         assert_eq!(candidates(&names, &v(&["acme", "acorn"]), "-"), v(&["--force"]));
         assert_eq!(candidates(&names, &v(&["--force"]), "-"), Vec::<String>::new());
@@ -95,6 +95,8 @@ mod tests {
         assert_eq!(candidates(&names, &v(&["--discover"]), "-"), v(&["--print"]));
         assert_eq!(candidates(&names, &v(&["--versions"]), "a"), names);
         assert_eq!(candidates(&names, &v(&["--versions", "acme"]), ""), Vec::<String>::new());
+        assert_eq!(candidates(&names, &v(&["--clean-up"]), "a"), names);
+        assert_eq!(candidates(&names, &v(&["--clean-up", "acme"]), ""), Vec::<String>::new());
         assert_eq!(candidates(&names, &v(&["--install"]), "a"), Vec::<String>::new(), "--install takes a program the list lacks");
         assert_eq!(candidates(&names, &v(&["--completions"]), "p"), v(&["powershell"]));
     }
