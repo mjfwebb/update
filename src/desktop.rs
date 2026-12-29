@@ -2,14 +2,15 @@
 //! `desktop_icons = true`. Installers have no common switch for it, so the desktop is compared
 //! before and after.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// The desktops to keep as they were, and how an icon goes from them.
 #[derive(Clone)]
 pub struct Desktop {
-    folders: Vec<PathBuf>,
+    /// None: this PC's, looked up only when something is installed.
+    folders: Option<Vec<PathBuf>>,
     remove: fn(&Path) -> std::io::Result<()>,
     before: Option<Rc<Before>>,
 }
@@ -18,19 +19,22 @@ struct Before {
     /// The shortcuts of each desktop that could be read. One that couldn't is left out: all its
     /// icons would look new later.
     had: Vec<(PathBuf, Vec<PathBuf>)>,
+    /// One of those was gone at a look, so new ones stay from then on: a new one can be that icon
+    /// under another name ("App 3.1" to "App 3.2"), also after the old name has come back.
+    moved: Cell<bool>,
     /// New ones that couldn't be removed, which are said once.
     stuck: RefCell<Vec<PathBuf>>,
 }
 
 impl Desktop {
     pub fn new(folders: Vec<PathBuf>, remove: fn(&Path) -> std::io::Result<()>) -> Desktop {
-        Desktop { folders, remove, before: None }
+        Desktop { folders: Some(folders), remove, before: None }
     }
 
     /// This user's desktop and the one all users share. An icon goes to the Recycle Bin, as one
     /// the user makes during an install looks the same as the installer's.
     pub fn of_this_pc() -> Desktop {
-        Desktop::new(crate::sys::desktops(), crate::sys::recycle)
+        Desktop { folders: None, remove: crate::sys::recycle, before: None }
     }
 
     /// The desktops with the icons they have now, which stay. Taken once for all the installs of
@@ -38,8 +42,9 @@ impl Desktop {
     /// during the next install. One that has its icons already keeps those.
     pub fn from_now(&self) -> Desktop {
         let now = || {
-            let had = self.folders.iter().filter_map(|d| Some((d.clone(), shortcuts(d).ok()?))).collect();
-            Rc::new(Before { had, stuck: RefCell::default() })
+            let folders = self.folders.clone().unwrap_or_else(crate::sys::desktops);
+            let had = folders.into_iter().filter_map(|d| shortcuts(&d).ok().map(|had| (d, had))).collect();
+            Rc::new(Before { had, moved: Cell::default(), stuck: RefCell::default() })
         };
         Desktop { before: Some(self.before.clone().unwrap_or_else(now)), ..self.clone() }
     }
@@ -49,7 +54,7 @@ impl Desktop {
     pub fn remove_new(&self) -> (Option<String>, Option<String>) {
         let Some(before) = &self.before else { return (None, None) };
         let mut stuck = before.stuck.borrow_mut();
-        let new = new_icons(&before.had).into_iter().filter(|f| !stuck.contains(f));
+        let new = before.new_icons().into_iter().filter(|f| !stuck.contains(f));
         let (gone, stayed): (Vec<_>, Vec<_>) = new.partition(|f| (self.remove)(f).is_ok());
         let names =
             |v: &[PathBuf]| v.iter().map(|f| crate::term::sanitize(&f.file_stem().unwrap_or_default().to_string_lossy())).collect::<Vec<_>>().join(", ");
@@ -62,19 +67,23 @@ impl Desktop {
     }
 }
 
-/// The icons there are now and weren't before. None when one that was there is gone: a new one
-/// can then be that icon under another name ("App 3.1" to "App 3.2"), which the user has kept.
-fn new_icons(before: &[(PathBuf, Vec<PathBuf>)]) -> Vec<PathBuf> {
-    let mut new = Vec::new();
-    for (dir, had) in before {
-        let Ok(now) = shortcuts(dir) else { return Vec::new() };
-        if had.iter().any(|f| !now.contains(f)) {
+impl Before {
+    /// The icons there are now and weren't before, or none once one that was there is gone.
+    fn new_icons(&self) -> Vec<PathBuf> {
+        let mut new = Vec::new();
+        for (dir, had) in &self.had {
+            let Ok(now) = shortcuts(dir) else { return Vec::new() };
+            if had.iter().any(|f| !now.contains(f)) {
+                self.moved.set(true);
+            }
+            new.extend(now.into_iter().filter(|f| !had.contains(f)));
+        }
+        if self.moved.get() {
             return Vec::new();
         }
-        new.extend(now.into_iter().filter(|f| !had.contains(f)));
+        new.sort();
+        new
     }
-    new.sort();
-    new
 }
 
 /// An error when any entry can't be read, so the list is never a part of what is there.
@@ -94,6 +103,12 @@ fn shortcuts(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 mod tests {
     use super::*;
 
+    impl Desktop {
+        fn folders(&self) -> &[PathBuf] {
+            self.folders.as_deref().unwrap()
+        }
+    }
+
     /// Two desktops with the icon "Mine" on the first.
     fn desktops(tag: &str) -> (crate::sys::TempDir, Desktop) {
         let t = crate::sys::TempDir::new(tag).unwrap();
@@ -105,7 +120,7 @@ mod tests {
 
     fn left(d: &Desktop) -> Vec<String> {
         let mut v: Vec<String> =
-            d.folders.iter().flat_map(|f| std::fs::read_dir(f).unwrap()).map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            d.folders().iter().flat_map(|f| std::fs::read_dir(f).unwrap()).map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         v.sort();
         v
     }
@@ -114,12 +129,12 @@ mod tests {
     fn only_shortcuts_that_are_new_go_from_both_desktops() {
         let (_t, d) = desktops("desktop-new");
         let d = d.from_now();
-        std::fs::write(d.folders[0].join("App.LNK"), "").unwrap();
-        std::fs::write(d.folders[0].join("notes.txt"), "").unwrap();
-        std::fs::create_dir(d.folders[0].join("Folder.lnk")).unwrap();
-        std::fs::write(d.folders[1].join("Shared.lnk"), "").unwrap();
+        std::fs::write(d.folders()[0].join("App.LNK"), "").unwrap();
+        std::fs::write(d.folders()[0].join("notes.txt"), "").unwrap();
+        std::fs::create_dir(d.folders()[0].join("Folder.lnk")).unwrap();
+        std::fs::write(d.folders()[1].join("Shared.lnk"), "").unwrap();
         // An update that writes an icon again leaves it where the user has it.
-        std::fs::write(d.folders[0].join("Mine.lnk"), "again").unwrap();
+        std::fs::write(d.folders()[0].join("Mine.lnk"), "again").unwrap();
         let (gone, stayed) = d.remove_new();
         assert!(gone.unwrap().starts_with("removed from the desktop: Shared, App ("));
         assert_eq!(stayed, None);
@@ -131,17 +146,21 @@ mod tests {
     fn an_icon_that_takes_the_place_of_another_stays() {
         let (_t, d) = desktops("desktop-renamed");
         let d = d.from_now();
-        std::fs::remove_file(d.folders[0].join("Mine.lnk")).unwrap();
-        std::fs::write(d.folders[1].join("Mine 2.lnk"), "").unwrap();
+        std::fs::remove_file(d.folders()[0].join("Mine.lnk")).unwrap();
+        std::fs::write(d.folders()[1].join("Mine 2.lnk"), "").unwrap();
         assert_eq!(d.remove_new(), (None, None));
         assert_eq!(left(&d), ["Mine 2.lnk"]);
+        // Also at a later look, when the old name is back.
+        std::fs::write(d.folders()[0].join("Mine.lnk"), "").unwrap();
+        assert_eq!(d.remove_new(), (None, None));
+        assert_eq!(left(&d), ["Mine 2.lnk", "Mine.lnk"]);
     }
 
     #[test]
     fn a_desktop_that_couldnt_be_read_before_loses_nothing() {
         let (t, mut d) = desktops("desktop-unread");
         let late = t.join("late");
-        d.folders.push(late.clone());
+        d.folders.as_mut().unwrap().push(late.clone());
         let d = d.from_now();
         std::fs::create_dir(&late).unwrap();
         std::fs::write(late.join("Old.lnk"), "").unwrap();
@@ -154,7 +173,7 @@ mod tests {
         let (_t, mut d) = desktops("desktop-stuck");
         d.remove = |_| Err(std::io::ErrorKind::PermissionDenied.into());
         let d = d.from_now();
-        std::fs::write(d.folders[1].join("App.lnk"), "").unwrap();
+        std::fs::write(d.folders()[1].join("App.lnk"), "").unwrap();
         let (gone, stayed) = d.remove_new();
         assert_eq!(gone, None);
         assert_eq!(stayed.unwrap(), "the install put App on the desktop, and it couldn't be removed");

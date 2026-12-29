@@ -1004,7 +1004,7 @@ fn an_install_adds_no_desktop_icon_unless_the_list_says_so() {
         format!("[[provider]]\nname = \"app\"\nkind = \"fake\"\ninstalled = \"1.0\"\nlatest = \"1.1\"\nlist = [\"1.1\"]\nmarker = \"{icon}\"\n"),
     )
     .unwrap();
-    assert!(!providers::desktop_icons(&e.config()).unwrap());
+    assert!(!providers::list(&e.config()).unwrap().desktop_icons);
     let clean = Some(update::desktop::Desktop::new(vec![desktop.clone()], |f| std::fs::remove_file(f)));
     let ps = e.providers(&["app"]);
 
@@ -1043,9 +1043,11 @@ fn an_icon_of_the_users_that_comes_back_during_the_next_install_stays() {
     };
     std::fs::write(e.config(), row("a", &e.dir.join("a.txt")) + &row("b", &mine)).unwrap();
     // Goes while a installs; b's install writes it again.
+    let mut went = false;
     let mut keys = || {
-        if !e.dir.join("a.txt").exists() {
-            let _ = std::fs::remove_file(&mine);
+        if !went {
+            std::fs::remove_file(&mine).unwrap();
+            went = true;
         }
         None
     };

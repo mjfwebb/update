@@ -5,7 +5,7 @@
 # A built-in `update` row updates this program from its GitHub releases; `self_update = false`,
 # above the first [[provider]], leaves it out.
 #
-# A shortcut that an install adds to the desktop is moved to the Recycle Bin. `desktop_icons = true`,
+# A shortcut that is new on the desktop after an install goes to the Recycle Bin. `desktop_icons = true`,
 # above the first [[provider]], leaves it there.
 #
 # Every provider has:

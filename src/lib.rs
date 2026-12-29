@@ -100,7 +100,7 @@ pub fn main(args: Vec<String>) -> Result<i32> {
     if providers::make_config(&config)? {
         eprintln!("Made {} from the example list. Edit it, or run update --discover to add programs found here.", config.display());
     }
-    let ps = providers::load(&config)?;
+    let providers::List { ps, desktop_icons } = providers::list(&config)?;
     if ps.is_empty() {
         bail!("{} lists no providers", config.display());
     }
@@ -112,7 +112,7 @@ pub fn main(args: Vec<String>) -> Result<i32> {
         log_dir: run::log_dir(),
         versions: state::versions(),
         keep_startup: true,
-        desktop: (!providers::desktop_icons(&config)?).then(desktop::Desktop::of_this_pc),
+        desktop: (!desktop_icons).then(desktop::Desktop::of_this_pc),
         from_menu: false,
     };
     match cmd {
