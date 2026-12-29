@@ -503,7 +503,7 @@ fn repair_of(
     let scope = if entry.user { "user" } else { "machine" };
     let args = ["--version", &version, "--scope", scope, "--architecture", arch, "--installer-type", kind].map(String::from).to_vec();
     let out: Vec<String> = show(&args).ok()?.iter().map(|l| l.trim().to_string()).collect();
-    let same = offers_installer(&out) && field(&out, "Installer Type")? == kind && copies::same_version(&field(&out, "Version")?, &version);
+    let same = field(&out, "Installer Type")? == kind && copies::same_version(&field(&out, "Version")?, &version);
     same.then_some(Repair { version, args })
 }
 
