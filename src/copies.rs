@@ -362,7 +362,8 @@ pub fn wait_gone(look: &dyn Fn() -> Result<Vec<Copy>>, listed: &dyn Fn(&[Copy]) 
         let left = match look() {
             Ok(left) if left.is_empty() => return Ok(()),
             Ok(left) => left,
-            // The uninstall itself went well, so a list that can't be read twice fails nothing.
+            // The uninstall itself went well, so a list that can't be read fails nothing: not the
+            // second time, and not when the first took all the time there was.
             Err(_) if failed => return Ok(()),
             Err(_) => Vec::new(),
         };
@@ -372,6 +373,9 @@ pub fn wait_gone(look: &dyn Fn() -> Result<Vec<Copy>>, listed: &dyn Fn(&[Copy]) 
         let entry = listed(&left);
         loop {
             if !pause(if entry { Duration::from_millis(500) } else { Duration::from_secs(3) }) {
+                if failed {
+                    return Ok(());
+                }
                 bail!("it is still listed, though the uninstaller said it worked. It may need a restart, or still be at work");
             }
             if !entry || !listed(&left) {
@@ -753,6 +757,7 @@ mod tests {
         assert_eq!(after(&[Some(1), Some(1), Some(0)], 0, 9), (vec![3000; 2], 0, ok()), "no entry is known");
         assert_eq!(after(&[None, Some(1), Some(0)], 0, 9), (vec![3000; 2], 0, ok()), "a list that fails is read again");
         assert_eq!(after(&[None, None], 0, 9), (vec![3000], 0, ok()));
+        assert_eq!(after(&[None], 0, 0), (vec![], 0, ok()), "a list that took all the time says nothing");
         for entry in [0, 99] {
             let (pauses, _, e) = after(&[Some(1); 5], entry, 4);
             assert!(pauses.len() == 4 && e.starts_with("it is still listed"), "{pauses:?} {e}");

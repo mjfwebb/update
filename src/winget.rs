@@ -325,18 +325,24 @@ fn uninstall_within(id: &str, limit: Duration) -> Result<()> {
     let started = Instant::now();
     let look = || {
         clear_cache();
-        Ok(copies::installed(&table()?, id))
+        let left = copies::installed(&table()?, id);
+        // Not kept while it still has the program, for a menu in another window.
+        if !left.is_empty() {
+            clear_cache();
+        }
+        Ok(left)
     };
     let listed = |c: &[Copy]| copies::any_listed(c, &sys::uninstall_entries(true, true));
     let pause = |d: Duration| {
+        let end = Instant::now() + d;
         let left = started.elapsed() < limit;
-        if left {
-            std::thread::sleep(d);
+        while left && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(500).min(d));
+            step::show("");
         }
         left
     };
-    // The list that still has it isn't kept, as the uninstaller may end right after.
-    step::step("check that it is gone", || copies::wait_gone(&look, &listed, &pause)).inspect_err(|_| clear_cache())
+    step::step("check that it is gone", || copies::wait_gone(&look, &listed, &pause))
 }
 
 /// `winget uninstall` with `which` naming the copies, as winget refuses when there are several.

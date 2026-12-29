@@ -111,6 +111,7 @@ pub fn main(args: Vec<String>) -> Result<i32> {
         config: config.clone(),
         log_dir: run::log_dir(),
         versions: state::versions(),
+        winget_list: state::winget_list(),
         keep_startup: true,
         desktop: (!desktop_icons).then(desktop::Desktop::of_this_pc),
         from_menu: false,
