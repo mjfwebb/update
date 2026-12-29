@@ -38,14 +38,28 @@ pub struct Choice {
 /// What an uninstall removes when there are several copies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Removal {
-    /// Every entry, and then one install.
-    CleanUp,
+    /// Every entry, and then one install, of this version.
+    CleanUp {
+        version: String,
+    },
     /// The copy of one version; `left` is the newest that stays.
     One {
         version: String,
         left: String,
     },
     All,
+}
+
+impl Removal {
+    /// Whether the program is there after it.
+    pub fn leaves_one(&self) -> bool {
+        *self != Removal::All
+    }
+
+    /// Whether it installs, and so can change what an install changes.
+    pub fn installs(&self) -> bool {
+        matches!(self, Removal::CleanUp { .. })
+    }
 }
 
 impl Copies {
@@ -63,13 +77,13 @@ impl Copies {
     }
 }
 
-/// One copy: a row of `winget list`, and the folders its files are in.
+/// One copy: a row of `winget list`, and the folder it is in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Copy {
     pub name: String,
     pub version: String,
-    /// Empty when Windows doesn't say.
-    pub folders: Vec<String>,
+    /// None when Windows doesn't say, or says several.
+    pub folder: Option<String>,
     /// Its entry's place in the registry, and whether it is this user's alone. None when no one
     /// entry fits.
     pub entry: Option<(String, bool)>,
@@ -81,16 +95,16 @@ pub fn of(rows: &[Package], id: &str) -> Vec<Copy> {
     if mine.len() < 2 {
         return Vec::new();
     }
-    located(&mine, &sys::uninstall_entries(true, true), &sys::entry_folders)
+    located(&mine, &sys::uninstall_entries(true, true), &sys::entry_folder)
 }
 
 /// Each row with its entry in Windows' list. A row that no entry or several entries fit, or two
-/// rows that fit one entry, get none, and no folders.
-fn located(mine: &[&Package], entries: &[sys::UninstallEntry], folders: &dyn Fn(&sys::UninstallEntry) -> Vec<String>) -> Vec<Copy> {
+/// rows that fit one entry, get none, and no folder.
+fn located(mine: &[&Package], entries: &[sys::UninstallEntry], folder: &dyn Fn(&sys::UninstallEntry) -> Option<String>) -> Vec<Copy> {
     let found: Vec<Option<usize>> = mine.iter().map(|p| entry_of(p, entries)).collect();
     let copy = |(p, i): (&&Package, &Option<usize>)| {
         let e = i.filter(|_| found.iter().filter(|f| *f == i).count() == 1).map(|i| &entries[i]);
-        Copy { name: p.name.clone(), version: p.version.clone(), folders: e.map(folders).unwrap_or_default(), entry: e.map(|e| (e.place.clone(), e.user)) }
+        Copy { name: p.name.clone(), version: p.version.clone(), folder: e.and_then(folder), entry: e.map(|e| (e.place.clone(), e.user)) }
     };
     mine.iter().zip(&found).map(copy).collect()
 }
@@ -126,10 +140,22 @@ fn numbers(v: &str) -> Option<Vec<u64>> {
     Some(n)
 }
 
-/// Whether a folder of `a` is, or is inside, or holds, one of `b`.
-fn share_a_folder(a: &Copy, b: &Copy) -> bool {
-    let slashed = |f: &String| format!("{}\\", sys::normalize(Path::new(f)));
-    a.folders.iter().map(slashed).any(|x| b.folders.iter().map(slashed).any(|y| x.starts_with(&y) || y.starts_with(&x)))
+/// How two copies' folders lie to one another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lie {
+    Same,
+    Apart,
+    /// Not known, or one inside the other: removing one copy may or may not harm the other.
+    Unclear,
+}
+
+fn lie(a: &Copy, b: &Copy) -> Lie {
+    let slashed = |c: &Copy| c.folder.as_ref().map(|f| format!("{}\\", sys::normalize(Path::new(f))));
+    match (slashed(a), slashed(b)) {
+        (Some(x), Some(y)) if x == y => Lie::Same,
+        (Some(x), Some(y)) if !x.starts_with(&y) && !y.starts_with(&x) => Lie::Apart,
+        _ => Lie::Unclear,
+    }
 }
 
 /// The words all the names start with, without a version or what follows it: "7-Zip" of
@@ -162,27 +188,25 @@ pub fn plan(mut copies: Vec<Copy>, id: &str, latest: &str) -> Option<Copies> {
     let made = |text: String, choices: Vec<Choice>| Some(Copies { text, quiet: false, choices });
 
     let pairs: Vec<(usize, usize)> = (0..copies.len()).flat_map(|i| (i + 1..copies.len()).map(move |j| (i, j))).collect();
-    let sharing = pairs.iter().filter(|&&(i, j)| share_a_folder(&copies[i], &copies[j])).count();
-    if sharing > 0 && sharing < pairs.len() {
-        return made(format!("{name} is installed {times}, and only some of the copies share a folder"), vec![all]);
+    let versions = copies.iter().map(|c| c.version.as_str()).collect::<Vec<_>>().join(", ");
+    let lies: Vec<Lie> = pairs.iter().map(|&(i, j)| lie(&copies[i], &copies[j])).collect();
+    if !lies.iter().all(|l| *l == lies[0]) || lies[0] == Lie::Unclear {
+        return made(format!("{name} is installed {times} ({versions}), and update can't tell which copies share files"), vec![all]);
     }
-    if sharing > 0 {
+    if lies[0] == Lie::Same {
         let fix = Choice {
             text: format!("Clean up: uninstall {both}, then install {} once", shortest(latest, &copies)),
             detail: format!("The copies share their files, so removing one would break the other. {name} is gone until the install at the end."),
-            removal: Removal::CleanUp,
+            removal: Removal::CleanUp { version: latest.to_string() },
             fix: true,
         };
         return made(format!("{name} is installed {times} in the same folder"), vec![fix, all]);
-    }
-    let versions = copies.iter().map(|c| c.version.as_str()).collect::<Vec<_>>().join(", ");
-    if copies.iter().any(|c| c.folders.is_empty()) {
-        return made(format!("{name} is installed {times} ({versions}), and Windows doesn't say whether the copies share files"), vec![all]);
     }
     let numbered: Option<Vec<Vec<u64>>> = copies.iter().map(|c| numbers(&c.version)).collect();
     if numbered.is_none_or(|n| pairs.iter().any(|&(i, j)| n[i] == n[j])) {
         return made(format!("{name} is installed {times} ({versions}), and winget can't tell the copies apart by version"), vec![all]);
     }
+    let shown = |c: &Copy| c.folder.clone().unwrap_or_default();
     // Oldest first, as the one to remove is.
     copies.sort_by_key(|c| numbers(&c.version));
     let newest = copies.len() - 1;
@@ -191,7 +215,7 @@ pub fn plan(mut copies: Vec<Copy>, id: &str, latest: &str) -> Option<Copies> {
             let left = if i == newest { &copies[newest - 1] } else { &copies[newest] };
             Choice {
                 text: format!("Remove {}", copies[i].version),
-                detail: format!("Uninstalls the copy in {}. {} stays, in {}.", copies[i].folders[0], left.version, left.folders[0]),
+                detail: format!("Uninstalls the copy in {}. {} stays, in {}.", shown(&copies[i]), left.version, shown(left)),
                 removal: Removal::One { version: copies[i].version.clone(), left: left.version.clone() },
                 // Of three or more, which to keep is for the user to say.
                 fix: i == 0 && copies.len() == 2,
@@ -230,28 +254,47 @@ pub trait Pc {
     fn install(&self, over: bool) -> Result<()>;
     /// The files in these folders that Windows deletes at its next start.
     fn doomed(&self, folders: &[String]) -> Vec<String>;
+    /// Whether Windows still lists one of these.
+    fn listed(&self, copies: &[Copy]) -> bool;
+    /// Whether the program has files in a folder.
+    fn has_files(&self, folder: &str) -> bool;
 }
 
-/// Does `removal`, if what is installed now still offers it.
+/// Does `removal`, if a check made now would offer the very same: `latest` is the version that
+/// check would name.
 pub fn remove(pc: &dyn Pc, id: &str, removal: &Removal, latest: &str) -> Result<()> {
     let copies = pc.copies()?;
-    if !plan(copies.clone(), id, "").is_some_and(|p| p.choices.iter().any(|c| c.removal == *removal)) {
-        bail!("the copies changed since the check, so nothing was removed. Check again");
+    if !plan(copies.clone(), id, latest).is_some_and(|p| p.choices.iter().any(|c| c.removal == *removal)) {
+        bail!("the copies or the newest version changed since you picked this, so nothing was removed. Check again");
     }
     match removal {
-        Removal::All => pc.uninstall(None),
-        Removal::One { version, .. } => {
-            pc.uninstall(Some(version))?;
-            let gone: Vec<Copy> = copies.iter().filter(|c| c.version == *version).cloned().collect();
-            pc.settle(&gone);
+        Removal::All => {
+            let failed = pc.uninstall(None).err();
+            pc.settle(&copies);
             match pc.count()? {
-                0 => bail!("no copy is listed any more, so the program needs installing again"),
-                n if n >= copies.len() => bail!("the uninstaller ran, but {version} is still listed"),
-                _ => Ok(()),
+                0 => Ok(()),
+                n => bail!("{n} of {} copies are still listed{}", copies.len(), because(&failed)),
             }
         }
-        Removal::CleanUp => clean_up(pc, &copies, latest),
+        Removal::One { version, .. } => {
+            let failed = pc.uninstall(Some(version)).err();
+            let (gone, rest): (Vec<Copy>, Vec<Copy>) = copies.into_iter().partition(|c| c.version == *version);
+            pc.settle(&gone);
+            if pc.listed(&gone) {
+                bail!("{version} is still listed{}", because(&failed));
+            }
+            if let Some(c) = rest.iter().find(|c| !pc.listed(std::slice::from_ref(c))) {
+                bail!("{version} was removed, but {} is no longer listed either", c.version);
+            }
+            Ok(())
+        }
+        Removal::CleanUp { version } => clean_up(pc, &copies, version),
     }
+}
+
+/// ": <reason>" of what failed, or that nothing said so.
+fn because(failed: &Option<anyhow::Error>) -> String {
+    failed.as_ref().map_or(", though the uninstaller said it worked".into(), |e| format!(": {}", step::reason(e)))
 }
 
 fn clean_up(pc: &dyn Pc, copies: &[Copy], latest: &str) -> Result<()> {
@@ -271,7 +314,8 @@ fn clean_up(pc: &dyn Pc, copies: &[Copy], latest: &str) -> Result<()> {
     if let Err(e) = pc.install(listed > 0) {
         bail!("it was uninstalled, but installing it again failed: {}", step::reason(&e));
     }
-    let folders: Vec<String> = copies.iter().flat_map(|c| c.folders.clone()).collect();
+    // All in one folder, or no clean-up is offered.
+    let folders: Vec<String> = copies.iter().filter_map(|c| c.folder.clone()).take(1).collect();
     let doomed = pc.doomed(&folders);
     if !doomed.is_empty() {
         bail!(
@@ -280,10 +324,14 @@ fn clean_up(pc: &dyn Pc, copies: &[Copy], latest: &str) -> Result<()> {
         );
     }
     match (pc.count()?, failed) {
-        (1, _) => Ok(()),
+        (1, _) => match folders.iter().find(|f| !pc.has_files(f)) {
+            Some(f) => {
+                bail!("it was installed again, but not in {f}, where it was. Shortcuts, PATH entries and file types that pointed there need setting again")
+            }
+            None => Ok(()),
+        },
         (0, _) => bail!("the install ended well, but winget doesn't list the program"),
-        (n, Some(e)) => bail!("it was installed again, but is still listed {n} times, as a copy couldn't be uninstalled: {}", step::reason(&e)),
-        (n, None) => bail!("it was installed again, but is still listed {n} times"),
+        (n, failed) => bail!("it was installed again, but is still listed {n} times{}", because(&failed)),
     }
 }
 
@@ -297,21 +345,18 @@ mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
 
-    fn copy(name: &str, version: &str, folders: &[&str]) -> Copy {
-        Copy { name: name.into(), version: version.into(), folders: folders.iter().map(|f| f.to_string()).collect(), entry: None }
+    fn copy(name: &str, version: &str, folder: &str) -> Copy {
+        Copy { name: name.into(), version: version.into(), folder: (!folder.is_empty()).then(|| folder.to_string()), entry: None }
     }
     /// As 7-Zip 26.06 is listed when its MSI is installed over its .exe setup.
     fn seven() -> Vec<Copy> {
-        vec![
-            copy("7-Zip 26.06 (x64 edition)", "26.06.00.0", &[r"C:\Program Files\7-Zip", r"C:\Program Files\7-Zip\Lang"]),
-            copy("7-Zip 26.06 (x64)", "26.06", &[r"c:\program files\7-zip\"]),
-        ]
+        vec![copy("7-Zip 26.06 (x64 edition)", "26.06.00.0", r"C:\Program Files\7-Zip"), copy("7-Zip 26.06 (x64)", "26.06", r"c:\program files\7-zip\")]
+    }
+    fn clean() -> Removal {
+        Removal::CleanUp { version: "26.06.00.0".into() }
     }
     fn audacity() -> Vec<Copy> {
-        vec![
-            copy("Audacity 3.7.8 (64-bit)", "3.7.8", &[r"C:\Program Files\Audacity\"]),
-            copy("Audacity 3.0.2", "3.0.2", &[r"C:\Program Files (x86)\Audacity\"]),
-        ]
+        vec![copy("Audacity 3.7.8 (64-bit)", "3.7.8", r"C:\Program Files\Audacity"), copy("Audacity 3.0.2", "3.0.2", r"C:\Program Files (x86)\Audacity")]
     }
 
     #[test]
@@ -320,7 +365,7 @@ mod tests {
         assert_eq!(p.text, "7-Zip is installed twice in the same folder");
         assert_eq!(p.fix().unwrap().text, "Clean up: uninstall both, then install 26.06 once");
         let all: Vec<_> = p.choices.iter().map(|c| (c.removal.clone(), c.fix)).collect();
-        assert_eq!(all, [(Removal::CleanUp, true), (Removal::All, false)], "no choice removes one of them");
+        assert_eq!(all, [(clean(), true), (Removal::All, false)], "no choice removes one of them");
     }
 
     #[test]
@@ -329,11 +374,11 @@ mod tests {
         assert_eq!(p.text, "Audacity 3.0.2 is also installed, in a folder of its own");
         let fix = p.fix().unwrap();
         assert_eq!(fix.removal, Removal::One { version: "3.0.2".into(), left: "3.7.8".into() });
-        assert!(fix.detail.contains(r"C:\Program Files (x86)\Audacity\"), "{}", fix.detail);
+        assert!(fix.detail.contains(r"C:\Program Files (x86)\Audacity."), "{}", fix.detail);
         assert_eq!(p.choices[1].removal, Removal::One { version: "3.7.8".into(), left: "3.0.2".into() });
         assert_eq!(p.choices.iter().filter(|c| c.fix).count(), 1);
         // By number, not by text.
-        let p = plan(vec![copy("A", "1.10", &[r"C:\a"]), copy("A", "1.9", &[r"C:\b"])], "a.a", "").unwrap();
+        let p = plan(vec![copy("A", "1.10", r"C:\a"), copy("A", "1.9", r"C:\b")], "a.a", "").unwrap();
         assert_eq!(p.fix().unwrap().text, "Remove 1.9");
     }
 
@@ -344,13 +389,15 @@ mod tests {
             assert!(p.fix().is_none() && p.text.contains(why), "{p:?}");
             assert_eq!(p.choices.iter().map(|c| c.removal.clone()).collect::<Vec<_>>(), [Removal::All]);
         };
-        none(vec![copy("A", "1", &[r"C:\a"]), copy("A", "2", &[])], "doesn't say");
+        none(vec![copy("A", "1", r"C:\a"), copy("A", "2", "")], "can't tell which copies share");
+        // One inside the other, as a vendor's folder that holds each of its programs.
+        none(vec![copy("A", "1", r"C:\Vendor"), copy("A", "2", r"C:\Vendor\2")], "can't tell which copies share");
         for (a, b) in [("26.06", "26.06.00.0"), ("1.0", "1.0"), ("Unknown", "1.0"), ("< 3.2", "3.1")] {
-            none(vec![copy("A", a, &[r"C:\a"]), copy("A", b, &[r"C:\b"])], "can't tell");
+            none(vec![copy("A", a, r"C:\a"), copy("A", b, r"C:\b")], "can't tell the copies apart");
         }
-        assert!(plan(vec![copy("A", "1", &[])], "x", "1").is_none());
+        assert!(plan(vec![copy("A", "1", "")], "x", "1").is_none());
         // A folder whose name starts like another's is not inside it.
-        assert!(!share_a_folder(&copy("A", "1", &[r"C:\App"]), &copy("A", "2", &[r"C:\App 2"])));
+        assert_eq!(lie(&copy("A", "1", r"C:\App"), &copy("A", "2", r"C:\App 2")), Lie::Apart);
     }
 
     #[test]
@@ -365,9 +412,9 @@ mod tests {
             folder: folder.map(str::to_string),
             msi: folder.is_none(),
         };
-        let msi = |e: &sys::UninstallEntry| vec![e.folder.clone().unwrap_or(format!("msi {}", e.key))];
+        let msi = |e: &sys::UninstallEntry| Some(e.folder.clone().unwrap_or(format!("msi {}", e.key)));
         let firsts = |rows: &[&Package], e: &[sys::UninstallEntry]| -> Vec<String> {
-            located(rows, e, &msi).into_iter().map(|c| c.folders.first().cloned().unwrap_or_default()).collect()
+            located(rows, e, &msi).into_iter().map(|c| c.folder.unwrap_or_default()).collect()
         };
         let e = [entry("one", "Tool 1 (long name)", "1", Some("one's")), entry("{two}", "Tool 2", "2.0.0", None)];
         assert_eq!(firsts(&[&row("Tool 1 (lo…", "1"), &row("Tool 2", "2")], &e), ["one's", "msi {two}"]);
@@ -390,7 +437,10 @@ mod tests {
         uninstall_fails: bool,
         install_fails: bool,
         doomed: Vec<String>,
-        /// The entries listed, at each time they are counted.
+        moved: bool,
+        /// The versions whose entry stays in Windows' list.
+        stay: Vec<&'static str>,
+        /// The entries winget lists, at each time they are counted.
         counts: RefCell<Vec<usize>>,
         did: RefCell<Vec<String>>,
         settled: Cell<usize>,
@@ -403,7 +453,7 @@ mod tests {
             Ok(self.counts.borrow_mut().remove(0))
         }
         fn ready(&self, _: &[Copy], latest: &str) -> Result<()> {
-            assert_eq!(latest, "9");
+            assert_eq!(latest, "26.06.00.0");
             if self.not_ready { bail!("no installer") } else { Ok(()) }
         }
         fn uninstall(&self, version: Option<&str>) -> Result<()> {
@@ -424,9 +474,17 @@ mod tests {
         fn doomed(&self, _: &[String]) -> Vec<String> {
             self.doomed.clone()
         }
+        fn listed(&self, copies: &[Copy]) -> bool {
+            assert!(self.settled.get() > 0, "looked at before the uninstaller ended");
+            copies.iter().any(|c| self.stay.contains(&c.version.as_str()))
+        }
+        fn has_files(&self, folder: &str) -> bool {
+            assert_eq!(folder, r"C:\Program Files\7-Zip");
+            !self.moved
+        }
     }
     fn run(pc: &FakePc, r: &Removal) -> (Vec<String>, String) {
-        let out = remove(pc, "x.x", r, "9");
+        let out = remove(pc, "x.x", r, "26.06.00.0");
         (pc.did.borrow().clone(), out.err().map(|e| e.to_string()).unwrap_or_default())
     }
     fn pc(copies: Vec<Copy>, counts: &[usize]) -> FakePc {
@@ -436,18 +494,18 @@ mod tests {
     #[test]
     fn a_clean_up_uninstalls_all_and_installs_once() {
         let p = pc(seven(), &[0, 1]);
-        assert_eq!(run(&p, &Removal::CleanUp), (vec!["uninstall all".into(), "install".into()], String::new()));
+        assert_eq!(run(&p, &clean()), (vec!["uninstall all".into(), "install".into()], String::new()));
         assert_eq!(p.settled.get(), 2);
         // An uninstaller that says it worked and leaves its entry: the shared files went with the
         // other, so they are put back over it, and never taken for being there.
-        let (did, e) = run(&pc(seven(), &[1, 2]), &Removal::CleanUp);
+        let (did, e) = run(&pc(seven(), &[1, 2]), &clean());
         assert_eq!(did, ["uninstall all", "install over"]);
         assert!(e.contains("still listed 2 times"), "{e}");
     }
 
     #[test]
     fn a_clean_up_that_cant_install_again_removes_nothing() {
-        let (did, e) = run(&FakePc { not_ready: true, ..pc(seven(), &[]) }, &Removal::CleanUp);
+        let (did, e) = run(&FakePc { not_ready: true, ..pc(seven(), &[]) }, &clean());
         assert!(did.is_empty() && e == "no installer", "{did:?} {e}");
     }
 
@@ -455,53 +513,69 @@ mod tests {
     fn a_clean_up_that_removed_something_always_installs() {
         let failing = |counts: &[usize]| FakePc { uninstall_fails: true, ..pc(seven(), counts) };
         // Nothing went: the program is left alone.
-        let (did, e) = run(&failing(&[2]), &Removal::CleanUp);
+        let (did, e) = run(&failing(&[2]), &clean());
         assert_eq!(did, ["uninstall all"]);
         assert!(e.ends_with("Nothing was removed"), "{e}");
         // Both are still listed, but files went.
-        let (did, _) = run(&FakePc { files_changed: true, ..failing(&[2, 2]) }, &Removal::CleanUp);
+        let (did, _) = run(&FakePc { files_changed: true, ..failing(&[2, 2]) }, &clean());
         assert_eq!(did, ["uninstall all", "install over"]);
         // One went, and the shared files with it.
-        let (did, e) = run(&failing(&[1, 2]), &Removal::CleanUp);
+        let (did, e) = run(&failing(&[1, 2]), &clean());
         assert_eq!(did, ["uninstall all", "install over"]);
-        assert!(e.contains("couldn't be uninstalled: exit code 5"), "{e}");
+        assert!(e.ends_with("still listed 2 times: exit code 5"), "{e}");
         // Both went, whatever the exit code said (an MSI that wants a restart).
-        assert_eq!(run(&failing(&[0, 1]), &Removal::CleanUp), (vec!["uninstall all".into(), "install".into()], String::new()));
-        let (_, e) = run(&FakePc { install_fails: true, ..pc(seven(), &[0]) }, &Removal::CleanUp);
+        assert_eq!(run(&failing(&[0, 1]), &clean()), (vec!["uninstall all".into(), "install".into()], String::new()));
+        let (_, e) = run(&FakePc { install_fails: true, ..pc(seven(), &[0]) }, &clean());
         assert!(e.contains("installing it again failed") && e.ends_with("no network"), "{e}");
-        let (_, e) = run(&FakePc { doomed: vec!["7-zip.dll".into()], ..pc(seven(), &[0, 1]) }, &Removal::CleanUp);
+        let (_, e) = run(&FakePc { doomed: vec!["7-zip.dll".into()], ..pc(seven(), &[0, 1]) }, &clean());
         assert!(e.contains("deletes 7-zip.dll at its next start"), "{e}");
+        let (_, e) = run(&FakePc { moved: true, ..pc(seven(), &[0, 1]) }, &clean());
+        assert!(e.contains(r"but not in C:\Program Files\7-Zip, where it was"), "{e}");
     }
 
     #[test]
     fn three_copies_have_a_fix_only_when_all_share_a_folder() {
-        let three = |folders: [&str; 3]| plan((0..3).map(|i| copy("A", &format!("{}", i + 1), &[folders[i]])).collect(), "a.a", "3").unwrap();
+        let three = |folders: [&str; 3]| plan((0..3).map(|i| copy("A", &format!("{}", i + 1), folders[i])).collect(), "a.a", "3").unwrap();
         let removals = |p: &Copies| p.choices.iter().map(|c| (c.removal.clone(), c.fix)).collect::<Vec<_>>();
         let p = three([r"C:\a", r"C:\a", r"C:\a"]);
-        assert_eq!(removals(&p), [(Removal::CleanUp, true), (Removal::All, false)]);
+        assert_eq!(removals(&p), [(Removal::CleanUp { version: "3".into() }, true), (Removal::All, false)]);
         assert_eq!(p.text, "A is installed 3 times in the same folder");
         // The third has nothing to do with the other two, and no one Enter takes it.
         let p = three([r"C:\a", r"C:\a", r"C:\b"]);
         assert_eq!(removals(&p), [(Removal::All, false)]);
-        assert!(p.text.contains("only some"), "{}", p.text);
+        assert!(p.text.contains("can't tell which"), "{}", p.text);
         let p = three([r"C:\a", r"C:\b", r"C:\c"]);
         assert!(p.fix().is_none() && p.choices.len() == 4, "{p:?}");
         assert_eq!(p.text, "A 1, 2 are also installed, in folders of their own");
     }
 
     #[test]
-    fn one_copy_goes_by_its_version_and_only_while_the_check_holds() {
+    fn one_copy_goes_by_its_version_and_the_other_must_stay() {
         let old = Removal::One { version: "3.0.2".into(), left: "3.7.8".into() };
-        let p = pc(audacity(), &[1]);
+        let left = |stay: &[&'static str], fails: bool| FakePc { stay: stay.to_vec(), uninstall_fails: fails, ..pc(audacity(), &[]) };
+        let p = left(&["3.7.8"], false);
         assert_eq!(run(&p, &old), (vec!["uninstall 3.0.2".into()], String::new()));
         assert_eq!(p.settled.get(), 1, "only the copy that goes is waited for");
-        for (left, why) in [(2, "still listed"), (0, "no copy is listed")] {
-            let (_, e) = run(&pc(audacity(), &[left]), &old);
-            assert!(e.contains(why), "{e}");
-        }
-        // The PC changed after the check: now one copy, or copies that share a folder.
-        for copies in [Vec::new(), seven()] {
-            let (did, e) = run(&pc(copies, &[]), &old);
+        // Gone is gone, whatever the exit code said (an MSI that wants a restart).
+        assert_eq!(run(&left(&["3.7.8"], true), &old).1, "");
+        assert!(run(&left(&["3.7.8", "3.0.2"], true), &old).1.ends_with("3.0.2 is still listed: exit code 5"));
+        assert!(run(&left(&["3.7.8", "3.0.2"], false), &old).1.contains("though the uninstaller said"));
+        assert!(run(&left(&[], false), &old).1.contains("3.7.8 is no longer listed either"));
+    }
+
+    #[test]
+    fn all_copies_are_gone_only_when_none_is_listed() {
+        assert_eq!(run(&pc(audacity(), &[0]), &Removal::All), (vec!["uninstall all".into()], String::new()));
+        assert!(run(&pc(audacity(), &[1]), &Removal::All).1.starts_with("1 of 2 copies are still listed"));
+    }
+
+    #[test]
+    fn a_removal_is_done_only_as_it_was_picked() {
+        let one = Removal::One { version: "3.0.2".into(), left: "3.7.8".into() };
+        // Now one copy, or copies that share a folder; and winget has a newer version by now.
+        let newer = Removal::CleanUp { version: "26.05".into() };
+        for (copies, r) in [(Vec::new(), &one), (seven(), &one), (Vec::new(), &Removal::All), (seven(), &newer)] {
+            let (did, e) = run(&pc(copies, &[]), r);
             assert!(did.is_empty() && e.contains("nothing was removed"), "{did:?} {e}");
         }
     }

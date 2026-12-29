@@ -349,7 +349,10 @@ struct ThisPc<'a> {
 }
 
 fn files_of(copies: &[Copy]) -> Vec<(std::path::PathBuf, u64)> {
-    copies.iter().flat_map(|c| &c.folders).flat_map(|f| sys::files_under(Path::new(f))).collect()
+    // Copies in one folder are read once.
+    let folders: std::collections::BTreeMap<String, &String> =
+        copies.iter().filter_map(|c| c.folder.as_ref()).map(|f| (sys::normalize(Path::new(f)), f)).collect();
+    folders.values().flat_map(|f| sys::files_under(Path::new(f))).collect()
 }
 
 impl copies::Pc for ThisPc<'_> {
@@ -413,15 +416,15 @@ impl copies::Pc for ThisPc<'_> {
     }
 
     fn install(&self, over: bool) -> Result<()> {
-        let mut extra: Vec<String> = Vec::new();
-        if let Some(s) = self.scope.get() {
-            extra.extend(["--scope".into(), s.into()]);
-        }
-        if over {
-            // Without it, winget leaves a version it still finds listed as it is.
-            extra.push("--force".into());
-        }
-        install(self.id, "install", &extra, None)
+        install(self.id, "install", &again_args(self.scope.get(), over), None)
+    }
+
+    fn listed(&self, copies: &[Copy]) -> bool {
+        copies::any_listed(copies, &sys::uninstall_entries(true, true))
+    }
+
+    fn has_files(&self, folder: &str) -> bool {
+        !sys::files_under(Path::new(folder)).is_empty()
     }
 
     fn doomed(&self, folders: &[String]) -> Vec<String> {
@@ -432,6 +435,15 @@ impl copies::Pc for ThisPc<'_> {
         found.dedup();
         found
     }
+}
+
+fn again_args(scope: Option<&str>, over: bool) -> Vec<String> {
+    let mut args: Vec<String> = scope.map(|s| ["--scope", s].map(String::from).to_vec()).unwrap_or_default();
+    if over {
+        // Without it, winget leaves a version it still finds listed as it is.
+        args.push("--force".into());
+    }
+    args
 }
 
 /// The longest an uninstaller may go on after it returned.
@@ -917,6 +929,8 @@ Some ARP thing       ARP-Machine-X64-x     Unknown
         let ask = |latest: &str, fits: &[Option<&str>]| again("x.x", "machine", "user", latest, |s| Ok(if fits.contains(&s) { yes("1.0") } else { no() }));
         assert_eq!(ask("1.0.0.0", &[Some("machine"), None]).unwrap(), Some("machine"));
         assert_eq!(ask("1.0", &[None]).unwrap(), None, "the package names no scope");
+        assert_eq!(again_args(Some("machine"), true), ["--scope", "machine", "--force"]);
+        assert!(again_args(None, false).is_empty());
         let e = |r: Result<Option<&'static str>>| r.unwrap_err().to_string();
         assert!(e(ask("1.0", &[Some("user"), None])).contains("only an installer for the user"));
         assert!(e(ask("1.0", &[])).contains("no installer"));

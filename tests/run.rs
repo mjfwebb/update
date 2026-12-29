@@ -281,7 +281,7 @@ fn copies_are_cleaned_up_by_the_removal_picked() {
         c.action = Some(update::check::Action::Uninstall);
     }
     let out = run_updates(&ps, Some(checks), &e.opts(false), &mut no_keys);
-    assert_eq!(e.marks(), ["fake-shared:cleaned", "fake-separate:removed 1.0", "fake-apart:uninstalled all"]);
+    assert_eq!(e.marks(), ["fake-shared:cleaned 2.0", "fake-separate:removed 1.0", "fake-apart:uninstalled all"]);
     let ended: Vec<Ended> = out.results.into_iter().map(|(_, r)| r).collect();
     assert_eq!(ended, [Ended::CleanedUp, Ended::CleanedUp, Ended::Uninstalled]);
     let log = e.log();

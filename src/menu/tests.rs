@@ -516,7 +516,7 @@ fn u_on_a_program_installed_twice_offers_the_fix_first() {
     let list = r.last();
     assert!(list.contains("❯  Clean up: uninstall both, then install 2.0 once") && list.contains("Uninstall Fake completely"), "{list}");
     let c = &r.out.unwrap()[0].1;
-    assert_eq!((c.action, &c.removal), (Some(crate::check::Action::Uninstall), &Some(Removal::CleanUp)));
+    assert_eq!((c.action, &c.removal), (Some(crate::check::Action::Uninstall), &Some(Removal::CleanUp { version: "2.0".into() })));
     // The old copy goes with one Enter. Another choice asks first, and any key but y keeps all.
     let ps = fakes(&d, &["fake-separate"]);
     let picked = |keys: Vec<KeyEvent>| drive(&ps, keys, &paths(&d), 0).out.map(|o| o[0].1.removal.clone().unwrap());

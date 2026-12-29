@@ -110,7 +110,7 @@ impl Winget {
 impl Winget {
     /// Whether the row's settings leave room for a removal of copies.
     fn may(&self, r: &Removal) -> bool {
-        self.uninstall && (self.plain_install || *r != Removal::CleanUp)
+        self.uninstall && (self.plain_install || !r.installs())
     }
 }
 
@@ -182,7 +182,7 @@ impl Provider for Winget {
             bail!("the list's settings for {} don't allow that, so nothing was removed", self.meta.name);
         }
         // It installs again, so what blocks an install stops it before anything is removed.
-        if *removal == Removal::CleanUp {
+        if removal.installs() {
             self.close.step()?;
         }
         crate::tasks::stopped_around(&self.stop_tasks, || winget::remove_copies(&self.id, removal, c.latest.as_deref().unwrap_or_default()))
@@ -284,7 +284,7 @@ mod tests {
         let one = Removal::One { version: "1".into(), left: "2".into() };
         let may = |e: Entry| {
             let w = Winget::new(&e).unwrap();
-            [w.may(&Removal::CleanUp), w.may(&one), w.may(&Removal::All)]
+            [w.may(&Removal::CleanUp { version: "2".into() }), w.may(&one), w.may(&Removal::All)]
         };
         assert_eq!(may(e.clone()), [true; 3]);
         assert_eq!(may(Entry { extra: vec!["-u".into()], ..e.clone() }), [false, true, true]);

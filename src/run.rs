@@ -177,7 +177,7 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
             continue;
         }
         // An update keeps the user's start-at-sign-in choices; a first install keeps its own.
-        let installs = !c.uninstalling() || c.removal == Some(Removal::CleanUp);
+        let installs = !c.uninstalling() || c.removal.as_ref().is_some_and(Removal::installs);
         let startup = (o.keep_startup && c.installed.is_some() && installs).then(crate::startup::snapshot);
         let r = install_child(&name, &c, &log, &o.exe, &o.config, &mut arm, next_key).unwrap_or_else(|e| Ended::Failed(step::reason(&e)));
         if let Some(before) = startup {
@@ -196,7 +196,8 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
             Ended::CleanedUp => {
                 let left = match &c.removal {
                     Some(Removal::One { left, .. }) => Some(left.clone()),
-                    _ => c.latest.clone(),
+                    Some(Removal::CleanUp { version }) => Some(version.clone()),
+                    Some(Removal::All) | None => None,
                 };
                 crate::versions::installed_now(&o.versions, &name, left);
             }
@@ -222,7 +223,7 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
 fn heading(name: &str, i: usize, n: usize, c: &Check) -> String {
     let to = if c.uninstalling() {
         let what = match &c.removal {
-            Some(Removal::CleanUp) => "clean up".to_string(),
+            Some(Removal::CleanUp { .. }) => "clean up".to_string(),
             Some(Removal::One { version, .. }) => format!("remove {version}"),
             Some(Removal::All) | None => "uninstall".to_string(),
         };
@@ -443,10 +444,7 @@ pub fn install_one(args: &[String]) -> Result<()> {
         let p = ps.iter().find(|p| &p.meta().name == name).ok_or_else(|| anyhow!("no provider named {name}"))?;
         if c.uninstalling() {
             p.uninstall(&c)?;
-            Ok(match c.removal {
-                Some(Removal::CleanUp | Removal::One { .. }) => "cleaned up",
-                Some(Removal::All) | None => "uninstalled",
-            })
+            Ok(if c.removal.as_ref().is_some_and(Removal::leaves_one) { "cleaned up" } else { "uninstalled" })
         } else {
             p.install(&c)?;
             Ok("updated")

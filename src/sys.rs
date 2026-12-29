@@ -304,15 +304,52 @@ pub fn uninstall_entries(user: bool, machine: bool) -> Vec<UninstallEntry> {
     found
 }
 
-/// The folders an entry's files are in, each by its one true path, so two can be compared:
-/// variables, short names (PROGRA~1) and links resolved. One that isn't there is left out.
-pub fn entry_folders(e: &UninstallEntry) -> Vec<String> {
+/// The one folder an entry's program is in, by its true path (variables, short names and links
+/// resolved), so two can be compared. None when Windows doesn't say, or names several.
+pub fn entry_folder(e: &UninstallEntry) -> Option<String> {
     let said = match &e.folder {
         Some(f) => vec![expand_env(f)],
         None if e.msi => msi_folders(&e.key),
         None => Vec::new(),
     };
-    said.iter().filter_map(|f| true_path(Path::new(f))).collect()
+    program_folder(said.iter().filter_map(|f| true_path(Path::new(f))).collect(), &common_places())
+}
+
+/// Folders where many programs put files, so being there says nothing of where a program is.
+struct CommonPlaces {
+    /// Nothing under these is a program's own folder.
+    under: Vec<String>,
+    /// These hold programs' folders and are none themselves.
+    roots: Vec<String>,
+}
+
+fn common_places() -> CommonPlaces {
+    let all = |v: &[&str]| v.iter().map(|p| expand_env(p)).filter(|p| !p.contains('%')).map(|p| normalize(Path::new(&p))).collect();
+    CommonPlaces {
+        under: all(&[
+            "%SystemRoot%",
+            "%ProgramData%",
+            "%PUBLIC%",
+            r"%APPDATA%\Microsoft",
+            r"%USERPROFILE%\Desktop",
+            "%CommonProgramFiles%",
+            "%CommonProgramFiles(x86)%",
+        ]),
+        roots: all(&["%SystemDrive%", "%ProgramFiles%", "%ProgramFiles(x86)%", "%USERPROFILE%", "%APPDATA%", "%LOCALAPPDATA%", r"%LOCALAPPDATA%\Programs"]),
+    }
+}
+
+/// Of the folders a program has files in, the one that holds the others, once the common ones
+/// are left out.
+fn program_folder(folders: Vec<String>, common: &CommonPlaces) -> Option<String> {
+    let inside = |f: &str, of: &str| f.strip_prefix(of).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'));
+    let own: Vec<(String, String)> = folders
+        .into_iter()
+        .map(|f| (normalize(Path::new(&f)), f))
+        .filter(|(n, _)| !common.under.iter().any(|c| inside(n, c)) && !common.roots.contains(n) && n.contains('\\'))
+        .collect();
+    let top = own.iter().min_by_key(|(n, _)| n.len())?;
+    own.iter().all(|(n, _)| inside(n, &top.0)).then(|| top.1.trim_end_matches('\\').to_string())
 }
 
 fn true_path(p: &Path) -> Option<String> {
@@ -372,15 +409,16 @@ fn packed_guid(code: &str) -> Option<String> {
     Some((start + &end).to_uppercase())
 }
 
-/// The folder of a component's path. A registry component ("21:\Software\...") has none, and a
-/// file Windows shares between programs has a ? for its colon.
+/// The folder of a component's path. A registry component ("21:\Software\...") has none. A ? marks
+/// a file that programs share: "C:\?WINDOWS\system32\x.dll", or in place of the colon.
 fn component_folder(path: &str) -> Option<String> {
     let b = path.as_bytes();
     if b.len() < 4 || !b[0].is_ascii_alphabetic() || !matches!(b[1], b':' | b'?') || b[2] != b'\\' {
         return None;
     }
-    let (folder, _) = path.rsplit_once('\\')?;
-    (folder.len() > 2).then(|| folder.replacen('?', ":", 1))
+    let rest = path[3..].trim_start_matches('?');
+    let (folder, _) = rest.rsplit_once('\\')?;
+    Some(format!(r"{}:\{folder}", &path[..1]))
 }
 
 /// The files Windows deletes at its next start, because they were in use when an uninstaller
@@ -810,6 +848,8 @@ mod tests {
             assert_eq!(packed_guid(bad), None, "{bad}");
         }
         assert_eq!(component_folder(r"C:\Program Files\7-Zip\7z.dll").as_deref(), Some(r"C:\Program Files\7-Zip"));
+        // As this kind of record really looks, and as Microsoft's documentation has it.
+        assert_eq!(component_folder(r"C:\?WINDOWS\SysWOW64\vccorlib120.dll").as_deref(), Some(r"C:\WINDOWS\SysWOW64"));
         assert_eq!(component_folder(r"C?\Shared\x.dll").as_deref(), Some(r"C:\Shared"));
         for none in [r"21:\Software\7-Zip\Path", r"C:\x.dll", "", "C:"] {
             assert_eq!(component_folder(none), None, "{none}");
@@ -830,20 +870,36 @@ mod tests {
             folder: Some(f.into()),
             msi: false,
         };
-        let plain = entry_folders(&entry(&dir.join("Tool").to_string_lossy()));
-        assert_eq!(plain.len(), 1);
-        assert!(!plain[0].starts_with(r"\\?\"), "{plain:?}");
+        let plain = entry_folder(&entry(&dir.join("Tool").to_string_lossy())).unwrap();
+        assert!(!plain.starts_with(r"\\?\") && plain.ends_with("Tool"), "{plain:?}");
         let other = dir.join("x").join("..").join("TOOL").to_string_lossy().to_uppercase() + r"\";
-        assert_eq!(entry_folders(&entry(&other)), plain);
-        let windows = entry_folders(&entry("%SystemRoot%"));
-        assert_eq!(windows.len(), 1, "a variable is expanded");
-        assert!(entry_folders(&entry(&dir.join("gone").to_string_lossy())).is_empty());
-        assert!(entry_folders(&entry("src")).is_empty(), "a relative path says nothing");
+        assert_eq!(entry_folder(&entry(&other)).as_deref(), Some(plain.as_str()));
+        assert_eq!(entry_folder(&entry("%SystemRoot%")), None, "a variable is expanded, and Windows' folder is no program's");
+        assert_eq!(entry_folder(&entry(&dir.join("gone").to_string_lossy())), None);
+        assert_eq!(entry_folder(&entry("src")), None, "a relative path says nothing");
         // Every file counts, however deep.
         std::fs::create_dir_all(dir.join(r"Tool\a\b")).unwrap();
         std::fs::File::create(dir.join(r"Tool\a\b\f")).unwrap();
         assert_eq!(files_under(&dir.join("Tool")), [(dir.join(r"Tool\a\b\f"), 0)]);
         assert!(files_under(&dir.join("gone")).is_empty());
+    }
+
+    #[test]
+    fn a_programs_folder_is_the_one_that_holds_its_files_or_none() {
+        let v = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let common = CommonPlaces { under: v(&[r"c:\windows", r"c:\programdata"]), roots: v(&["c:", r"c:\program files"]) };
+        let of = |p: &[&str]| program_folder(v(p), &common);
+        let tool = Some(r"C:\Program Files\Tool".to_string());
+        assert_eq!(of(&[r"C:\Program Files\Tool\Lang", r"C:\Program Files\Tool\"]), tool);
+        // Files in places all programs share say nothing.
+        assert_eq!(of(&[r"C:\WINDOWS\Fonts", r"C:\ProgramData\Start Menu\Tool", r"C:\Program Files", r"C:\", r"C:\Program Files\Tool"]), tool);
+        assert_eq!(of(&[r"C:\Program Files\Tool", r"C:\Program Files\Tool 2"]), None, "which of two is it?");
+        for none in [&[][..], &[r"C:\Windows\System32"], &[r"C:\"], &[r"C:\Program Files\"]] {
+            assert_eq!(of(none), None, "{none:?}");
+        }
+        assert_eq!(of(&[r"C:\Windows Kits"]).as_deref(), Some(r"C:\Windows Kits"));
+        // This PC's own places: each variable is one Windows sets.
+        assert!(common_places().under.len() >= 6 && common_places().roots.len() >= 6);
     }
 
     #[test]

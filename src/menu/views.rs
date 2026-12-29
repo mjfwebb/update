@@ -463,7 +463,7 @@ impl Menu<'_> {
             lines.push(s.line(p, Some(pal::PANEL_BG), 2));
         }
         let enter = match v.copies.choices[v.cursor].removal {
-            Removal::CleanUp => "clean up",
+            Removal::CleanUp { .. } => "clean up",
             Removal::One { .. } => "remove it",
             Removal::All => "uninstall",
         };

@@ -65,10 +65,10 @@ impl Provider for Fake {
         f.hold_major(false);
         if let Some(how) = &self.e.twice {
             let copy =
-                |version: &str, folder: &str| Copy { name: format!("Fake {version}"), version: version.into(), folders: vec![folder.into()], entry: None };
+                |version: &str, folder: &str| Copy { name: format!("Fake {version}"), version: version.into(), folder: Some(folder.into()), entry: None };
             let mut two = vec![copy("2.0", r"C:\Fake"), copy("1.0", if how == "shared" { r"C:\Fake" } else { r"C:\Old fake" })];
             if how == "unknown" {
-                two[1].folders.clear();
+                two[1].folder = None;
             }
             f.copies = copies::plan(two, "fake", f.latest.as_deref().unwrap_or_default());
         }
@@ -144,7 +144,7 @@ impl Provider for Fake {
     fn uninstall(&self, c: &Check) -> Result<()> {
         let what = match &c.removal {
             None => "uninstalled".to_string(),
-            Some(Removal::CleanUp) => "cleaned".into(),
+            Some(Removal::CleanUp { version }) => format!("cleaned {version}"),
             Some(Removal::One { version, .. }) => format!("removed {version}"),
             Some(Removal::All) => "uninstalled all".into(),
         };
