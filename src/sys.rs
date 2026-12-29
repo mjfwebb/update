@@ -281,10 +281,20 @@ pub fn uninstall_entries(user: bool, machine: bool) -> Vec<UninstallEntry> {
 
 /// The entry at a place, as `UninstallEntry` has it.
 pub fn uninstall_entry(place: &str) -> Option<UninstallEntry> {
-    let (hive, path) = place.split_once('\\')?;
+    let (hive, path) = hive_of(place)?;
     let (path, key) = path.rsplit_once('\\')?;
-    let hive = if hive == "HKCU" { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE };
     read_entry(&RegKey::predef(hive).open_subkey(path).ok()?, hive, path, key.to_string(), &|_| true)
+}
+
+/// The registry key at a place, for the values `UninstallEntry` lacks.
+pub fn entry_key(place: &str) -> Option<RegKey> {
+    let (hive, path) = hive_of(place)?;
+    RegKey::predef(hive).open_subkey(path).ok()
+}
+
+fn hive_of(place: &str) -> Option<(winreg::HKEY, &str)> {
+    let (hive, path) = place.split_once('\\')?;
+    Some((if hive == "HKCU" { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE }, path))
 }
 
 fn entries_named(user: bool, machine: bool, wanted: &dyn Fn(&str) -> bool) -> Vec<UninstallEntry> {
@@ -317,19 +327,6 @@ fn read_entry(root: &RegKey, hive: winreg::HKEY, path: &str, key: String, wanted
         place: format!(r"{}\{path}\{key}", if hive == HKEY_CURRENT_USER { "HKCU" } else { "HKLM" }),
         key,
     })
-}
-
-/// The folders of the portable winget package `id` where winget put the folder on PATH, as it
-/// does when it can't make a link to the program.
-pub fn unlinked_portables(id: &str) -> Vec<String> {
-    let folder = |e: UninstallEntry| {
-        let (hive, path) = e.place.split_once('\\')?;
-        let k = RegKey::predef(if hive == "HKCU" { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE }).open_subkey(path).ok()?;
-        let is = |name: &str, want: &str| k.get_value::<String, _>(name).is_ok_and(|v| v.eq_ignore_ascii_case(want));
-        let on_path = k.get_value::<u32, _>("InstallDirectoryAddedToPath").is_ok_and(|n| n == 1);
-        (on_path && is("WinGetInstallerType", "portable") && is("WinGetPackageIdentifier", id)).then_some(e.folder)?
-    };
-    uninstall_entries(true, true).into_iter().filter_map(folder).collect()
 }
 
 /// The one folder an entry's program is in, by its true path (variables, short names and links

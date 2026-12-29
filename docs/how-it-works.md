@@ -37,7 +37,7 @@ An update keeps your start-at-sign-in choices: whatever was off in Task Manager'
 
 Installers have no common switch for a desktop icon, so after each install a run compares the shortcuts (`.lnk` files) on your desktop and on the shared one with those from before the run, and moves the new ones to the Recycle Bin. Where Windows has no bin, as for a desktop on a network share, they are deleted. When an icon that was there is gone, a new one can be the same icon under a new name, so from then on the run's new icons stay. An icon that comes after the run's last install has ended, such as one a program makes at its first start, stays too.
 
-winget gives a portable program its command with a link. When it can't make one, it puts the program's folder on PATH, and a program whose file is named for its platform, such as `codex-x86_64-pc-windows-msvc.exe`, doesn't run as `codex`. After an install, the run warns about that and gives the name that runs. It says nothing when the plain name is found on PATH, and can't tell when the file's name has no platform at its end.
+winget gives a portable program its command with a link. When it can't make one, or the package asks for none, it puts the program's folder on PATH, and a file named `codex-x86_64-pc-windows-msvc.exe` then doesn't run as `codex`. After an install, the run reads winget's own record of the links it meant to make (a SQLite file in the package's folder, or its entry in Windows' list of programs), warns about each command that isn't found on PATH, and gives the name that runs. When that record can't be read, it says nothing.
 
 `keep_line_in` on a `winget` row carries a config line, such as a database path, into the config a new major version installs in a new folder.
 

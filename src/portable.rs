@@ -1,109 +1,133 @@
 //! Portable winget packages whose command doesn't run under its own name. winget gives such a
-//! program its command name with a link. When it can't make the link, it puts the program's folder
-//! on PATH instead, and a file named "codex-x86_64-pc-windows-msvc.exe" is then no "codex".
+//! program its command with a link. Without one it puts the program's folder on PATH instead, and
+//! a file named "codex-x86_64-pc-windows-msvc.exe" is then no "codex".
 
-use crate::{sys, tool};
+use crate::{sqlite, sys, tool};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use winreg::RegKey;
+
+/// A link as winget meant to make it. Its name is the command.
+#[derive(Debug, PartialEq)]
+struct Link {
+    link: PathBuf,
+    target: PathBuf,
+}
 
 /// What to say after an install of `id` that left a command under another name.
 pub fn warning(id: &str) -> Option<String> {
-    let folders = sys::unlinked_portables(id);
-    if folders.is_empty() {
+    let entries = sys::uninstall_entries(true, true);
+    let links: Vec<Link> = entries.iter().filter_map(|e| Some(missing_links(&sys::entry_key(&e.place)?, &e.key, id))).flatten().collect();
+    if links.is_empty() {
         return None;
     }
     tool::refresh_path();
-    let files: Vec<PathBuf> = folders.iter().flat_map(|f| sys::files_under(Path::new(f))).map(|(f, _)| f).collect();
-    text(&misnamed(&files, &tool::which))
+    text(&misnamed(&links, &tool::which))
 }
 
-/// The commands that aren't found, each with the name that is: programs named for a platform.
-fn misnamed(files: &[PathBuf], which: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, String)> {
-    let one = |f: &PathBuf| {
-        let full = f.file_stem()?.to_str().filter(|_| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))?;
-        let plain = without_platform(full)?;
-        // A program in a folder that isn't on PATH is a part of the package, not its command.
-        let runs = which(&format!("{full}.exe")).is_some_and(|w| sys::normalize(&w) == sys::normalize(f));
-        (runs && which(plain).is_none()).then(|| (plain.to_string(), full.to_string()))
+/// The links of the package `id` when the entry `k`, named `key`, is its own and says that winget
+/// put the folder on PATH in their place. Empty when winget's records can't be read.
+fn missing_links(k: &RegKey, key: &str, id: &str) -> Vec<Link> {
+    let value = |name: &str| k.get_value::<String, _>(name).unwrap_or_default();
+    let on_path = k.get_value::<u32, _>("InstallDirectoryAddedToPath").is_ok_and(|n| n == 1);
+    if !on_path || value("WinGetInstallerType") != "portable" || !value("WinGetPackageIdentifier").eq_ignore_ascii_case(id) {
+        return Vec::new();
+    }
+    // A package that is one .exe has its link in the entry, and one from an archive has a file.
+    let own = vec![vec![value("SymlinkFullPath"), value("TargetFullPath")]];
+    let file = Path::new(&value("InstallLocation")).join(format!("{key}.db"));
+    let rows = sqlite::rows(&file, "SELECT filepath, symlinktarget FROM portable WHERE filetype = 3 ORDER BY filepath").unwrap_or_default();
+    let link = |r: Vec<String>| match &r[..] {
+        [link, target] if !link.is_empty() && !target.is_empty() => Some(Link { link: link.into(), target: target.into() }),
+        _ => None,
     };
-    files.iter().filter_map(one).collect()
+    own.into_iter().chain(rows).filter_map(link).collect()
 }
 
-/// "codex" for "codex-x86_64-pc-windows-msvc". None when the name doesn't end in a platform with
-/// an architecture: "setup-windows" can be the name that is meant.
-fn without_platform(name: &str) -> Option<&str> {
-    static PLATFORM: LazyLock<regex::Regex> = LazyLock::new(|| {
-        let system = "pc|windows|win|msvc|gnu|gnullvm";
-        let arch = "x86_64|x86|x64|amd64|i386|i686|aarch64|arm64|win32|win64";
-        regex::Regex::new(&format!(r"(?i)^(.+?)([-_.]v?\d+(\.\d+)+)?([-_.]({system}))*[-_.]({arch})([-_.]({system}))*$")).unwrap()
-    });
-    Some(PLATFORM.captures(name)?.get(1)?.as_str())
+/// The commands that aren't found, each with what runs in its place.
+fn misnamed(links: &[Link], which: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, String)> {
+    let one = |l: &Link| {
+        let command = l.link.file_stem()?.to_str()?;
+        if which(command).is_some() {
+            return None;
+        }
+        let found = which(l.target.file_name()?.to_str()?).is_some_and(|w| sys::normalize(&w) == sys::normalize(&l.target));
+        let runs = if found { l.target.file_stem()?.to_str()?.to_string() } else { l.target.display().to_string() };
+        Some((command.to_string(), runs))
+    };
+    links.iter().filter_map(one).collect()
 }
 
 fn text(found: &[(String, String)]) -> Option<String> {
-    let each: Vec<String> = found.iter().map(|(plain, full)| format!("\"{plain}\" isn't a command yet: run it as \"{full}\"")).collect();
-    (!each.is_empty()).then(|| format!("winget couldn't make its link, so {}", each.join(", and ")))
+    let each: Vec<String> =
+        found.iter().map(|(command, runs)| format!("\"{command}\" isn't a command, as winget made no link for it: run \"{runs}\" in a new terminal")).collect();
+    (!each.is_empty()).then(|| each.join("; "))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_platform_at_the_end_of_a_name_goes() {
-        for (name, plain) in [
-            ("codex-x86_64-pc-windows-msvc", "codex"),
-            ("yq_windows_amd64", "yq"),
-            ("tool-v1.2.3-win-ARM64", "tool"),
-            ("my-tool.x64", "my-tool"),
-            ("app-win64", "app"),
-        ] {
-            assert_eq!(without_platform(name), Some(plain), "{name}");
-        }
-        for name in ["rg", "handle64", "codex-windows-sandbox-setup", "setup-windows", "aarch64-w64-mingw32-clang", "x64", "tool-1.2.3"] {
-            assert_eq!(without_platform(name), None, "{name}");
-        }
+    fn link(command: &str, target: &str) -> Link {
+        Link { link: format!(r"C:\Links\{command}.exe").into(), target: format!(r"C:\p\{target}").into() }
     }
 
     #[test]
-    fn only_a_command_on_path_with_no_plain_name_is_told() {
-        let file = |f: &str| PathBuf::from(format!(r"C:\p\{f}"));
-        let files = [file("codex-x64.EXE"), file("codex-setup.exe"), file(r"parts\helper-x64.exe"), file("jq-x64.exe"), file("notes-x64.txt")];
-        // The folder itself is on PATH, and jq has a command from elsewhere.
+    fn only_a_command_that_isnt_found_is_told() {
+        let links = [link("codex", "codex-x64.exe"), link("setup", "setup.exe"), link("jq", "jq-x64.exe"), link("part", r"in\part-x64.exe")];
+        // C:\p is on PATH, jq has a command from elsewhere, and another part-x64 is found first.
         let which = |name: &str| match name {
             "jq" => Some(PathBuf::from(r"C:\bin\jq.cmd")),
-            "helper-x64.exe" => Some(PathBuf::from(r"C:\other\helper-x64.exe")),
-            n if n.ends_with(".exe") => Some(file(n)),
+            "part-x64.exe" => Some(PathBuf::from(r"C:\other\part-x64.exe")),
+            "setup" => Some(PathBuf::from(r"C:\p\setup.exe")),
+            n if n.ends_with(".exe") => Some(Path::new(r"C:\p").join(n)),
             _ => None,
         };
-        let found = misnamed(&files, &which);
-        assert_eq!(found, [("codex".to_string(), "codex-x64".to_string())]);
-        assert_eq!(text(&found).unwrap(), "winget couldn't make its link, so \"codex\" isn't a command yet: run it as \"codex-x64\"");
+        let found = misnamed(&links, &which);
+        let own = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(found, [own("codex", "codex-x64"), own("part", r"C:\p\in\part-x64.exe")]);
+        assert_eq!(text(&found[..1]).unwrap(), "\"codex\" isn't a command, as winget made no link for it: run \"codex-x64\" in a new terminal");
         assert_eq!(text(&[]), None);
     }
 
-    /// A package's entry in this user's list of programs, removed after the test.
-    struct Entry(String);
-    impl Drop for Entry {
+    /// A registry key of the test's own, removed after it.
+    struct Key(String);
+    impl Drop for Key {
         fn drop(&mut self) {
-            let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+            let _ = RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(&self.0);
         }
     }
 
     #[test]
-    #[ignore = "adds a pretend program to Windows' list"]
-    fn only_a_portable_package_whose_folder_is_on_path_has_no_link() {
-        let id = format!("update-test.portable-{}", std::process::id());
-        let entry = Entry(format!(r"{}\{id}", sys::UNINSTALL));
-        let (k, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).create_subkey(&entry.0).unwrap();
-        for (name, value) in [("DisplayName", "Pretend"), ("InstallLocation", r"C:\p"), ("WinGetPackageIdentifier", &id), ("WinGetInstallerType", "portable")] {
-            k.set_value(name, &value).unwrap();
-        }
-        assert!(sys::unlinked_portables(&id).is_empty(), "winget made the link");
+    fn the_links_come_from_wingets_records_when_the_folder_is_on_path() {
+        let t = sys::TempDir::new("portable").unwrap();
+        let own = Key(format!(r"Software\update-test-portable-{}", std::process::id()));
+        let (k, _) = RegKey::predef(winreg::enums::HKEY_CURRENT_USER).create_subkey(&own.0).unwrap();
+        let set = |name: &str, value: &str| k.set_value(name, &value).unwrap();
+        let links = |id: &str| missing_links(&k, "key", id);
+        set("InstallLocation", &t.path().to_string_lossy());
+        set("WinGetPackageIdentifier", "Acme.Tool");
+        set("WinGetInstallerType", "portable");
         k.set_value("InstallDirectoryAddedToPath", &1u32).unwrap();
-        assert_eq!(sys::unlinked_portables(&id.to_uppercase()), [r"C:\p"]);
-        assert!(sys::unlinked_portables("update-test.other").is_empty());
-        k.set_value("WinGetInstallerType", &"zip").unwrap();
-        assert!(sys::unlinked_portables(&id).is_empty());
+        assert_eq!(links("acme.tool"), [], "no records");
+
+        // As winget makes it: 1 is a file, 2 a folder, 3 a link.
+        let db = t.join("key.db");
+        sqlite::write(
+            &db,
+            "CREATE TABLE [portable]([filepath] TEXT NOT NULL UNIQUE COLLATE NOCASE, [filetype] INT64 NOT NULL, [sha256] BLOB, [symlinktarget] TEXT)",
+        );
+        sqlite::write(&db, r"INSERT INTO portable VALUES ('C:\p\tool-x64.exe', 1, x'00', 'no link'), ('C:\Links\tool.exe', 3, NULL, 'C:\p\tool-x64.exe')");
+        assert_eq!(links("acme.tool"), [link("tool", "tool-x64.exe")]);
+        assert_eq!(links("Acme.Other"), []);
+
+        set("SymlinkFullPath", r"C:\Links\one.exe");
+        set("TargetFullPath", r"C:\p\one-x64.exe");
+        assert_eq!(links("Acme.Tool"), [link("one", "one-x64.exe"), link("tool", "tool-x64.exe")]);
+
+        set("WinGetInstallerType", "zip");
+        assert_eq!(links("Acme.Tool"), []);
+        set("WinGetInstallerType", "portable");
+        k.set_value("InstallDirectoryAddedToPath", &0u32).unwrap();
+        assert_eq!(links("Acme.Tool"), [], "winget made the links");
     }
 }

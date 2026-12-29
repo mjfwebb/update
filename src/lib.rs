@@ -15,6 +15,7 @@ pub mod menu;
 pub mod portable;
 pub mod providers;
 pub mod run;
+pub mod sqlite;
 pub mod startup;
 pub mod state;
 pub mod step;
