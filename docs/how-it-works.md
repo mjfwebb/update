@@ -35,7 +35,15 @@ In a run, the `update` row goes last, since it replaces the exe the other instal
 
 An update keeps your start-at-sign-in choices: whatever was off in Task Manager's Startup apps before it, or not there at all, is turned off again after it, and the run says so. A first install keeps the installer's choice.
 
+Installers have no common switch for a desktop icon, so after each install a run compares the shortcuts (`.lnk` files) on your desktop and on the shared one with those from before the run, and moves the new ones to the Recycle Bin. Where Windows has no bin, as for a desktop on a network share, they are deleted. When an icon that was there is gone, a new one can be the same icon under a new name, so from then on the run's new icons stay. An icon that comes after the run's last install has ended, such as one a program makes at its first start, stays too.
+
 `keep_line_in` on a `winget` row carries a config line, such as a database path, into the config a new major version installs in a new folder.
+
+## Copies
+
+winget lists a program once for each entry in Windows' list of installed programs. For an id with several, update finds each entry's folder: its `InstallLocation`, or for an MSI without one, the one folder that holds its files in Windows Installer's records, leaving out places many programs share (Windows' own folder, ProgramData, Common Files, the desktop). Links, short names and variables are resolved first. Copies with the same folder share their files. Copies whose folders lie apart don't, but can still share shortcuts and registry keys. Anything else (no folder, several, or one inside the other) is unknown, and has no fix.
+
+A clean-up reads the entries again first, and removes nothing when they would no longer give the choice you picked, or when winget would install another version or scope. It then runs `winget uninstall --all-versions`, waits until the entries are gone and the files are still (an uninstaller can go on after it returned), and runs `winget install`. The install runs even if a copy couldn't be removed, unless winget reported a failure and every entry and every file is as it was, since the shared files go with the first copy. If Windows will delete one of the files at its next start, because it was in use, the run fails and says so. An old copy in a folder of its own goes with `winget uninstall --version`, and then `winget install --force` puts back what it shared with the copy that stays. That install names the version, scope, architecture (from the header of its .exe files) and kind of setup (Inno Setup or NSIS) of that copy, and is only offered when winget has exactly that one; an MSI installed over itself restores nothing. The run is a success only when winget lists the copies that stay and no more, and a single one is still in its folder.
 
 ## zip rows
 
