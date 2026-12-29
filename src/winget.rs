@@ -478,8 +478,7 @@ const SETTLED_LISTED: Duration = Duration::from_secs(20);
 
 /// The repair of an installed copy, when winget has the very setup it came from.
 fn repair_for(id: &str, copy: &Copy) -> Option<Repair> {
-    let place = &copy.entry.as_ref()?.0;
-    let entry = sys::uninstall_entries(true, true).into_iter().find(|e| e.place == *place)?;
+    let entry = sys::uninstall_entry(&copy.entry.as_ref()?.0)?;
     let arch = sys::architecture(Path::new(copy.folder.as_ref()?))?;
     // Inside an install too: under a limit, so it is captured, not shown, and can't hang it.
     let versions = || tool::with_default_limit(crate::providers::LOOKUP_LIMIT, || versions(id)).unwrap_or_default();

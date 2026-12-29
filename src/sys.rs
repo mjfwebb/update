@@ -254,8 +254,8 @@ pub const UNINSTALL_WOW: &str = r"Software\WOW6432Node\Microsoft\Windows\Current
 
 /// The installed programs whose display name matches `re`, from the per-user and machine lists.
 pub fn installed_programs(re: &regex::Regex, user: bool, machine: bool) -> Vec<Installed> {
-    let all = uninstall_entries(user, machine).into_iter();
-    all.filter(|e| re.is_match(&e.name)).map(|e| Installed { name: e.name, version: e.version }).collect()
+    let named = entries_named(user, machine, &|name| re.is_match(name));
+    named.into_iter().map(|e| Installed { name: e.name, version: e.version }).collect()
 }
 
 /// One entry of Windows' list of installed programs, as the registry has it.
@@ -276,6 +276,18 @@ pub struct UninstallEntry {
 
 /// Every named entry of the per-user and machine lists.
 pub fn uninstall_entries(user: bool, machine: bool) -> Vec<UninstallEntry> {
+    entries_named(user, machine, &|_| true)
+}
+
+/// The entry at a place, as `UninstallEntry` has it.
+pub fn uninstall_entry(place: &str) -> Option<UninstallEntry> {
+    let (hive, path) = place.split_once('\\')?;
+    let (path, key) = path.rsplit_once('\\')?;
+    let hive = if hive == "HKCU" { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE };
+    read_entry(&RegKey::predef(hive).open_subkey(path).ok()?, hive, path, key.to_string(), &|_| true)
+}
+
+fn entries_named(user: bool, machine: bool, wanted: &dyn Fn(&str) -> bool) -> Vec<UninstallEntry> {
     let mut found = Vec::new();
     let mut places = Vec::new();
     if user {
@@ -287,21 +299,24 @@ pub fn uninstall_entries(user: bool, machine: bool) -> Vec<UninstallEntry> {
     }
     for (hive, path) in places {
         let Ok(root) = RegKey::predef(hive).open_subkey(path) else { continue };
-        for k in root.enum_keys().flatten() {
-            let Ok(sub) = root.open_subkey(&k) else { continue };
-            let Ok(name) = sub.get_value::<String, _>("DisplayName") else { continue };
-            found.push(UninstallEntry {
-                name,
-                version: sub.get_value::<String, _>("DisplayVersion").unwrap_or_default(),
-                folder: sub.get_value::<String, _>("InstallLocation").ok().map(|f| f.trim().trim_matches('"').to_string()).filter(|f| !f.is_empty()),
-                msi: sub.get_value::<u32, _>("WindowsInstaller").is_ok_and(|n| n == 1),
-                user: hive == HKEY_CURRENT_USER,
-                place: format!(r"{}\{path}\{k}", if hive == HKEY_CURRENT_USER { "HKCU" } else { "HKLM" }),
-                key: k,
-            });
-        }
+        found.extend(root.enum_keys().flatten().filter_map(|k| read_entry(&root, hive, path, k, wanted)));
     }
     found
+}
+
+/// The entry `key` of a list, when it has a name that is `wanted`: only then is the rest read.
+fn read_entry(root: &RegKey, hive: winreg::HKEY, path: &str, key: String, wanted: &dyn Fn(&str) -> bool) -> Option<UninstallEntry> {
+    let sub = root.open_subkey(&key).ok()?;
+    let name = sub.get_value::<String, _>("DisplayName").ok().filter(|n| wanted(n))?;
+    Some(UninstallEntry {
+        name,
+        version: sub.get_value::<String, _>("DisplayVersion").unwrap_or_default(),
+        folder: sub.get_value::<String, _>("InstallLocation").ok().map(|f| f.trim().trim_matches('"').to_string()).filter(|f| !f.is_empty()),
+        msi: sub.get_value::<u32, _>("WindowsInstaller").is_ok_and(|n| n == 1),
+        user: hive == HKEY_CURRENT_USER,
+        place: format!(r"{}\{path}\{key}", if hive == HKEY_CURRENT_USER { "HKCU" } else { "HKLM" }),
+        key,
+    })
 }
 
 /// The one folder an entry's program is in, by its true path (variables, short names and links
@@ -987,6 +1002,16 @@ mod tests {
         exe("c.exe", 0x014c);
         assert_eq!(architecture(&d), None);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_entry_is_found_again_at_its_place() {
+        // This PC's own list, whatever is in it.
+        for e in uninstall_entries(true, true) {
+            let again = uninstall_entry(&e.place).unwrap_or_else(|| panic!("{} is gone", e.place));
+            assert_eq!((again.place, again.key, again.name, again.msi, again.user), (e.place, e.key, e.name, e.msi, e.user));
+        }
+        assert!(uninstall_entry("HKCU").is_none() && uninstall_entry(&format!(r"HKCU\{UNINSTALL}\no such entry")).is_none());
     }
 
     #[test]
