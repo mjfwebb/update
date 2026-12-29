@@ -19,9 +19,16 @@ impl Menu<'_> {
         });
     }
 
-    /// Checks every row again; a row whose check is still running keeps that one.
+    /// Checks every row again; a row whose check is still running keeps that one. The checks ask
+    /// winget afresh: an uninstaller can have ended since the list was saved.
     pub(super) fn start_all(&mut self) {
         crate::tool::refresh_path();
+        // Not while every row is checking: those checks share the list one of them saved.
+        if self.rows.iter().any(|r| r.ticket.is_none())
+            && let Some(f) = &self.paths.winget_list
+        {
+            let _ = std::fs::remove_file(f);
+        }
         self.checked_at = None;
         for i in 0..self.rows.len() {
             if self.rows[i].ticket.is_none() {

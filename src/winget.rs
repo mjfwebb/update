@@ -315,9 +315,34 @@ fn not_applied(p: &Package, said: &str) -> String {
     )
 }
 
-/// Removes the only copy.
+/// Removes the only copy, and waits until it is gone.
 pub fn uninstall(id: &str) -> Result<()> {
-    uninstall_with(id, "", &[])
+    uninstall_within(id, SETTLE_LIMIT)
+}
+
+fn uninstall_within(id: &str, limit: Duration) -> Result<()> {
+    uninstall_with(id, "", &[])?;
+    let started = Instant::now();
+    let look = || {
+        clear_cache();
+        let left = copies::installed(&table()?, id);
+        // Not kept while it still has the program, for a menu in another window.
+        if !left.is_empty() {
+            clear_cache();
+        }
+        Ok(left)
+    };
+    let listed = |c: &[Copy]| copies::any_listed(c, &sys::uninstall_entries(true, true));
+    let pause = |d: Duration| {
+        let end = Instant::now() + d;
+        let left = started.elapsed() < limit;
+        while left && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(500).min(d));
+            step::show("");
+        }
+        left
+    };
+    step::step("check that it is gone", || copies::wait_gone(&look, &listed, &pause))
 }
 
 /// `winget uninstall` with `which` naming the copies, as winget refuses when there are several.
@@ -541,7 +566,10 @@ fn offers_installer(out: &[String]) -> bool {
     out.iter().any(|l| l.trim_start().starts_with("Installer Url:")) || out.iter().any(|l| l.trim_start().starts_with("Store Product Id:"))
 }
 
+/// Runs a winget command that installs or uninstalls. The saved list goes first: this program can
+/// be closed before the command ends, and the list would then outlive the change.
 fn run_args(args: &[String]) -> Result<(i32, Vec<String>)> {
+    clear_cache();
     tool::run_code("winget", &args.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
@@ -1134,5 +1162,62 @@ Alternatively, cancel to abandon.
         left.sort();
         assert_eq!(left, ["acme.toolx.1.0", "other.1.0"]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_saved_list_goes_before_winget_changes_anything() {
+        // Held by the tests that use the file.
+        let _steps = step::test_lock();
+        let saved = crate::state::winget_list();
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        crate::state::write_json(&saved, &Listing::default()).unwrap();
+        // It changes nothing, and a PC without winget fails it after the list went.
+        let _ = run_args(&["--version".to_string()]);
+        assert!(!saved.exists());
+    }
+
+    /// A program in this user's list, whose uninstaller returns at once and then runs `later`.
+    struct Pretend {
+        key: String,
+        place: String,
+    }
+    impl Pretend {
+        fn new(name: &str, later: &str) -> Pretend {
+            let key = format!("update-test-{name}-{}", std::process::id());
+            let place = format!(r"{}\{key}", sys::UNINSTALL);
+            let (k, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).create_subkey(&place).unwrap();
+            let p = Pretend { key, place };
+            let later = later.replace("KEY", &format!(r"HKCU:\{}", p.place));
+            let quiet = format!("cmd.exe /c start /min powershell.exe -NoProfile -WindowStyle Hidden -Command {later}");
+            for (name, value) in [("DisplayName", p.key.as_str()), ("DisplayVersion", "1.0"), ("UninstallString", &quiet), ("QuietUninstallString", &quiet)] {
+                k.set_value(name, &value).unwrap();
+            }
+            clear_cache();
+            p
+        }
+        fn listed(&self) -> Option<String> {
+            table().unwrap().into_iter().find(|p| p.name == self.key).map(|p| p.id)
+        }
+    }
+    impl Drop for Pretend {
+        fn drop(&mut self) {
+            let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(&self.place);
+            clear_cache();
+        }
+    }
+
+    #[test]
+    #[ignore = "adds pretend programs to Windows' list and uninstalls them with winget"]
+    fn an_uninstaller_that_goes_on_after_it_returned_is_waited_for() {
+        let _steps = step::test_lock();
+        let p = Pretend::new("slow", "Start-Sleep 6; Remove-Item 'KEY'");
+        uninstall(&p.listed().unwrap()).unwrap();
+        assert!(crate::state::winget_list().exists(), "the next check reads this list");
+        assert_eq!(p.listed(), None);
+        // One that never removes its entry: the list that still has it isn't kept.
+        let p = Pretend::new("stuck", "exit");
+        let e = uninstall_within(&p.listed().unwrap(), Duration::from_secs(3)).unwrap_err().to_string();
+        assert!(e.contains("still listed"), "{e}");
+        assert!(!crate::state::winget_list().exists());
     }
 }

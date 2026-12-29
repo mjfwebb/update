@@ -111,6 +111,7 @@ pub fn main(args: Vec<String>) -> Result<i32> {
         config: config.clone(),
         log_dir: run::log_dir(),
         versions: state::versions(),
+        winget_list: state::winget_list(),
         keep_startup: true,
         desktop: (!desktop_icons).then(desktop::Desktop::of_this_pc),
         from_menu: false,
@@ -314,7 +315,8 @@ fn open_menu_tab(exe: &std::path::Path, force: bool) -> Result<i32> {
 fn menu_session(mut ps: Vec<providers::P>, opts: &run::Opts) -> Result<i32> {
     tab::set_title();
     let config = &opts.config;
-    let paths = menu::Paths { cache: Some(state::last_checks()), disabled: Some(state::disabled()), config: config.clone() };
+    let paths =
+        menu::Paths { cache: Some(state::last_checks()), winget_list: Some(state::winget_list()), disabled: Some(state::disabled()), config: config.clone() };
     let mut session = menu::Session::default();
     // The menu and its runs share the alternate screen, so quitting leaves the shell's history
     // as it was.

@@ -459,7 +459,9 @@ mod tests {
 
     #[test]
     fn a_search_reads_what_is_installed_afresh_and_says_what_winget_left_out() {
-        // In a unit test this is a folder of the test process, and no other test uses the file.
+        // In a unit test this is a folder of the test process, and the tests that use the file hold
+        // this lock.
+        let _steps = crate::step::test_lock();
         let saved = crate::state::winget_list();
         let save = || {
             std::fs::create_dir_all(saved.parent().unwrap()).unwrap();

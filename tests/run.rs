@@ -148,6 +148,7 @@ impl Env {
             config: self.config(),
             log_dir: self.dir.join("logs"),
             versions: self.dir.join("versions.json"),
+            winget_list: self.dir.join("winget-list.json"),
             keep_startup: false,
             desktop: None,
             from_menu: false,
@@ -309,6 +310,21 @@ fn clean_up_says_what_it_would_do_and_does_nothing_without_a_console() {
 
 fn pid_alive(pid: u32) -> bool {
     update::sys::processes().iter().any(|p| p.pid == pid)
+}
+
+#[test]
+fn a_run_that_did_not_end_well_drops_the_saved_winget_list() {
+    let e = Env::new("winget-list");
+    let list = e.opts(false).winget_list;
+    let kept = |name: &str, keys: &mut dyn FnMut() -> Option<KeyEvent>| {
+        std::fs::write(&list, "{}").unwrap();
+        let ended = run_updates(&e.providers(&[name]), None, &e.opts(false), keys).results.remove(0).1;
+        (ended, list.exists())
+    };
+    assert_eq!(kept("fake-old", &mut no_keys), (Ended::Updated, true));
+    let (ended, there) = kept("install-throws", &mut no_keys);
+    assert!(ended.failed() && !there, "{ended:?}");
+    assert_eq!(kept("fake-hang", &mut || Some(esc())), (Ended::Cancelled, false));
 }
 
 #[test]

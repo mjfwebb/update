@@ -101,6 +101,8 @@ pub struct Opts {
     pub log_dir: PathBuf,
     /// The saved version lists, whose installed version a run keeps right.
     pub versions: PathBuf,
+    /// The saved `winget list`, which a run that didn't end well drops.
+    pub winget_list: PathBuf,
     /// Turn back off what an update turned on at sign-in. Off in tests, which must not change
     /// this machine's startup list.
     pub keep_startup: bool,
@@ -202,6 +204,10 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
             }
         }
         cancelled = r == Ended::Cancelled;
+        // What a failed or cancelled one did isn't known, and one that was ended can't drop the list.
+        if r.failed() || cancelled {
+            let _ = std::fs::remove_file(&o.winget_list);
+        }
         match r {
             Ended::Updated => crate::versions::installed_now(&o.versions, &name, c.version.clone().or(c.latest.clone())),
             Ended::Uninstalled => crate::versions::installed_now(&o.versions, &name, None),

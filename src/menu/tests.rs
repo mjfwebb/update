@@ -258,7 +258,7 @@ fn drive_sized(ps: &[P], keys: Vec<KeyEvent>, paths: &Paths, width: usize, heigh
 }
 
 fn paths(dir: &Dir) -> Paths {
-    Paths { cache: None, disabled: Some(dir.0.join("disabled.json")), config: dir.0.join("providers.toml") }
+    Paths { cache: None, winget_list: None, disabled: Some(dir.0.join("disabled.json")), config: dir.0.join("providers.toml") }
 }
 
 #[test]
@@ -1360,6 +1360,29 @@ fn a_check_still_running_when_the_menu_leaves_is_the_one_it_comes_back_to() {
     assert!(!session.fresh.contains_key("fake-carried"));
     assert!(session.running.contains_key("fake-carried"));
 }
+
+#[test]
+fn r_drops_the_saved_winget_list_and_opening_the_menu_keeps_it() {
+    let d = Dir::new("menu-r-list");
+    let ps = fakes(&d, &["fake-current"]);
+    let list = d.0.join("winget-list.json");
+    let paths = Paths { winget_list: Some(list.clone()), ..paths(&d) };
+    let kept = |keys: Vec<KeyEvent>| {
+        std::fs::write(&list, "{}").unwrap();
+        drive(&ps, keys, &paths, 0);
+        list.exists()
+    };
+    assert!(kept(vec![key('q')]));
+    assert!(!kept(vec![key('r'), key('q')]));
+    // While the one row is still checking there is nothing to start.
+    std::fs::write(&list, "{}").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut session = Session { channel: Some((tx, rx)), next_ticket: 7, ..Default::default() };
+    session.running.insert("fake-current".into(), 7);
+    drive_in(&ps, vec![key('r'), key('q')], &paths, std::time::Duration::ZERO, &mut session);
+    assert!(list.exists());
+}
+
 // The fake kind, and so its check count, is in debug builds only.
 #[cfg(debug_assertions)]
 #[test]
