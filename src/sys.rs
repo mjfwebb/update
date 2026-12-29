@@ -359,14 +359,46 @@ fn true_path(p: &Path) -> Option<String> {
     Some(s.strip_prefix(r"\\?\").filter(|s| !s.starts_with("UNC")).map(str::to_string).unwrap_or(s))
 }
 
-/// The names of the Start menu's shortcuts, of all users and of this one, that name `folder`.
+/// Whether a file is a program, and not the uninstaller, which can stay behind alone.
+pub fn is_program(file: &Path) -> bool {
+    let name = file.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    name.ends_with(".exe") && !name.starts_with("unins")
+}
+
+/// The architecture of the programs in a folder, as winget names it. None when they differ, or
+/// there are none.
+pub fn architecture(folder: &Path) -> Option<&'static str> {
+    let programs = std::fs::read_dir(folder).ok()?.flatten().map(|f| f.path()).filter(|f| is_program(f));
+    let mut found: Vec<Option<&'static str>> = programs.map(|f| machine(&f)).collect();
+    found.dedup();
+    if let [one] = found[..] { one } else { None }
+}
+
+/// The machine an .exe is built for, from its header.
+fn machine(exe: &Path) -> Option<&'static str> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(exe).ok()?;
+    let (mut at, mut head) = ([0; 4], [0; 6]);
+    f.seek(SeekFrom::Start(0x3c)).ok()?;
+    f.read_exact(&mut at).ok()?;
+    f.seek(SeekFrom::Start(u32::from_le_bytes(at).into())).ok()?;
+    f.read_exact(&mut head).ok()?;
+    match (&head[..4], u16::from_le_bytes([head[4], head[5]])) {
+        (b"PE\0\0", 0x014c) => Some("x86"),
+        (b"PE\0\0", 0x8664) => Some("x64"),
+        (b"PE\0\0", 0xaa64) => Some("arm64"),
+        _ => None,
+    }
+}
+
+/// The Start menu's shortcuts, of all users and of this one, that name `folder`.
 pub fn start_menu_shortcuts(folder: &str) -> Vec<String> {
     let menus = [r"%ProgramData%\Microsoft\Windows\Start Menu", r"%APPDATA%\Microsoft\Windows\Start Menu"];
     let links = menus.iter().flat_map(|m| files_under(Path::new(&expand_env(m))));
     let mut found: Vec<String> = links
         .filter(|(f, size)| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) && *size < 1 << 20)
         .filter(|(f, _)| std::fs::read(f).is_ok_and(|b| names_folder(&b, folder)))
-        .filter_map(|(f, _)| Some(f.file_stem()?.to_string_lossy().into_owned()))
+        .map(|(f, _)| f.to_string_lossy().into_owned())
         .collect();
     found.sort();
     found
@@ -933,6 +965,28 @@ mod tests {
             assert!(!names_folder(&link, r"C:\Program Files\Too") && !names_folder(&link, r"C:\Program Files (x86)\Tool"));
         }
         assert!(!names_folder(&[], r"C:\x"));
+    }
+
+    #[test]
+    fn a_folder_has_the_architecture_all_its_programs_share() {
+        let d = std::env::temp_dir().join(format!("update-arch-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let exe = |name: &str, machine: u16| {
+            let mut b = vec![0; 0x46];
+            b[0x3c] = 0x40;
+            b[0x40..0x44].copy_from_slice(b"PE\0\0");
+            b[0x44..].copy_from_slice(&machine.to_le_bytes());
+            std::fs::write(d.join(name), b).unwrap();
+        };
+        // An uninstaller is 32-bit whatever it uninstalls.
+        exe("unins000.exe", 0x014c);
+        assert_eq!(architecture(&d), None);
+        exe("a.exe", 0x8664);
+        exe("b.exe", 0x8664);
+        assert_eq!(architecture(&d), Some("x64"));
+        exe("c.exe", 0x014c);
+        assert_eq!(architecture(&d), None);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

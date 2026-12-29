@@ -531,8 +531,9 @@ fn u_on_a_program_installed_twice_offers_the_fix_first() {
     let ps = fakes(&d, &["fake-separate"]);
     let picked = |keys: Vec<KeyEvent>| drive(&ps, keys, &paths(&d), 0).out.map(|o| o[0].1.removal.clone().unwrap());
     let (down, enter) = (code(KeyCode::Down), code(KeyCode::Enter));
-    let one =
-        |version: &str, left: &str, repair: Option<&str>| Some(Removal::One { version: version.into(), left: left.into(), repair: repair.map(str::to_string) });
+    let one = |version: &str, left: &str, repair: Option<&str>| {
+        Some(Removal::One { version: version.into(), left: left.into(), repair: repair.map(|v| crate::copies::Repair { version: v.into(), args: Vec::new() }) })
+    };
     assert_eq!(picked(vec![key('u'), enter]), one("1.0", "2.0", Some("2.0")));
     // Where the copy that stays can't be repaired, the old one asks too.
     let ps_list = std::mem::take(&mut ps_none);

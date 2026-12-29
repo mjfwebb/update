@@ -252,8 +252,8 @@ fn cli_clean_up(ps: &[providers::P], name: &str, opts: &run::Opts) -> Result<i32
         });
         return Ok(1);
     };
-    // Such as a new major version, which an install at the end would bring.
-    if let Some(w) = &c.warning {
+    // Such as a new major version, which the install of a clean-up would bring.
+    if let (Some(w), copies::Removal::CleanUp { .. }) = (&c.warning, &fix.removal) {
         term::say(&format!("! {w}"));
     }
     term::say(&format!("{}. {}", fix.text, fix.detail));

@@ -1,7 +1,7 @@
 //! winget: the shared package table, checks, installs, versions and release notes.
 
 use crate::check::{self, Found};
-use crate::copies::{self, Copy, Removal};
+use crate::copies::{self, Copy, Removal, Repair};
 use crate::step::{self, fail_detail};
 use crate::sys;
 use crate::tool::{self, ToolError};
@@ -200,8 +200,8 @@ pub fn parse_search(lines: &[String]) -> Vec<Package> {
 pub fn check(id: &str, any_major: bool, plain: bool) -> Result<Found> {
     let l = listing()?;
     let mut f = check_listing(&l, id, any_major);
-    let offered = || if plain { versions(id).unwrap_or_default() } else { Vec::new() };
-    f.copies = copies::plan(copies::of(&l.rows, id), id, f.latest.as_deref().unwrap_or_default(), &offered);
+    let repair = |c: &Copy| if plain { repair_for(id, c) } else { None };
+    f.copies = copies::plan(copies::of(&l.rows, id), id, f.latest.as_deref().unwrap_or_default(), &repair);
     Ok(f)
 }
 
@@ -370,12 +370,11 @@ impl copies::Pc for ThisPc<'_> {
         Ok(table()?.iter().filter(|p| p.id.eq_ignore_ascii_case(self.id)).count())
     }
 
-    fn versions(&self) -> Vec<String> {
-        // Inside an install: under a limit, so it is captured, not shown, and can't hang it.
-        if self.plain { tool::with_default_limit(crate::providers::LOOKUP_LIMIT, || versions(self.id)).unwrap_or_default() } else { Vec::new() }
+    fn repair(&self, copy: &Copy) -> Option<Repair> {
+        if self.plain { repair_for(self.id, copy) } else { None }
     }
 
-    fn ready(&self, copies: &[Copy], version: &str, pinned: bool) -> Result<()> {
+    fn ready(&self, copies: &[Copy], latest: &str) -> Result<()> {
         step::step("check that it can be installed again", || {
             let users: Vec<bool> = copies.iter().filter_map(|c| c.entry.as_ref().map(|e| e.1)).collect();
             let (scope, other) = match users[..] {
@@ -388,7 +387,7 @@ impl copies::Pc for ThisPc<'_> {
                 }
                 _ => bail!("one copy is for this user and another for the whole PC, so update can't tell which to install again. Nothing was removed"),
             };
-            self.scope.set(again(self.id, scope, other, version, |s| show_installer(self.id, s, pinned.then_some(version)))?);
+            self.scope.set(again(self.id, scope, other, latest, |s| show_installer(self.id, &again_args(s, false)))?);
             *self.files.borrow_mut() = files_of(copies);
             Ok(())
         })
@@ -424,8 +423,12 @@ impl copies::Pc for ThisPc<'_> {
         *self.files.borrow() == files_of(copies)
     }
 
-    fn install(&self, over: bool, version: Option<&str>) -> Result<()> {
-        install(self.id, "install", &again_args(self.scope.get(), over, version), None)
+    fn install(&self, over: bool) -> Result<()> {
+        install(self.id, "install", &again_args(self.scope.get(), over), None)
+    }
+
+    fn install_over(&self, repair: &Repair) -> Result<()> {
+        install(self.id, "install", &[&repair.args[..], &["--force".to_string()]].concat(), None)
     }
 
     fn listed(&self, copies: &[Copy]) -> bool {
@@ -438,7 +441,7 @@ impl copies::Pc for ThisPc<'_> {
         let now = table().ok().and_then(|t| copies::installed(&t, self.id).pop()?.folder);
         match now {
             Some(f) => sys::normalize(Path::new(&f)) == sys::normalize(Path::new(folder)),
-            None => sys::files_under(Path::new(folder)).iter().any(|(f, _)| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))),
+            None => sys::files_under(Path::new(folder)).iter().any(|(f, _)| sys::is_program(f)),
         }
     }
 
@@ -456,13 +459,12 @@ impl copies::Pc for ThisPc<'_> {
     }
 }
 
-fn again_args(scope: Option<&str>, over: bool, version: Option<&str>) -> Vec<String> {
+fn again_args(scope: Option<&str>, over: bool) -> Vec<String> {
     let mut args: Vec<String> = scope.map(|s| ["--scope", s].map(String::from).to_vec()).unwrap_or_default();
     if over {
         // Without it, winget leaves a version it still finds listed as it is.
         args.push("--force".into());
     }
-    args.extend(version.into_iter().flat_map(|v| ["--version".to_string(), v.to_string()]));
     args
 }
 
@@ -474,15 +476,41 @@ const SETTLED: Duration = Duration::from_secs(3);
 /// The same while an entry is still listed, which may be the uninstaller's last act.
 const SETTLED_LISTED: Duration = Duration::from_secs(20);
 
-/// `winget show` with the installer it would pick, for one scope when one is given.
-fn show_installer(id: &str, scope: Option<&str>, version: Option<&str>) -> Result<Vec<String>> {
+/// The repair of an installed copy, when winget has the very setup it came from.
+fn repair_for(id: &str, copy: &Copy) -> Option<Repair> {
+    let place = &copy.entry.as_ref()?.0;
+    let entry = sys::uninstall_entries(true, true).into_iter().find(|e| e.place == *place)?;
+    let arch = sys::architecture(Path::new(copy.folder.as_ref()?))?;
+    // Inside an install too: under a limit, so it is captured, not shown, and can't hang it.
+    let versions = || tool::with_default_limit(crate::providers::LOOKUP_LIMIT, || versions(id)).unwrap_or_default();
+    repair_of(&copy.version, &entry, arch, &versions, &|args| show_installer(id, args))
+}
+
+fn repair_of(
+    version: &str,
+    entry: &sys::UninstallEntry,
+    arch: &str,
+    versions: &dyn Fn() -> Vec<String>,
+    show: &dyn Fn(&[String]) -> Result<Vec<String>>,
+) -> Option<Repair> {
+    // An MSI that is installed already puts nothing back when it is installed again.
+    if entry.msi {
+        return None;
+    }
+    // Inno Setup ends its entries' keys so. No other kind of setup marks its own.
+    let kind = if entry.key.to_lowercase().ends_with("_is1") { "inno" } else { "nullsoft" };
+    let version = versions().into_iter().find(|v| copies::same_version(v, version))?;
+    let scope = if entry.user { "user" } else { "machine" };
+    let args = ["--version", &version, "--scope", scope, "--architecture", arch, "--installer-type", kind].map(String::from).to_vec();
+    let out: Vec<String> = show(&args).ok()?.iter().map(|l| l.trim().to_string()).collect();
+    let same = offers_installer(&out) && field(&out, "Installer Type")? == kind && copies::same_version(&field(&out, "Version")?, &version);
+    same.then_some(Repair { version, args })
+}
+
+/// `winget show` with the installer it would pick, given these arguments.
+fn show_installer(id: &str, more: &[String]) -> Result<Vec<String>> {
     let mut args = vec!["show", "--id", id, "--exact"];
-    if let Some(s) = scope {
-        args.extend(["--scope", s]);
-    }
-    if let Some(v) = version {
-        args.extend(["--version", v]);
-    }
+    args.extend(more.iter().map(String::as_str));
     args.extend(COMMON);
     // Inside an install step: under a limit, so it is captured, not shown, and can't hang it.
     tool::with_default_limit(crate::providers::LOOKUP_LIMIT, || tool::run("winget", &args))
@@ -952,9 +980,8 @@ Some ARP thing       ARP-Machine-X64-x     Unknown
         let ask = |latest: &str, fits: &[Option<&str>]| again("x.x", "machine", "user", latest, |s| Ok(if fits.contains(&s) { yes("1.0") } else { no() }));
         assert_eq!(ask("1.0.0.0", &[Some("machine"), None]).unwrap(), Some("machine"));
         assert_eq!(ask("1.0", &[None]).unwrap(), None, "the package names no scope");
-        assert_eq!(again_args(Some("machine"), true, None), ["--scope", "machine", "--force"]);
-        assert_eq!(again_args(None, true, Some("3.7.8")), ["--force", "--version", "3.7.8"]);
-        assert!(again_args(None, false, None).is_empty());
+        assert_eq!(again_args(Some("machine"), true), ["--scope", "machine", "--force"]);
+        assert!(again_args(None, false).is_empty());
         let e = |r: Result<Option<&'static str>>| r.unwrap_err().to_string();
         assert!(e(ask("1.0", &[Some("user"), None])).contains("only an installer for the user"));
         assert!(e(ask("1.0", &[])).contains("no installer"));
@@ -979,6 +1006,39 @@ Some ARP thing       ARP-Machine-X64-x     Unknown
     fn an_id_matches_in_any_case() {
         let f = check_in(&parse_list(&lines(LIST)), "ACME.Tool", false);
         assert!(f.installed.is_some() && f.update);
+    }
+
+    #[test]
+    fn a_copy_is_repaired_only_with_the_setup_it_came_from() {
+        let entry = |key: &str, msi: bool, user: bool| sys::UninstallEntry {
+            key: key.into(),
+            place: String::new(),
+            user,
+            name: "Tool".into(),
+            version: "3.7.8".into(),
+            folder: None,
+            msi,
+        };
+        let of = |e: &sys::UninstallEntry, has: &str, shown: &str| {
+            let show = |args: &[String]| {
+                assert!(args.contains(&"x64".to_string()));
+                Ok(lines(shown))
+            };
+            repair_of("3.7.8", e, "x64", &|| vec!["4.0".into(), has.to_string()], &show)
+        };
+        let shown = |kind: &str| format!("Found Tool [a.b]\nVersion: 3.7.8\nInstaller:\n  Installer Type: {kind}\n  Installer Url: https://a.b/c.exe\n");
+        let inno = entry("Tool_is1", false, false);
+        let r = of(&inno, "3.7.8.0", &shown("inno")).unwrap();
+        assert_eq!(r.version, "3.7.8.0");
+        assert_eq!(r.args, ["--version", "3.7.8.0", "--scope", "machine", "--architecture", "x64", "--installer-type", "inno"]);
+        let r = of(&entry("Tool", false, true), "3.7.8", &shown("nullsoft")).unwrap();
+        assert_eq!(r.args[2..], ["--scope", "user", "--architecture", "x64", "--installer-type", "nullsoft"]);
+        // An MSI; a version winget no longer has; another kind; and no installer like it.
+        assert_eq!(of(&entry("{23170F69}", true, false), "3.7.8", &shown("nullsoft")), None);
+        assert_eq!(of(&inno, "3.7.9", &shown("inno")), None);
+        assert_eq!(of(&inno, "3.7.8", &shown("wix")), None);
+        assert_eq!(of(&entry("7-Zip", false, false), "3.7.8", &shown("wix")), None);
+        assert_eq!(of(&inno, "3.7.8", "Version: 3.7.8\nInstaller:\n  No applicable installer found\n"), None);
     }
 
     #[test]

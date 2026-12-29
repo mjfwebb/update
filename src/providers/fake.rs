@@ -70,7 +70,9 @@ impl Provider for Fake {
             if how == "unknown" {
                 two[1].folder = None;
             }
-            f.copies = copies::plan(two, "fake", f.latest.as_deref().unwrap_or_default(), &|| self.e.list.clone());
+            f.copies = copies::plan(two, "fake", f.latest.as_deref().unwrap_or_default(), &|c| {
+                self.e.list.contains(&c.version).then(|| crate::copies::Repair { version: c.version.clone(), args: Vec::new() })
+            });
         }
         Ok(f)
     }

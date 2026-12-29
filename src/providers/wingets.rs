@@ -282,7 +282,7 @@ mod tests {
     fn a_row_with_an_install_of_its_own_is_never_cleaned_up() {
         let e = Entry { name: "x".into(), kind: "winget".into(), id: Some("a.b".into()), ..Default::default() };
         let one = Removal::One { version: "1".into(), left: "2".into(), repair: None };
-        let repair = Removal::One { version: "1".into(), left: "2".into(), repair: Some("2".into()) };
+        let repair = Removal::One { version: "1".into(), left: "2".into(), repair: Some(crate::copies::Repair { version: "2".into(), args: Vec::new() }) };
         let may = |e: Entry| {
             let w = Winget::new(&e).unwrap();
             [w.may(&Removal::CleanUp { version: "2".into() }), w.may(&repair), w.may(&one), w.may(&Removal::All)]
