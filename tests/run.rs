@@ -1005,13 +1005,21 @@ fn an_install_adds_no_desktop_icon_unless_the_list_says_so() {
     )
     .unwrap();
     assert!(!providers::desktop_icons(&e.config()).unwrap());
-    let clean = Some(update::desktop::Desktop { folders: vec![desktop.clone()], remove: |f| std::fs::remove_file(f) });
+    let clean = Some(update::desktop::Desktop::new(vec![desktop.clone()], |f| std::fs::remove_file(f)));
     let ps = e.providers(&["app"]);
 
     let out = run_updates(&ps, None, &Opts { desktop: clean.clone(), ..e.opts(false) }, &mut no_keys);
     assert!(out.ok, "{:?}", out.results);
     assert_eq!(icons(&desktop), ["Mine.lnk"]);
     assert!(e.log().contains("removed from the desktop: App (desktop_icons = true"), "{}", e.log());
+
+    // An uninstall adds no program, so it leaves the desktop as it finds it.
+    let mut c = providers::run_checks(&ps).remove(0);
+    c.action = Some(update::check::Action::Uninstall);
+    let out = run_updates(&ps, Some(vec![c]), &Opts { desktop: clean.clone(), ..e.opts(false) }, &mut no_keys);
+    assert_eq!(out.results[0].1, Ended::Uninstalled);
+    assert_eq!(icons(&desktop), ["App.lnk", "Mine.lnk"]);
+    std::fs::remove_file(desktop.join("App.lnk")).unwrap();
 
     // The setting on: the icon stays, and a later run with it off leaves the one that was there.
     let out = run_updates(&ps, None, &e.opts(false), &mut no_keys);
@@ -1023,11 +1031,36 @@ fn an_install_adds_no_desktop_icon_unless_the_list_says_so() {
 }
 
 #[test]
+fn an_icon_of_the_users_that_comes_back_during_the_next_install_stays() {
+    let e = Env::new("late-icon");
+    let desktop = e.dir.join("Desktop");
+    std::fs::create_dir(&desktop).unwrap();
+    let mine = desktop.join("Mine.lnk");
+    std::fs::write(&mine, "").unwrap();
+    let path = |f: &std::path::Path| f.to_string_lossy().replace('\\', "\\\\");
+    let row = |name: &str, marker: &std::path::Path| {
+        format!("[[provider]]\nname = \"{name}\"\nkind = \"fake\"\ninstalled = \"1.0\"\nlatest = \"1.1\"\nmarker = \"{}\"\n", path(marker))
+    };
+    std::fs::write(e.config(), row("a", &e.dir.join("a.txt")) + &row("b", &mine)).unwrap();
+    // Goes while a installs; b's install writes it again.
+    let mut keys = || {
+        if !e.dir.join("a.txt").exists() {
+            let _ = std::fs::remove_file(&mine);
+        }
+        None
+    };
+    let clean = update::desktop::Desktop::new(vec![desktop.clone()], |f| std::fs::remove_file(f));
+    let out = run_updates(&e.providers(&["a", "b"]), None, &Opts { desktop: Some(clean), ..e.opts(false) }, &mut keys);
+    assert!(out.ok, "{:?}", out.results);
+    assert!(std::fs::read_to_string(&mine).unwrap().contains("b@1.1"));
+}
+
+#[test]
 fn a_tools_package_adds_no_desktop_icon_either() {
     let e = Env::new("tool-icons");
     let desktop = e.dir.join("Desktop");
     std::fs::create_dir(&desktop).unwrap();
-    let opts = Opts { desktop: Some(update::desktop::Desktop { folders: vec![desktop.clone()], remove: |f| std::fs::remove_file(f) }), ..e.opts(false) };
+    let opts = Opts { desktop: Some(update::desktop::Desktop::new(vec![desktop.clone()], |f| std::fs::remove_file(f))), ..e.opts(false) };
     // Also when the tool fails after it made one.
     for code in [0, 1] {
         let tool = |_: &str, _: &[String]| {

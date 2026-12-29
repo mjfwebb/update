@@ -449,7 +449,8 @@ pub fn desktops() -> Vec<PathBuf> {
     [FOLDERID_Desktop, FOLDERID_PublicDesktop].iter().filter_map(path).collect()
 }
 
-/// Moves a file to the Recycle Bin, without a question or a UAC prompt.
+/// Moves a file to the Recycle Bin, without a question or a UAC prompt. Where Windows keeps none
+/// (a network folder, or a bin turned off) the file is deleted.
 pub fn recycle(file: &Path) -> std::io::Result<()> {
     use windows_sys::Win32::UI::Shell::*;
     // A list of paths, which an empty one ends.

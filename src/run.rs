@@ -148,6 +148,7 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
     // One for the run: a second Esc cancels the install that runs then, also when the first
     // came during the program before it.
     let mut arm = Arm::default();
+    let desktop = o.desktop.as_ref().map(crate::desktop::Desktop::from_now);
     let n = ps.len();
     let mut order: Vec<_> = ps.iter().zip(checks).collect();
     // The self-update swaps the exe that every later install's child runs from, so it goes last.
@@ -181,7 +182,6 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
         // An update keeps the user's start-at-sign-in choices; a first install keeps its own.
         let installs = !c.uninstalling() || c.removal.as_ref().is_some_and(Removal::installs);
         let startup = (o.keep_startup && c.installed.is_some() && installs).then(crate::startup::snapshot);
-        let icons = o.desktop.as_ref().filter(|_| installs).map(|d| (d, d.before()));
         let r = install_child(&name, &c, &log, &o.exe, &o.config, &mut arm, next_key).unwrap_or_else(|e| Ended::Failed(step::reason(&e)));
         if let Some(before) = startup {
             let (off, failed) = crate::startup::keep_choices(&before);
@@ -192,8 +192,8 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
                 term::say(&format!("  {YELLOW}! the install turned on {} at sign-in; Task Manager's Startup apps turns it off{RESET}", failed.join(", ")));
             }
         }
-        if let Some((desktop, before)) = icons {
-            let (gone, stayed) = desktop.remove_new(&before);
+        if let Some(desktop) = desktop.as_ref().filter(|_| installs) {
+            let (gone, stayed) = desktop.remove_new();
             if let Some(l) = gone {
                 term::say(&format!("  {DIM}{l}{RESET}"));
             }
