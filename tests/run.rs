@@ -1042,7 +1042,7 @@ fn an_icon_of_the_users_that_comes_back_during_the_next_install_stays() {
         format!("[[provider]]\nname = \"{name}\"\nkind = \"fake\"\ninstalled = \"1.0\"\nlatest = \"1.1\"\nmarker = \"{}\"\n", path(marker))
     };
     std::fs::write(e.config(), row("a", &e.dir.join("a.txt")) + &row("b", &mine)).unwrap();
-    // Goes while a installs; b's install writes it again.
+    // The icon goes during a's install; b's install writes it again.
     let mut went = false;
     let mut keys = || {
         if !went {

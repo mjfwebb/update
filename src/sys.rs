@@ -430,23 +430,17 @@ fn names_folder(link: &[u8], folder: &str) -> bool {
 
 /// This user's desktop, wherever OneDrive or a policy put it, and the one all users share.
 pub fn desktops() -> Vec<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_PublicDesktop, SHGetKnownFolderPath};
-    let path = |id: &windows_sys::core::GUID| {
-        let mut p = std::ptr::null_mut();
-        // SAFETY: on success `p` is a string that ends in a zero, read before it is freed. It is
-        // freed whatever the result, as the call asks; freeing a null pointer does nothing.
-        unsafe {
-            let ok = SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) == 0 && !p.is_null();
-            let found = ok.then(|| {
-                let len = (0..).take_while(|&i| *p.add(i) != 0).count();
-                PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(p, len)))
-            });
-            windows_sys::Win32::System::Com::CoTaskMemFree(p as _);
-            found
-        }
+    use windows_sys::Win32::UI::Shell::{CSIDL_COMMON_DESKTOPDIRECTORY, CSIDL_DESKTOPDIRECTORY, SHGetFolderPathW};
+    let path = |id: u32| {
+        // The size the call writes at most. The newer SHGetKnownFolderPath gives a string to free,
+        // with a function whose DLL would then load at every start of this program.
+        let mut buf = [0u16; 260];
+        // SAFETY: the buffer has the length the call asks for, and lives until it returns.
+        let ok = unsafe { SHGetFolderPathW(std::ptr::null_mut(), id as i32, std::ptr::null_mut(), 0, buf.as_mut_ptr()) } == 0;
+        let len = buf.iter().position(|c| *c == 0).filter(|n| ok && *n > 0)?;
+        Some(PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&buf[..len])))
     };
-    [FOLDERID_Desktop, FOLDERID_PublicDesktop].iter().filter_map(path).collect()
+    [CSIDL_DESKTOPDIRECTORY, CSIDL_COMMON_DESKTOPDIRECTORY].into_iter().filter_map(path).collect()
 }
 
 /// Moves a file to the Recycle Bin, without a question or a UAC prompt. Where Windows keeps none
