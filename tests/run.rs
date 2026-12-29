@@ -1075,3 +1075,26 @@ fn a_tools_package_adds_no_desktop_icon_either() {
         assert!(said.last().unwrap().starts_with("removed from the desktop: App ("), "{said:?}");
     }
 }
+
+#[test]
+fn an_icon_that_comes_back_with_the_next_word_stays() {
+    let e = Env::new("word-icons");
+    let desktop = e.dir.join("Desktop");
+    std::fs::create_dir(&desktop).unwrap();
+    let mine = desktop.join("Mine.lnk");
+    std::fs::write(&mine, "").unwrap();
+    let opts = Opts { desktop: Some(update::desktop::Desktop::new(vec![desktop.clone()], |f| std::fs::remove_file(f))), ..e.opts(false) };
+    // The first word's install takes the icon, the second's writes it again.
+    let tool = |_: &str, _: &[String]| {
+        if mine.exists() {
+            std::fs::remove_file(&mine).unwrap()
+        } else {
+            std::fs::write(&mine, "").unwrap()
+        }
+        Ok((0, vec!["done".to_string()]))
+    };
+    let io = update::install_new::Io { search: &|_| unreachable!(), choose: None, next_key: &mut no_keys, tool: &tool, say: &mut |_| {} };
+    let words = ["choco:a".to_string(), "choco:b".to_string()];
+    assert_eq!(update::install_new::run_all(&e.config(), &words, &opts, io).unwrap(), 0);
+    assert_eq!(icons(&desktop), ["Mine.lnk"]);
+}
