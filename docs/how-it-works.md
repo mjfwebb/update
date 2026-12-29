@@ -39,9 +39,9 @@ An update keeps your start-at-sign-in choices: whatever was off in Task Manager'
 
 ## Copies
 
-winget lists a program once for each entry in Windows' list of installed programs. For an id with several, update finds each entry's folder: its `InstallLocation`, or for an MSI without one, the folders of its files in Windows Installer's records. Folders that are the same, or inside one another, mean shared files.
+winget lists a program once for each entry in Windows' list of installed programs. For an id with several, update finds each entry's folder: its `InstallLocation`, or for an MSI without one, the folders of its files in Windows Installer's records. Links, short names and variables in them are resolved first, and one that isn't there counts as unknown. Folders that are the same, or inside one another, mean shared files.
 
-A clean-up reads the entries again first, and removes nothing when they changed since the check. It then runs `winget uninstall --all-versions`, waits until the entries are gone and the folder is still (an uninstaller can go on after it returned), and runs `winget install`. Once one entry is gone the install runs even if another couldn't be removed, since the shared files went with the first. If Windows will delete one of the files at its next start, because it was in use, the run fails and says so. An old copy in a folder of its own goes with `winget uninstall --version`.
+A clean-up reads the entries again first, and removes nothing when they changed since the check, or when winget would install another version or scope. It then runs `winget uninstall --all-versions`, waits until the entries are gone and the files are still (an uninstaller can go on after it returned), and runs `winget install`. The install runs even if a copy couldn't be removed, unless every entry and every file is as it was, since the shared files go with the first copy. If Windows will delete one of the files at its next start, because it was in use, the run fails and says so. An old copy in a folder of its own goes with `winget uninstall --version`.
 
 ## zip rows
 

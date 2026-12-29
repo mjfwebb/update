@@ -35,7 +35,7 @@ pub struct Outcome {
 pub enum Ended {
     Updated,
     Uninstalled,
-    /// One copy of several is left, or it was installed anew.
+    /// A copy of several was removed, or all were and it was installed once.
     CleanedUp,
     UpToDate,
     NotInstalled,

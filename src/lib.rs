@@ -241,14 +241,21 @@ fn cli_clean_up(ps: &[providers::P], name: &str, opts: &run::Opts) -> Result<i32
         return Ok(1);
     }
     let Some(copies) = c.copies.clone() else {
-        term::say(&format!("{name} isn't installed more than once, so there is nothing to clean up."));
+        term::say(&format!("update found no second copy of {name}, so there is nothing to clean up. It looks for one on winget rows with an id."));
         return Ok(0);
     };
     term::say(&format!("{}.", copies.text));
     let Some(fix) = copies.fix() else {
-        term::say("update can't tell which copy is safe to remove. Windows' Settings, Apps, Installed apps removes one by hand.");
+        term::say(match copies.choices[..] {
+            [] => "The row has uninstall = false in your list, so update removes nothing.",
+            _ => "There is no fix update can pick by itself. The menu's u key lists what it can remove, and Windows' Installed apps removes one by hand.",
+        });
         return Ok(1);
     };
+    // Such as a new major version, which an install at the end would bring.
+    if let Some(w) = &c.warning {
+        term::say(&format!("! {w}"));
+    }
     term::say(&format!("{}. {}", fix.text, fix.detail));
     if !term::is_tty() {
         term::say("Run this in a console to say yes to it.");

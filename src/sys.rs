@@ -263,6 +263,10 @@ pub fn installed_programs(re: &regex::Regex, user: bool, machine: bool) -> Vec<I
 pub struct UninstallEntry {
     /// The entry's registry key: a product code for an MSI.
     pub key: String,
+    /// Where the key is, which tells apart two of one name (the 32-bit list has its own).
+    pub place: String,
+    /// Installed for this user alone.
+    pub user: bool,
     pub name: String,
     pub version: String,
     /// Where it says it is installed; many entries don't.
@@ -291,10 +295,47 @@ pub fn uninstall_entries(user: bool, machine: bool) -> Vec<UninstallEntry> {
                 version: sub.get_value::<String, _>("DisplayVersion").unwrap_or_default(),
                 folder: sub.get_value::<String, _>("InstallLocation").ok().map(|f| f.trim().trim_matches('"').to_string()).filter(|f| !f.is_empty()),
                 msi: sub.get_value::<u32, _>("WindowsInstaller").is_ok_and(|n| n == 1),
+                user: hive == HKEY_CURRENT_USER,
+                place: format!(r"{}\{path}\{k}", if hive == HKEY_CURRENT_USER { "HKCU" } else { "HKLM" }),
                 key: k,
             });
         }
     }
+    found
+}
+
+/// The folders an entry's files are in, each by its one true path, so two can be compared:
+/// variables, short names (PROGRA~1) and links resolved. One that isn't there is left out.
+pub fn entry_folders(e: &UninstallEntry) -> Vec<String> {
+    let said = match &e.folder {
+        Some(f) => vec![expand_env(f)],
+        None if e.msi => msi_folders(&e.key),
+        None => Vec::new(),
+    };
+    said.iter().filter_map(|f| true_path(Path::new(f))).collect()
+}
+
+fn true_path(p: &Path) -> Option<String> {
+    // A relative path would be read against this program's own folder.
+    let full = p.is_absolute().then(|| std::fs::canonicalize(p).ok())??;
+    let s = full.to_string_lossy().into_owned();
+    Some(s.strip_prefix(r"\\?\").filter(|s| !s.starts_with("UNC")).map(str::to_string).unwrap_or(s))
+}
+
+/// Every file under a folder with its size, to see whether something changed it. Links to other
+/// folders are not followed.
+pub fn files_under(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => dirs.push(e.path()),
+                _ => found.push((e.path(), e.metadata().map(|m| m.len()).unwrap_or(0))),
+            }
+        }
+    }
+    found.sort();
     found
 }
 
@@ -773,6 +814,36 @@ mod tests {
         for none in [r"21:\Software\7-Zip\Path", r"C:\x.dll", "", "C:"] {
             assert_eq!(component_folder(none), None, "{none}");
         }
+    }
+
+    #[test]
+    fn a_folder_spelled_two_ways_is_one_folder() {
+        let d = TempDir(Some(temp().join(format!("update-true-path-{}", std::process::id()))));
+        let dir = d.0.clone().unwrap();
+        std::fs::create_dir_all(dir.join("Tool")).unwrap();
+        let entry = |f: &str| UninstallEntry {
+            key: String::new(),
+            place: String::new(),
+            user: false,
+            name: String::new(),
+            version: String::new(),
+            folder: Some(f.into()),
+            msi: false,
+        };
+        let plain = entry_folders(&entry(&dir.join("Tool").to_string_lossy()));
+        assert_eq!(plain.len(), 1);
+        assert!(!plain[0].starts_with(r"\\?\"), "{plain:?}");
+        let other = dir.join("x").join("..").join("TOOL").to_string_lossy().to_uppercase() + r"\";
+        assert_eq!(entry_folders(&entry(&other)), plain);
+        let windows = entry_folders(&entry("%SystemRoot%"));
+        assert_eq!(windows.len(), 1, "a variable is expanded");
+        assert!(entry_folders(&entry(&dir.join("gone").to_string_lossy())).is_empty());
+        assert!(entry_folders(&entry("src")).is_empty(), "a relative path says nothing");
+        // Every file counts, however deep.
+        std::fs::create_dir_all(dir.join(r"Tool\a\b")).unwrap();
+        std::fs::File::create(dir.join(r"Tool\a\b\f")).unwrap();
+        assert_eq!(files_under(&dir.join("Tool")), [(dir.join(r"Tool\a\b\f"), 0)]);
+        assert!(files_under(&dir.join("gone")).is_empty());
     }
 
     #[test]

@@ -64,7 +64,8 @@ impl Provider for Fake {
         }
         f.hold_major(false);
         if let Some(how) = &self.e.twice {
-            let copy = |version: &str, folder: &str| Copy { name: format!("Fake {version}"), version: version.into(), folders: vec![folder.into()] };
+            let copy =
+                |version: &str, folder: &str| Copy { name: format!("Fake {version}"), version: version.into(), folders: vec![folder.into()], entry: None };
             let mut two = vec![copy("2.0", r"C:\Fake"), copy("1.0", if how == "shared" { r"C:\Fake" } else { r"C:\Old fake" })];
             if how == "unknown" {
                 two[1].folders.clear();

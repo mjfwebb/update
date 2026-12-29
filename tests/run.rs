@@ -295,7 +295,7 @@ fn clean_up_says_what_it_would_do_and_does_nothing_without_a_console() {
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("installed twice in the same folder.") && out.contains("then install 2.0 once"), "{out}");
     let (code, out) = e.cli(&["--clean-up", "fake-apart"]);
-    assert!(code == 1 && out.contains("can't tell which copy"), "{code} {out}");
+    assert!(code == 1 && out.contains("no fix update can pick"), "{code} {out}");
     let (code, out) = e.cli(&["--clean-up", "fake-old"]);
     assert!(code == 0 && out.contains("nothing to clean up"), "{code} {out}");
     assert_eq!(e.cli(&["--clean-up", "nope"]).0, 1);

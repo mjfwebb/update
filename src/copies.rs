@@ -70,6 +70,9 @@ pub struct Copy {
     pub version: String,
     /// Empty when Windows doesn't say.
     pub folders: Vec<String>,
+    /// Its entry's place in the registry, and whether it is this user's alone. None when no one
+    /// entry fits.
+    pub entry: Option<(String, bool)>,
 }
 
 /// The copies of `id` in winget's table, or none when there are fewer than two.
@@ -78,23 +81,18 @@ pub fn of(rows: &[Package], id: &str) -> Vec<Copy> {
     if mine.len() < 2 {
         return Vec::new();
     }
-    located(&mine, &sys::uninstall_entries(true, true), &sys::msi_folders)
+    located(&mine, &sys::uninstall_entries(true, true), &sys::entry_folders)
 }
 
-/// Each row with the folders of its entry in Windows' list. A row that no entry or several
-/// entries fit, or two rows that fit one entry, get no folders.
-fn located(mine: &[&Package], entries: &[sys::UninstallEntry], msi_folders: &dyn Fn(&str) -> Vec<String>) -> Vec<Copy> {
+/// Each row with its entry in Windows' list. A row that no entry or several entries fit, or two
+/// rows that fit one entry, get none, and no folders.
+fn located(mine: &[&Package], entries: &[sys::UninstallEntry], folders: &dyn Fn(&sys::UninstallEntry) -> Vec<String>) -> Vec<Copy> {
     let found: Vec<Option<usize>> = mine.iter().map(|p| entry_of(p, entries)).collect();
-    let folders = |i: Option<usize>| -> Vec<String> {
-        let Some(i) = i.filter(|i| found.iter().filter(|f| **f == Some(*i)).count() == 1) else { return Vec::new() };
-        let e = &entries[i];
-        match &e.folder {
-            Some(f) => vec![f.clone()],
-            None if e.msi => msi_folders(&e.key),
-            None => Vec::new(),
-        }
+    let copy = |(p, i): (&&Package, &Option<usize>)| {
+        let e = i.filter(|_| found.iter().filter(|f| *f == i).count() == 1).map(|i| &entries[i]);
+        Copy { name: p.name.clone(), version: p.version.clone(), folders: e.map(folders).unwrap_or_default(), entry: e.map(|e| (e.place.clone(), e.user)) }
     };
-    mine.iter().zip(&found).map(|(p, i)| Copy { name: p.name.clone(), version: p.version.clone(), folders: folders(*i) }).collect()
+    mine.iter().zip(&found).map(copy).collect()
 }
 
 /// Whether an entry has the name winget shows, which it cuts with … when long.
@@ -105,7 +103,7 @@ fn fits(shown: &str, entry: &sys::UninstallEntry) -> bool {
 
 /// Whether Windows still lists one of the copies.
 pub fn any_listed(copies: &[Copy], entries: &[sys::UninstallEntry]) -> bool {
-    copies.iter().any(|c| entries.iter().any(|e| fits(&c.name, e) && e.version.trim() == c.version))
+    copies.iter().filter_map(|c| c.entry.as_ref()).any(|(place, _)| entries.iter().any(|e| e.place == *place))
 }
 
 /// The entry with the row's name, and with its version when several have that name.
@@ -164,7 +162,11 @@ pub fn plan(mut copies: Vec<Copy>, id: &str, latest: &str) -> Option<Copies> {
     let made = |text: String, choices: Vec<Choice>| Some(Copies { text, quiet: false, choices });
 
     let pairs: Vec<(usize, usize)> = (0..copies.len()).flat_map(|i| (i + 1..copies.len()).map(move |j| (i, j))).collect();
-    if pairs.iter().any(|&(i, j)| share_a_folder(&copies[i], &copies[j])) {
+    let sharing = pairs.iter().filter(|&&(i, j)| share_a_folder(&copies[i], &copies[j])).count();
+    if sharing > 0 && sharing < pairs.len() {
+        return made(format!("{name} is installed {times}, and only some of the copies share a folder"), vec![all]);
+    }
+    if sharing > 0 {
         let fix = Choice {
             text: format!("Clean up: uninstall {both}, then install {} once", shortest(latest, &copies)),
             detail: format!("The copies share their files, so removing one would break the other. {name} is gone until the install at the end."),
@@ -191,7 +193,8 @@ pub fn plan(mut copies: Vec<Copy>, id: &str, latest: &str) -> Option<Copies> {
                 text: format!("Remove {}", copies[i].version),
                 detail: format!("Uninstalls the copy in {}. {} stays, in {}.", copies[i].folders[0], left.version, left.folders[0]),
                 removal: Removal::One { version: copies[i].version.clone(), left: left.version.clone() },
-                fix: i == 0,
+                // Of three or more, which to keep is for the user to say.
+                fix: i == 0 && copies.len() == 2,
             }
         })
         .collect();
@@ -215,12 +218,14 @@ pub trait Pc {
     fn copies(&self) -> Result<Vec<Copy>>;
     /// How many entries winget lists now, a single one included.
     fn count(&self) -> Result<usize>;
-    /// Fails when the program couldn't be installed again.
-    fn ready(&self) -> Result<()>;
+    /// Fails when the program couldn't be installed again as it is, at version `latest`.
+    fn ready(&self, copies: &[Copy], latest: &str) -> Result<()>;
     /// The copy of one version, or every copy.
     fn uninstall(&self, version: Option<&str>) -> Result<()>;
     /// Waits for uninstallers that go on after they returned.
-    fn settle(&self, gone: &[Copy]) -> Result<()>;
+    fn settle(&self, gone: &[Copy]);
+    /// Whether the files are all as they were at `ready`.
+    fn intact(&self, copies: &[Copy]) -> bool;
     /// `over`: an entry may still be listed, and the files are put back all the same.
     fn install(&self, over: bool) -> Result<()>;
     /// The files in these folders that Windows deletes at its next start.
@@ -228,7 +233,7 @@ pub trait Pc {
 }
 
 /// Does `removal`, if what is installed now still offers it.
-pub fn remove(pc: &dyn Pc, id: &str, removal: &Removal) -> Result<()> {
+pub fn remove(pc: &dyn Pc, id: &str, removal: &Removal, latest: &str) -> Result<()> {
     let copies = pc.copies()?;
     if !plan(copies.clone(), id, "").is_some_and(|p| p.choices.iter().any(|c| c.removal == *removal)) {
         bail!("the copies changed since the check, so nothing was removed. Check again");
@@ -238,44 +243,53 @@ pub fn remove(pc: &dyn Pc, id: &str, removal: &Removal) -> Result<()> {
         Removal::One { version, .. } => {
             pc.uninstall(Some(version))?;
             let gone: Vec<Copy> = copies.iter().filter(|c| c.version == *version).cloned().collect();
-            pc.settle(&gone)?;
+            pc.settle(&gone);
             match pc.count()? {
                 0 => bail!("no copy is listed any more, so the program needs installing again"),
                 n if n >= copies.len() => bail!("the uninstaller ran, but {version} is still listed"),
                 _ => Ok(()),
             }
         }
-        Removal::CleanUp => clean_up(pc, &copies),
+        Removal::CleanUp => clean_up(pc, &copies, latest),
     }
 }
 
-fn clean_up(pc: &dyn Pc, copies: &[Copy]) -> Result<()> {
-    pc.ready()?;
+fn clean_up(pc: &dyn Pc, copies: &[Copy], latest: &str) -> Result<()> {
+    pc.ready(copies, latest)?;
     let failed = pc.uninstall(None).err();
+    // Before anything is counted: an uninstaller can have returned and still be at work.
+    pc.settle(copies);
+    let listed = pc.count().unwrap_or(copies.len());
     if let Some(e) = &failed
-        && pc.count().is_ok_and(|n| n >= copies.len())
+        && listed >= copies.len()
+        && pc.intact(copies)
     {
-        bail!("{}. Every copy is still listed", step::reason(e).trim_end_matches('.'));
+        bail!("{}. Nothing was removed", step::reason(e).trim_end_matches('.'));
     }
-    // From here an entry is gone and the shared files with it, so the install runs whatever
-    // happens: it is what makes the program work again.
-    let _ = pc.settle(copies);
-    if let Err(e) = pc.install(failed.is_some()) {
+    // From here shared files may be gone, so the install runs whatever happened: it is what makes
+    // the program work again.
+    if let Err(e) = pc.install(listed > 0) {
         bail!("it was uninstalled, but installing it again failed: {}", step::reason(&e));
     }
     let folders: Vec<String> = copies.iter().flat_map(|c| c.folders.clone()).collect();
     let doomed = pc.doomed(&folders);
     if !doomed.is_empty() {
-        bail!("it was installed again, but Windows deletes {} at its next start. Restart, then put that back by picking a version with v", doomed.join(", "));
+        bail!(
+            "it was installed again, but Windows deletes {} at its next start. Restart, then put that back by picking its version with v in the menu",
+            doomed.join(", ")
+        );
     }
-    if let Some(e) = failed {
-        bail!("a copy couldn't be uninstalled ({}), so the program was installed again over it", step::reason(&e));
+    match (pc.count()?, failed) {
+        (1, _) => Ok(()),
+        (0, _) => bail!("the install ended well, but winget doesn't list the program"),
+        (n, Some(e)) => bail!("it was installed again, but is still listed {n} times, as a copy couldn't be uninstalled: {}", step::reason(&e)),
+        (n, None) => bail!("it was installed again, but is still listed {n} times"),
     }
-    match pc.count()? {
-        1 => Ok(()),
-        0 => bail!("the install ended well, but winget doesn't list the program"),
-        n => bail!("it was installed again, but is still listed {n} times"),
-    }
+}
+
+/// Whether two versions are one, however many zeros end them.
+pub fn same_version(a: &str, b: &str) -> bool {
+    a == b || numbers(a).is_some_and(|n| numbers(b) == Some(n))
 }
 
 #[cfg(test)]
@@ -284,7 +298,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     fn copy(name: &str, version: &str, folders: &[&str]) -> Copy {
-        Copy { name: name.into(), version: version.into(), folders: folders.iter().map(|f| f.to_string()).collect() }
+        Copy { name: name.into(), version: version.into(), folders: folders.iter().map(|f| f.to_string()).collect(), entry: None }
     }
     /// As 7-Zip 26.06 is listed when its MSI is installed over its .exe setup.
     fn seven() -> Vec<Copy> {
@@ -344,17 +358,23 @@ mod tests {
         let row = |name: &str, version: &str| Package { id: "a.a".into(), name: name.into(), version: version.into(), ..Default::default() };
         let entry = |key: &str, name: &str, version: &str, folder: Option<&str>| sys::UninstallEntry {
             key: key.into(),
+            place: format!("list/{key}"),
+            user: key == "one",
             name: name.into(),
             version: version.into(),
             folder: folder.map(str::to_string),
             msi: folder.is_none(),
         };
-        let msi = |key: &str| vec![format!("msi {key}")];
+        let msi = |e: &sys::UninstallEntry| vec![e.folder.clone().unwrap_or(format!("msi {}", e.key))];
         let firsts = |rows: &[&Package], e: &[sys::UninstallEntry]| -> Vec<String> {
             located(rows, e, &msi).into_iter().map(|c| c.folders.first().cloned().unwrap_or_default()).collect()
         };
         let e = [entry("one", "Tool 1 (long name)", "1", Some("one's")), entry("{two}", "Tool 2", "2.0.0", None)];
         assert_eq!(firsts(&[&row("Tool 1 (lo…", "1"), &row("Tool 2", "2")], &e), ["one's", "msi {two}"]);
+        // A version winget maps to another one still has its entry, by which it is waited for.
+        let got = located(&[&row("Tool 1 (lo…", "1"), &row("Tool 2", "2")], &e, &msi);
+        assert_eq!(got[0].entry, Some(("list/one".into(), true)));
+        assert!(any_listed(&got[1..], &e) && !any_listed(&got[1..], &e[..1]));
         // One name twice: the version decides, and two rows never take one entry.
         let e = [entry("x", "Tool", "1", Some("x's")), entry("y", "Tool", "2", Some("y's"))];
         assert_eq!(firsts(&[&row("Tool", "2"), &row("Tool", "1")], &e), ["y's", "x's"]);
@@ -366,6 +386,7 @@ mod tests {
     struct FakePc {
         copies: Vec<Copy>,
         not_ready: bool,
+        files_changed: bool,
         uninstall_fails: bool,
         install_fails: bool,
         doomed: Vec<String>,
@@ -373,7 +394,6 @@ mod tests {
         counts: RefCell<Vec<usize>>,
         did: RefCell<Vec<String>>,
         settled: Cell<usize>,
-        never_settles: bool,
     }
     impl Pc for FakePc {
         fn copies(&self) -> Result<Vec<Copy>> {
@@ -382,16 +402,20 @@ mod tests {
         fn count(&self) -> Result<usize> {
             Ok(self.counts.borrow_mut().remove(0))
         }
-        fn ready(&self) -> Result<()> {
+        fn ready(&self, _: &[Copy], latest: &str) -> Result<()> {
+            assert_eq!(latest, "9");
             if self.not_ready { bail!("no installer") } else { Ok(()) }
         }
         fn uninstall(&self, version: Option<&str>) -> Result<()> {
             self.did.borrow_mut().push(format!("uninstall {}", version.unwrap_or("all")));
             if self.uninstall_fails { bail!("exit code 5") } else { Ok(()) }
         }
-        fn settle(&self, gone: &[Copy]) -> Result<()> {
+        fn settle(&self, gone: &[Copy]) {
             self.settled.set(gone.len());
-            if self.never_settles { bail!("still busy") } else { Ok(()) }
+        }
+        fn intact(&self, _: &[Copy]) -> bool {
+            assert!(self.settled.get() > 0, "looked at before the uninstaller ended");
+            !self.files_changed
         }
         fn install(&self, over: bool) -> Result<()> {
             self.did.borrow_mut().push(if over { "install over" } else { "install" }.into());
@@ -402,7 +426,7 @@ mod tests {
         }
     }
     fn run(pc: &FakePc, r: &Removal) -> (Vec<String>, String) {
-        let out = remove(pc, "x.x", r);
+        let out = remove(pc, "x.x", r, "9");
         (pc.did.borrow().clone(), out.err().map(|e| e.to_string()).unwrap_or_default())
     }
     fn pc(copies: Vec<Copy>, counts: &[usize]) -> FakePc {
@@ -411,13 +435,13 @@ mod tests {
 
     #[test]
     fn a_clean_up_uninstalls_all_and_installs_once() {
-        let p = pc(seven(), &[1]);
+        let p = pc(seven(), &[0, 1]);
         assert_eq!(run(&p, &Removal::CleanUp), (vec!["uninstall all".into(), "install".into()], String::new()));
         assert_eq!(p.settled.get(), 2);
-        // An uninstaller that never seems to end doesn't keep the program from coming back.
-        let p = FakePc { never_settles: true, ..pc(seven(), &[1]) };
-        assert_eq!(run(&p, &Removal::CleanUp).0, ["uninstall all", "install"]);
-        let (_, e) = run(&pc(seven(), &[2]), &Removal::CleanUp);
+        // An uninstaller that says it worked and leaves its entry: the shared files went with the
+        // other, so they are put back over it, and never taken for being there.
+        let (did, e) = run(&pc(seven(), &[1, 2]), &Removal::CleanUp);
+        assert_eq!(did, ["uninstall all", "install over"]);
         assert!(e.contains("still listed 2 times"), "{e}");
     }
 
@@ -429,18 +453,40 @@ mod tests {
 
     #[test]
     fn a_clean_up_that_removed_something_always_installs() {
+        let failing = |counts: &[usize]| FakePc { uninstall_fails: true, ..pc(seven(), counts) };
         // Nothing went: the program is left alone.
-        let (did, e) = run(&FakePc { uninstall_fails: true, ..pc(seven(), &[2]) }, &Removal::CleanUp);
+        let (did, e) = run(&failing(&[2]), &Removal::CleanUp);
         assert_eq!(did, ["uninstall all"]);
-        assert!(e.ends_with("Every copy is still listed"), "{e}");
-        // One went, and the shared files with it.
-        let (did, e) = run(&FakePc { uninstall_fails: true, ..pc(seven(), &[1]) }, &Removal::CleanUp);
+        assert!(e.ends_with("Nothing was removed"), "{e}");
+        // Both are still listed, but files went.
+        let (did, _) = run(&FakePc { files_changed: true, ..failing(&[2, 2]) }, &Removal::CleanUp);
         assert_eq!(did, ["uninstall all", "install over"]);
-        assert!(e.contains("couldn't be uninstalled"), "{e}");
-        let (_, e) = run(&FakePc { install_fails: true, ..pc(seven(), &[]) }, &Removal::CleanUp);
+        // One went, and the shared files with it.
+        let (did, e) = run(&failing(&[1, 2]), &Removal::CleanUp);
+        assert_eq!(did, ["uninstall all", "install over"]);
+        assert!(e.contains("couldn't be uninstalled: exit code 5"), "{e}");
+        // Both went, whatever the exit code said (an MSI that wants a restart).
+        assert_eq!(run(&failing(&[0, 1]), &Removal::CleanUp), (vec!["uninstall all".into(), "install".into()], String::new()));
+        let (_, e) = run(&FakePc { install_fails: true, ..pc(seven(), &[0]) }, &Removal::CleanUp);
         assert!(e.contains("installing it again failed") && e.ends_with("no network"), "{e}");
-        let (_, e) = run(&FakePc { doomed: vec!["7-zip.dll".into()], ..pc(seven(), &[1]) }, &Removal::CleanUp);
+        let (_, e) = run(&FakePc { doomed: vec!["7-zip.dll".into()], ..pc(seven(), &[0, 1]) }, &Removal::CleanUp);
         assert!(e.contains("deletes 7-zip.dll at its next start"), "{e}");
+    }
+
+    #[test]
+    fn three_copies_have_a_fix_only_when_all_share_a_folder() {
+        let three = |folders: [&str; 3]| plan((0..3).map(|i| copy("A", &format!("{}", i + 1), &[folders[i]])).collect(), "a.a", "3").unwrap();
+        let removals = |p: &Copies| p.choices.iter().map(|c| (c.removal.clone(), c.fix)).collect::<Vec<_>>();
+        let p = three([r"C:\a", r"C:\a", r"C:\a"]);
+        assert_eq!(removals(&p), [(Removal::CleanUp, true), (Removal::All, false)]);
+        assert_eq!(p.text, "A is installed 3 times in the same folder");
+        // The third has nothing to do with the other two, and no one Enter takes it.
+        let p = three([r"C:\a", r"C:\a", r"C:\b"]);
+        assert_eq!(removals(&p), [(Removal::All, false)]);
+        assert!(p.text.contains("only some"), "{}", p.text);
+        let p = three([r"C:\a", r"C:\b", r"C:\c"]);
+        assert!(p.fix().is_none() && p.choices.len() == 4, "{p:?}");
+        assert_eq!(p.text, "A 1, 2 are also installed, in folders of their own");
     }
 
     #[test]

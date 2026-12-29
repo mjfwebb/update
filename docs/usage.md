@@ -77,11 +77,11 @@ A row with an update or a failed check has its name in bold. An amber `major upd
 
 ## Installed twice
 
-A winget program can be listed twice by Windows, and its row then has an amber `!`. `u` opens what can be done, with the fix that leaves one copy first. Enter runs that one at once; the other choices ask for a `y`.
+A winget program can be listed twice by Windows, and its row then has an amber `!`. `u` opens what can be done, with the safe fix first when there is one. Enter runs the fix at once; the other choices ask for a `y`.
 
-- **In the same folder**, such as 7-Zip from its `.exe` setup and then from winget's MSI: the copies share their files, so removing one would break the other. Clean up uninstalls every copy and installs the program once, at the version winget offers. It first checks that winget has an installer for this PC. The program is gone in between, so let the run finish: after a cancel, install it again from its row (Enter, or `v` when the row still shows a version). Settings the uninstaller removes, such as file associations, may need setting again.
-- **In folders of their own**, such as an old 32-bit Audacity beside the 64-bit one: the older copy is uninstalled, and the newer one stays as it is.
-- **When update can't tell** where a copy is, or winget can't tell the versions apart, only uninstalling every copy is offered.
+- **In the same folder**, such as 7-Zip from its `.exe` setup and then from winget's MSI: the copies share their files, so removing one would break the other. Clean up uninstalls every copy and installs the program once, for the same user or the whole PC as before, at the version the menu names. It first checks that winget has that version for this PC, and removes nothing when it hasn't. A row with `extra`, `verb` or `keep_line_in` has no clean-up, as its install needs more than winget's own. The program is gone in between, so let the run finish: after a cancel, install it again from its row (Enter, or `v` when the row still shows a version). Settings the uninstaller removes, such as file associations, may need setting again.
+- **In folders of their own**, such as an old 32-bit Audacity beside the 64-bit one: the older copy is uninstalled, and the newer one stays as it is. With three copies or more there is no fix to run at once: you pick each one to remove.
+- **When update can't tell** where a copy is, when only some of the copies share a folder, or when winget can't tell the versions apart, only uninstalling every copy is offered.
 
 `a` and `--all` never remove a copy. `copies = "keep"` on the row turns the warning off, for copies you want.
 

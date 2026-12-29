@@ -277,7 +277,7 @@ mod tests {
 
     #[test]
     fn copies_warn_with_the_fix_of_the_place_unless_they_are_kept() {
-        let copy = |v: &str| crate::copies::Copy { name: "Tool".into(), version: v.into(), folders: vec!["one".into()] };
+        let copy = |v: &str| crate::copies::Copy { name: "Tool".into(), version: v.into(), folders: vec!["one".into()], entry: None };
         let copies = crate::copies::plan(vec![copy("1"), copy("2")], "a.a", "2");
         let mut c = Check { name: "tool".into(), warning: Some("close it".into()), copies, ..Default::default() };
         let at = |c: &Check, p: Place| c.warnings(p).unwrap();
