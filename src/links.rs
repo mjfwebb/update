@@ -52,8 +52,9 @@ struct Declined {
     command: String,
 }
 
-/// The links as they should be now, and what couldn't be done. A run with admin rights leaves
-/// them alone: anything this user runs can write the files that say where they are.
+/// Brings the links up to date with what winget did, and says on the console what couldn't be
+/// done. A run with admin rights leaves them alone: anything this user runs can write the files
+/// that say where they are.
 pub fn repair() {
     if sys::is_elevated() {
         return;
@@ -186,8 +187,8 @@ fn make(id: &str, l: &Link) -> Result<Option<Made>> {
 const WAIT: Duration = Duration::from_secs(60);
 
 /// Offers a command for each program of the packages `ids` that runs only under another name.
-/// `file` holds the links. When it read a key that stops a run, as that key can have been meant for
-/// the run, and the next one too.
+/// `file` holds the links. Returns when a key that stops a run was last read here: it can have been
+/// meant for the run, and so can the next one.
 pub fn offer(file: &Path, ids: &[String], next_key: &mut dyn FnMut() -> Option<KeyEvent>) -> Option<Instant> {
     if ids.is_empty() || sys::is_elevated() {
         return None;
@@ -220,7 +221,9 @@ fn offer_in(file: &Path, found: &[(String, Link)], next_key: &mut dyn FnMut() ->
         }
         let name = |p: &Path| term::sanitize(&p.file_name().unwrap_or_default().to_string_lossy());
         let command = term::sanitize(&no.command);
-        drop_typed(next_key);
+        if !drop_typed(next_key, wait) {
+            return Ok(());
+        }
         term::say("");
         term::say(&format!(
             "Add the command {command}? It makes {} beside {}. y adds it, n doesn't and won't ask again, Esc asks another time.",
@@ -252,16 +255,30 @@ fn add(file: &Path, id: &str, l: &Link) -> Result<()> {
     state::change_json::<Links>(file, |s| s.made.push(made)).or_else(|e| remove(&link).and(Err(e)))
 }
 
-/// The looks for a key in a row that find none before there is none.
-const QUIET: usize = 200;
+/// How often a wait looks for a key.
+const LOOKS: u32 = 3000;
 
-/// Reads the keys typed during the run, which answer nothing. One look that finds none isn't the
-/// end of them: a Shift going down ends it, with the letter after it still there.
-fn drop_typed(next_key: &mut dyn FnMut() -> Option<KeyEvent>) {
+/// How many looks in a row must find no key before a question: with `WAIT` over a second, as a key
+/// held down can take that long to come again.
+const QUIET: usize = 60;
+
+/// Reads the keys typed before a question, which don't answer it, until none is held down. One look
+/// that finds none isn't the end of them: a Shift going down ends it, with the letter after it
+/// still there. False when they don't end.
+fn drop_typed(next_key: &mut dyn FnMut() -> Option<KeyEvent>, wait: Duration) -> bool {
     let mut quiet = 0;
-    while quiet < QUIET {
-        quiet = if next_key().is_some() { 0 } else { quiet + 1 };
+    for _ in 0..LOOKS {
+        if next_key().is_some() {
+            quiet = 0;
+            continue;
+        }
+        quiet += 1;
+        if quiet == QUIET {
+            return true;
+        }
+        std::thread::sleep(wait / LOOKS);
     }
+    false
 }
 
 /// The answer: y or n. None for a key that stops a run, which can have been meant for the install
@@ -271,7 +288,7 @@ fn answer(next_key: &mut dyn FnMut() -> Option<KeyEvent>, wait: Duration) -> Opt
     let end = Instant::now() + wait;
     while Instant::now() < end {
         let Some(k) = next_key() else {
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(wait / LOOKS);
             continue;
         };
         if crate::run::is_stop(&k) {
@@ -382,6 +399,28 @@ mod tests {
         std::fs::write(p.command(), "mine").unwrap();
         p.ask("y");
         assert_eq!((p.runs().as_deref(), p.links().made.len()), (Some("mine"), 0));
+    }
+
+    #[test]
+    fn a_key_held_down_answers_one_question_at_most() {
+        // It comes again after up to a second, and then many times a second.
+        let held = |c| [vec![Some(c)], vec![None; 50], [Some(c), None, None].repeat(30)].concat();
+        let ask = |keys: Vec<Option<char>>| {
+            let (a, b) = (Package::new(), Package::new());
+            let found = [&a, &b].map(|p| ("Acme.Tool".to_string(), p.link.clone()));
+            let mut keys = keys.into_iter();
+            let mut next = || keys.next().flatten().map(|c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            offer_noting_stops(&a.file(), &found, &mut next, Duration::from_millis(50));
+            (a.runs().is_some(), b.runs().is_some(), a.links().declined.len())
+        };
+        let quiet = vec![None; QUIET];
+        assert_eq!(ask([quiet.clone(), held('y')].concat()), (true, false, 0));
+        assert_eq!(ask([quiet.clone(), held('n')].concat()), (false, false, 1));
+        assert_eq!(ask([quiet.clone(), held('y'), quiet, vec![Some('y')]].concat()), (true, true, 0));
+        // Held since before the first.
+        assert_eq!(ask(held('n')), (false, false, 0));
+        // It never ends.
+        assert!(!drop_typed(&mut || Some(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)), Duration::ZERO));
     }
 
     #[test]
