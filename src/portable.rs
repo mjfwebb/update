@@ -50,6 +50,11 @@ fn misnamed(links: &[Link], which: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(Str
     for l in links {
         let name = |p: &Path| p.file_stem().and_then(|s| s.to_str()).map(str::to_string);
         let (Some(command), Some(runs), Some(file)) = (name(&l.link), name(&l.target), l.target.file_name().and_then(|f| f.to_str())) else { continue };
+        // Such a command is found when its program is. A package can have hundreds, and each search
+        // goes through all of PATH.
+        if command.eq_ignore_ascii_case(&runs) {
+            continue;
+        }
         let is_target = |w: PathBuf| sys::normalize(&w) == sys::normalize(&l.target);
         let pair = (command, runs);
         // The same package can be there for this user and for the whole PC.
@@ -82,7 +87,7 @@ mod tests {
     fn only_a_command_that_isnt_found_is_told() {
         let links = [
             link("codex", "codex-x64.exe"),
-            link("setup", "setup.exe"),
+            link("setup", "Setup.exe"),
             link("jq", "jq-x64.exe"),
             link("part", r"in\part-x64.exe"),
             link("gone", r"gone.txt"),
@@ -93,7 +98,7 @@ mod tests {
         let which = |name: &str| match name {
             "jq" => Some(PathBuf::from(r"C:\bin\jq.cmd")),
             "part-x64.exe" => Some(PathBuf::from(r"C:\other\part-x64.exe")),
-            "setup" => Some(PathBuf::from(r"C:\p\setup.exe")),
+            "setup" | "Setup.exe" => panic!("no search is needed"),
             n if n.ends_with(".exe") => Some(Path::new(r"C:\p").join(n)),
             _ => None,
         };

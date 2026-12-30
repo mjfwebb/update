@@ -11,7 +11,8 @@ const ROW: c_int = 100;
 const DONE: c_int = 101;
 const READ_ONLY: c_int = 1;
 /// SQLite's own steps after which a read ends, far above what a table of a package's files needs.
-/// The pages of a file can be made to go round without an end.
+/// The pages of a file can be made to go round without an end. It isn't a limit on time: a file made
+/// for it can still make one step, or the reading of its list of tables, slow.
 const MOST_STEPS: c_int = 100_000;
 /// A query that gives more rows is an error: the package with the most links seen has 270.
 const MOST_ROWS: usize = 1000;
@@ -78,7 +79,7 @@ impl Api {
 }
 
 /// The rows a query of one table gives, every value as text and NULL as "". Anything but a plain
-/// read of `table` is an error, as is a file that takes too much to read.
+/// read of `table` is an error, as is a read past the limits above.
 pub fn rows(file: &Path, table: &str, query: &str) -> Result<Vec<Vec<String>>> {
     run(file, query, READ_ONLY, Some(&CString::new(table)?))
 }
