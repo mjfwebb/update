@@ -494,7 +494,15 @@ pub fn console_key() -> Option<KeyEvent> {
     if !term::is_tty() {
         return None;
     }
-    while crossterm::event::poll(Duration::ZERO).unwrap_or(false) {
+    // At most as many as a console keeps, whatever comes.
+    for _ in 0..10_000 {
+        if !crossterm::event::poll(Duration::ZERO).unwrap_or(false) {
+            // A Shift going down also ends that wait, with the letter after it still there.
+            if !term::input_waits() {
+                return None;
+            }
+            continue;
+        }
         if let Ok(Event::Key(k)) = crossterm::event::read()
             && k.kind == KeyEventKind::Press
         {

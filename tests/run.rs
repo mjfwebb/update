@@ -188,17 +188,20 @@ fn esc() -> KeyEvent {
     KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
 }
 
-static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The looks for a key since the search for commands, which comes after the installs.
+static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn one_missing(_: &[String]) -> Vec<(String, update::portable::Link)> {
-    ASKED.store(true, std::sync::atomic::Ordering::SeqCst);
+    LOOKS.store(1, std::sync::atomic::Ordering::SeqCst);
     let link = update::portable::Link { link: r"C:\none\Links\tool.exe".into(), target: r"C:\none\p\tool-x64.exe".into() };
     vec![("Acme.Tool".into(), link)]
 }
 
-/// The Esc comes only after the installs, where a question about a command reads it.
+/// The first look after the search finds no key, and the question is then asked. Its answer is Esc.
 fn esc_once_asked() -> Option<KeyEvent> {
-    ASKED.load(std::sync::atomic::Ordering::SeqCst).then(esc)
+    let n = LOOKS.load(std::sync::atomic::Ordering::SeqCst);
+    LOOKS.store(n + n.min(1), std::sync::atomic::Ordering::SeqCst);
+    (n > 1).then(esc)
 }
 
 #[test]
@@ -209,6 +212,7 @@ fn a_stop_key_read_by_the_question_about_a_command_is_told_to_the_menu() {
     let out = run_updates(&e.providers(&["fake-old"]), None, &o, &mut esc_once_asked);
     assert!(out.ok && !out.cancelled);
     assert!(out.stop_at.is_some(), "or the next Esc would quit the menu");
+    assert!(e.log().contains("not added this time"), "{}", e.log());
 }
 
 #[test]
