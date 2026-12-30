@@ -58,10 +58,6 @@ pub trait Provider: Send + Sync {
     fn has_uninstall(&self) -> bool {
         false
     }
-    /// The winget packages `install` installs, by id.
-    fn winget_ids(&self, _c: &Check) -> Vec<String> {
-        Vec::new()
-    }
     /// Removes the program in steps; the menu's u key runs it after a y.
     fn uninstall(&self, _c: &Check) -> Result<()> {
         bail!("{} has no uninstall", self.meta().name)

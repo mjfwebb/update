@@ -33,6 +33,7 @@ update -l, --list             check every provider and print a table
 update --versions <name>      list the versions <name>@<version> can pick
 update -i, --install <word>...  install new programs and add them: a name, a winget id, npm:<package> or <tool>:<package>, each with @<version> if wanted
 update --clean-up <name>      leave one copy of a program that is installed twice
+update --add-command <name>   make <name> run a program that winget left under another name
 update --discover [--print]   find installed programs your list lacks, and add the ones you pick
 update --completions <shell>  print Tab completion for powershell or bash, for a profile to load
 update --version              print this program's version
@@ -87,7 +88,7 @@ A winget program can be listed twice by Windows, and its row then has an amber `
 
 ## A command that isn't found
 
-winget can leave a program under another name than its command: Codex then runs as `codex-x86_64-pc-windows-msvc`, and `codex` isn't found. After the install, the run asks whether to add the command. `y` and Enter adds it. After `n` and Enter you aren't asked again (to undo that, remove it under `declined` in `%LOCALAPPDATA%\update\links.json`). Esc, or no answer within a minute, leaves the question for the program's next update. The command follows the program through later updates and goes with its uninstall. After an upgrade by winget itself it still runs the old version, until you next run `update`.
+winget can leave a program under another name than its command: Codex then runs as `codex-x86_64-pc-windows-msvc`, and `codex` isn't found. The install warns about it, and `update --add-command codex` adds the command, for a program that winget installed for your user only. The command follows the program through later updates and goes with its uninstall. After an upgrade by winget itself it still runs the old version, until you next run `update`.
 
 ## Your list
 

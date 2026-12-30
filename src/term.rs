@@ -88,16 +88,6 @@ pub fn real_console() -> bool {
     }
 }
 
-/// Whether the console holds input that nobody read yet.
-pub fn input_waits() -> bool {
-    // SAFETY: a console call on this process's own std handle; `n` is a local it writes.
-    unsafe {
-        use windows_sys::Win32::System::Console::*;
-        let mut n = 0;
-        GetNumberOfConsoleInputEvents(GetStdHandle(STD_INPUT_HANDLE), &mut n) != 0 && n > 0
-    }
-}
-
 pub fn is_tty() -> bool {
     std::io::stdout().is_terminal()
 }

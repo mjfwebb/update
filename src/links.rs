@@ -5,13 +5,11 @@
 //! and at the start of a command, for what winget did by itself.
 
 use crate::portable::{self, Link};
-use crate::term::{self, DIM, RESET, YELLOW};
-use crate::{state, step, sys};
-use anyhow::{Context, Result};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::term::{self, RESET, YELLOW};
+use crate::{state, step, sys, tool};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 /// What is kept between runs.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -21,9 +19,6 @@ struct Links {
     /// Links to an old program that still ran, moved out of the way until it ends.
     #[serde(default)]
     aside: Vec<Aside>,
-    /// Commands the user didn't want.
-    #[serde(default)]
-    declined: Vec<Declined>,
 }
 
 /// A link update made.
@@ -44,12 +39,6 @@ struct Aside {
     path: PathBuf,
     /// As in `Made`.
     file: String,
-}
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-struct Declined {
-    id: String,
-    command: String,
 }
 
 /// Brings the links up to date with what winget did, and says on the console what couldn't be
@@ -183,96 +172,31 @@ fn make(id: &str, l: &Link) -> Result<Option<Made>> {
     Ok(Some(Made { id: id.into(), command, link, target: l.target.clone(), file }))
 }
 
-/// How long a question waits. A run in a console nobody looks at must end.
-const WAIT: Duration = Duration::from_secs(60);
-
-/// Goes to the start of the line and clears it.
-const WIPE: &str = "\r\x1b[2K";
-
-/// What a run needs to offer commands.
-#[derive(Clone)]
-pub struct Offers {
-    /// Holds the links.
-    pub file: PathBuf,
-    /// The commands of these packages that aren't found, with each one's package.
-    pub find: fn(&[String]) -> Vec<(String, Link)>,
+/// `update --add-command <name>`: makes `name` run the program that winget left under another name.
+pub fn add_command(name: &str) -> Result<i32> {
+    if sys::is_elevated() {
+        bail!("run --add-command in a terminal without admin rights: the command is for this user only");
+    }
+    repair();
+    tool::refresh_path();
+    let shown = term::sanitize(name);
+    if let Some(at) = tool::which(name) {
+        term::say(&format!("{shown} is a command already: {}", term::sanitize(&at.to_string_lossy())));
+        return Ok(0);
+    }
+    add_from(&state::links(), &portable::all_misnamed(), name)?;
+    term::say(&format!("Added: {shown} runs in a new terminal."));
+    Ok(0)
 }
 
-impl Offers {
-    pub fn of_this_user() -> Offers {
-        Offers { file: state::links(), find: missing }
+/// Adds the command `name`, one of the commands in `found`. `file` holds the links.
+fn add_from(file: &Path, found: &[(String, Link)], name: &str) -> Result<()> {
+    let named: Vec<_> = found.iter().filter(|(_, l)| l.command().is_some_and(|c| c.eq_ignore_ascii_case(name))).collect();
+    match named[..] {
+        [] => bail!("no program that winget installed for this user has {name} as a command it left out"),
+        [(id, l)] => add(file, id, l),
+        _ => bail!("more than one program has the command {name}: {}", named.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", ")),
     }
-}
-
-/// None with admin rights, as for `repair`.
-fn missing(ids: &[String]) -> Vec<(String, Link)> {
-    if ids.is_empty() || sys::is_elevated() {
-        return Vec::new();
-    }
-    portable::misnamed_of(ids)
-}
-
-/// Offers a command for each program of the packages `ids` that runs only under another name.
-/// Returns when a key that stops a run was last read here: it can have been meant for the run, and
-/// so can the next one.
-pub fn offer(o: &Offers, ids: &[String], next_key: &mut dyn FnMut() -> Option<KeyEvent>) -> Option<Instant> {
-    let found = (o.find)(ids);
-    if found.is_empty() {
-        return None;
-    }
-    offer_noting_stops(&o.file, &found, next_key, WAIT)
-}
-
-fn offer_noting_stops(file: &Path, found: &[(String, Link)], next_key: &mut dyn FnMut() -> Option<KeyEvent>, wait: Duration) -> Option<Instant> {
-    let mut stop_at = None;
-    let mut noting = || {
-        let k = next_key();
-        if k.as_ref().is_some_and(crate::run::is_stop) {
-            stop_at = Some(Instant::now());
-        }
-        k
-    };
-    if let Err(e) = offer_in(file, found, &mut noting, wait) {
-        warn(&step::reason(&e));
-    }
-    stop_at
-}
-
-fn offer_in(file: &Path, found: &[(String, Link)], next_key: &mut dyn FnMut() -> Option<KeyEvent>, wait: Duration) -> Result<()> {
-    let declined = state::read_json::<Links>(file)?.unwrap_or_default().declined;
-    for (id, l) in found {
-        let Some((command, link)) = l.beside() else { continue };
-        let no = Declined { id: id.clone(), command };
-        if link.exists() || declined.contains(&no) {
-            continue;
-        }
-        let name = |p: &Path| term::sanitize(&p.file_name().unwrap_or_default().to_string_lossy());
-        let command = term::sanitize(&no.command);
-        drop_typed(next_key);
-        term::say("");
-        term::say(&format!(
-            "Add the command {command}? It makes {} beside {}. Type y and Enter to add it, or n and Enter to never be asked again. Esc asks another time.",
-            name(&link),
-            name(&l.target)
-        ));
-        let said = answer(next_key, wait);
-        term::raw(WIPE);
-        match said {
-            Some(true) => match add(file, id, l) {
-                Ok(()) => term::say(&format!("  {DIM}added: {command} runs in a new terminal{RESET}")),
-                Err(e) => warn(&step::reason(&e)),
-            },
-            Some(false) => {
-                state::change_json::<Links>(file, |s| s.declined.push(no))?;
-                term::say(&format!("  {DIM}not added, and update won't ask again{RESET}"));
-            }
-            None => {
-                term::say(&format!("  {DIM}not added this time{RESET}"));
-                return Ok(());
-            }
-        }
-    }
-    Ok(())
 }
 
 fn add(file: &Path, id: &str, l: &Link) -> Result<()> {
@@ -280,66 +204,6 @@ fn add(file: &Path, id: &str, l: &Link) -> Result<()> {
     let link = made.link.clone();
     // One that isn't remembered would never be mended.
     state::change_json::<Links>(file, |s| s.made.push(made)).or_else(|e| remove(&link).and(Err(e)))
-}
-
-/// Reads the keys typed before a question, which answer nothing. At most 10,000, whatever comes.
-fn drop_typed(next_key: &mut dyn FnMut() -> Option<KeyEvent>) {
-    for _ in 0..10_000 {
-        if next_key().is_none() {
-            return;
-        }
-    }
-}
-
-/// The answer: a line typed and ended with Enter, as one key alone can be a stray one or still
-/// held down from before, and a no is for good. None for a key that stops a run, which can have
-/// been meant for the install that has just ended, and when there is no answer in time.
-fn answer(next_key: &mut dyn FnMut() -> Option<KeyEvent>, wait: Duration) -> Option<bool> {
-    let end = Instant::now() + wait;
-    let mut line = String::new();
-    show(&line);
-    while Instant::now() < end {
-        let Some(k) = next_key() else {
-            std::thread::sleep(Duration::from_millis(20));
-            continue;
-        };
-        if crate::run::is_stop(&k) {
-            return None;
-        }
-        if !(k.modifiers - KeyModifiers::SHIFT).is_empty() {
-            continue;
-        }
-        match k.code {
-            KeyCode::Enter => {
-                let said = meaning(&line);
-                if said.is_some() {
-                    return said;
-                }
-                line.clear();
-            }
-            KeyCode::Backspace => _ = line.pop(),
-            KeyCode::Char(c) => line.push(c),
-            _ => continue,
-        }
-        show(&line);
-    }
-    None
-}
-
-/// What a line says. A key held a moment too long makes several of its letter.
-fn meaning(line: &str) -> Option<bool> {
-    let line = line.trim().to_lowercase();
-    let only = |c| !line.is_empty() && line.chars().all(|l| l == c);
-    if only('y') || line == "yes" {
-        return Some(true);
-    }
-    (only('n') || line == "no").then_some(false)
-}
-
-/// Shows the line typed so far, in place of the one before.
-fn show(line: &str) {
-    let line = term::cut(&term::sanitize(line), 20); // allowed: an answer is short, and a key held down types on and on
-    term::raw(&format!("{WIPE}{}  > {line}", term::margin()));
 }
 
 #[cfg(test)]
@@ -376,23 +240,8 @@ mod tests {
         fn runs(&self) -> Option<String> {
             std::fs::read_to_string(self.command()).ok()
         }
-        fn ask(&self, keys: &str) -> Option<Instant> {
-            self.ask_after("", keys)
-        }
-        /// `typed` is there before the question.
-        fn ask_after(&self, typed: &str, keys: &str) -> Option<Instant> {
-            let mut keys = typed.chars().map(Some).chain([None]).chain(keys.chars().map(Some));
-            let key = |c| match c {
-                '\x1b' => KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-                '\x03' => KeyEvent::new(KeyCode::Char('C'), KeyModifiers::CONTROL),
-                '\x18' => KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
-                '\x0e' => KeyEvent::new(KeyCode::Char('n'), KeyModifiers::ALT),
-                '\r' => KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-                '\x08' => KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
-                c => KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
-            };
-            let mut next = || keys.next().flatten().map(key);
-            offer_noting_stops(&self.file(), &[("Acme.Tool".into(), self.link.clone())], &mut next, Duration::from_millis(50))
+        fn add(&self) -> Result<()> {
+            add_from(&self.file(), &[("Acme.Tool".into(), self.link.clone())], "TOOL")
         }
         fn repair(&self, recorded: Option<Vec<Link>>) {
             let find = |id: &str| {
@@ -407,59 +256,26 @@ mod tests {
         /// With its command added.
         fn added() -> Package {
             let p = Package::new();
-            p.ask("y\r");
+            p.add().unwrap();
             assert_eq!(p.runs().as_deref(), Some("1"));
             p
         }
     }
 
     #[test]
-    fn a_y_adds_the_command_and_a_no_is_remembered() {
+    fn only_the_command_asked_for_is_added_and_nothing_is_written_over() {
         let p = Package::new();
-        // No answer, and a y typed before the question, add nothing and are asked again.
-        assert_eq!(p.ask(""), None);
-        assert_eq!(p.ask_after("y\ry\rn\r", ""), None);
-        // Nor do the keys that were to stop the install. '\x03' is Ctrl+C with Caps Lock on.
-        assert!(p.ask("\x1by\r").is_some(), "the next Esc is then the run's too");
-        assert!(p.ask_after("\x1b", "").is_some());
-        p.ask("y\x03\r");
-        // Nor does a key without Enter, another line, or Alt+N ('\x0e').
-        for keys in ["y", "nnn", "\r\r", "npm i\r", "any\r", "yn\r", "x\r", "\x0e\r", "n\x08\r"] {
-            p.ask(keys);
-        }
-        assert_eq!((p.runs(), p.links().declined.len()), (None, 0));
-        p.ask("n\r");
-        p.ask("y\r");
-        assert_eq!((p.runs(), p.links().made.len()), (None, 0), "a no is for good");
-
-        let p = Package::new();
-        // A line that is no answer goes, and the wheel ('\x18' is Up) changes nothing.
-        p.ask("npm\rY\x18E\x08es\r");
-        assert_eq!((p.runs().as_deref(), p.links().made.len()), (Some("1"), 1));
-        // A file that is there is neither asked about nor written over.
-        let p = Package::new();
+        let one = ("Acme.Tool".to_string(), p.link.clone());
+        assert!(add_from(&p.file(), &[], "tool").is_err());
+        assert!(add_from(&p.file(), std::slice::from_ref(&one), "tool-x64").is_err());
+        let two = [one.clone(), ("Acme.Other".into(), p.link.clone())];
+        assert!(add_from(&p.file(), &two, "tool").unwrap_err().to_string().ends_with("Acme.Tool, Acme.Other"));
         std::fs::write(p.command(), "mine").unwrap();
-        p.ask("y\r");
+        assert!(p.add().is_err());
         assert_eq!((p.runs().as_deref(), p.links().made.len()), (Some("mine"), 0));
-    }
-
-    #[test]
-    fn a_key_held_down_answers_one_question_at_most() {
-        let ask = |keys: &str| {
-            let (a, b) = (Package::new(), Package::new());
-            let found = [&a, &b].map(|p| ("Acme.Tool".to_string(), p.link.clone()));
-            // '.' is a look that finds nothing.
-            let code = |c| if c == '\r' { KeyCode::Enter } else { KeyCode::Char(c) };
-            let mut keys = keys.chars().map(|c| (c != '.').then(|| KeyEvent::new(code(c), KeyModifiers::NONE)));
-            offer_noting_stops(&a.file(), &found, &mut || keys.next().flatten(), Duration::from_millis(50));
-            (a.runs().is_some(), b.runs().is_some(), a.links().declined.len())
-        };
-        for held in ["y", "\r", "y\r"] {
-            assert_eq!(ask(&format!(".yyy\r{held}{held}.{}", held[..1].repeat(9))), (true, false, 0), "{held:?}");
-        }
-        assert_eq!(ask(".n\r\rn.nnn"), (false, false, 1));
-        assert_eq!(ask(".y\r.y\r"), (true, true, 0));
-        assert_eq!(ask("nnn.nnn"), (false, false, 0), "held since before the first");
+        std::fs::remove_file(p.command()).unwrap();
+        p.add().unwrap();
+        assert_eq!((p.runs().as_deref(), p.links().made.len()), (Some("1"), 1));
     }
 
     #[test]
@@ -505,7 +321,7 @@ mod tests {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let p = Package::new();
         std::fs::copy(sys::system_exe("ping.exe"), &p.link.target).unwrap();
-        p.ask("y\r");
+        p.add().unwrap();
         let start = || {
             let mut c = std::process::Command::new(p.command());
             c.args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn().unwrap()
@@ -607,17 +423,9 @@ mod tests {
     #[test]
     fn a_state_that_cant_be_saved_leaves_no_link_unknown() {
         let p = Package::new();
-        let key = |c| Some(KeyEvent::new(c, KeyModifiers::NONE));
-        let keys = &mut [None, key(KeyCode::Char('y')), key(KeyCode::Enter)].into_iter();
-        // It is read as none there, and then a folder is in its way.
-        let mut next = || {
-            let key = keys.next().flatten();
-            if key.is_some_and(|k| k.code == KeyCode::Enter) {
-                std::fs::create_dir(p.file()).unwrap();
-            }
-            key
-        };
-        offer_in(&p.file(), &[("Acme.Tool".into(), p.link.clone())], &mut next, Duration::from_secs(1)).unwrap();
+        // A folder is in its way.
+        std::fs::create_dir(p.file()).unwrap();
+        assert!(p.add().is_err());
         assert_eq!(p.runs(), None);
 
         // Mended, but the file still says what was before.

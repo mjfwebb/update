@@ -151,7 +151,6 @@ impl Env {
             winget_list: self.dir.join("winget-list.json"),
             keep_startup: false,
             desktop: None,
-            links: None,
             from_menu: false,
         }
     }
@@ -188,31 +187,47 @@ fn esc() -> KeyEvent {
     KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
 }
 
-/// The looks for a key since the search for commands, which comes after the installs.
-static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-fn one_missing(_: &[String]) -> Vec<(String, update::portable::Link)> {
-    LOOKS.store(1, std::sync::atomic::Ordering::SeqCst);
-    let link = update::portable::Link { link: r"C:\none\Links\tool.exe".into(), target: r"C:\none\p\tool-x64.exe".into() };
-    vec![("Acme.Tool".into(), link)]
-}
-
-/// The first look after the search finds no key, and the question is then asked. Its answer is Esc.
-fn esc_once_asked() -> Option<KeyEvent> {
-    let n = LOOKS.load(std::sync::atomic::Ordering::SeqCst);
-    LOOKS.store(n + n.min(1), std::sync::atomic::Ordering::SeqCst);
-    (n > 1).then(esc)
+#[test]
+fn a_command_whose_program_is_gone_goes_before_a_run_and_not_for_a_list() {
+    // Such a run leaves the commands alone.
+    if update::sys::is_elevated() {
+        return;
+    }
+    let e = Env::new("links");
+    let folder = e.dir.join("p");
+    std::fs::create_dir(&folder).unwrap();
+    let link = folder.join("tool.exe");
+    std::fs::write(&link, "").unwrap();
+    let made = serde_json::json!({ "made": [{
+        "id": "Update.Test.NoSuchPackage",
+        "command": "tool",
+        "link": link,
+        "target": folder.join("tool-x64.exe"),
+        "file": update::sys::file_id(&link).unwrap(),
+    }] });
+    std::fs::create_dir_all(e.dir.join("update")).unwrap();
+    std::fs::write(e.dir.join(r"update\links.json"), made.to_string()).unwrap();
+    e.cli(&["--list"]);
+    assert!(link.exists());
+    let (code, out) = e.cli(&["fake-current"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!folder.exists(), "{out}");
 }
 
 #[test]
-fn a_stop_key_read_by_the_question_about_a_command_is_told_to_the_menu() {
-    let e = Env::new("offer");
-    let offers = update::links::Offers { file: e.dir.join("links.json"), find: one_missing };
-    let o = Opts { links: Some(offers), ..e.opts(false) };
-    let out = run_updates(&e.providers(&["fake-old"]), None, &o, &mut esc_once_asked);
-    assert!(out.ok && !out.cancelled);
-    assert!(out.stop_at.is_some(), "or the next Esc would quit the menu");
-    assert!(e.log().contains("not added this time"), "{}", e.log());
+fn only_a_command_that_winget_left_out_is_added() {
+    let e = Env::new("add-command");
+    let (code, out) = e.cli(&["--add-command", "update-test-no-such-command"]);
+    assert_eq!(code, 1, "{out}");
+    if update::sys::is_elevated() {
+        assert!(out.contains("without admin rights"), "{out}");
+        return;
+    }
+    assert!(out.contains("update-test-no-such-command"), "{out}");
+    let (code, out) = e.cli(&["--add-command", "cmd"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("a command already"), "{out}");
+    assert!(!e.dir.join(r"update\links.json").exists());
 }
 
 #[test]
@@ -1143,31 +1158,4 @@ fn an_icon_that_comes_back_with_the_next_word_stays() {
     let words = ["choco:a".to_string(), "choco:b".to_string()];
     assert_eq!(update::install_new::run_all(&e.config(), &words, &opts, io).unwrap(), 0);
     assert_eq!(icons(&desktop), ["Mine.lnk"]);
-}
-
-#[test]
-fn a_command_whose_program_is_gone_goes_before_a_run_and_not_for_a_list() {
-    // Such a run leaves the commands alone.
-    if update::sys::is_elevated() {
-        return;
-    }
-    let e = Env::new("links");
-    let folder = e.dir.join("p");
-    std::fs::create_dir(&folder).unwrap();
-    let link = folder.join("tool.exe");
-    std::fs::write(&link, "").unwrap();
-    let made = serde_json::json!({ "made": [{
-        "id": "Update.Test.NoSuchPackage",
-        "command": "tool",
-        "link": link,
-        "target": folder.join("tool-x64.exe"),
-        "file": update::sys::file_id(&link).unwrap(),
-    }] });
-    std::fs::create_dir_all(e.dir.join("update")).unwrap();
-    std::fs::write(e.dir.join(r"update\links.json"), made.to_string()).unwrap();
-    e.cli(&["--list"]);
-    assert!(link.exists());
-    let (code, out) = e.cli(&["fake-current"]);
-    assert_eq!(code, 0, "{out}");
-    assert!(!folder.exists(), "{out}");
 }

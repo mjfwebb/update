@@ -43,6 +43,7 @@ update -l, --list             check every provider and print a table
 update --versions <name>      list the versions <name>@<version> can pick
 update -i, --install <word>...  install new programs and add them: a name, a winget id, npm:<package> or <tool>:<package>, each with @<version> if wanted
 update --clean-up <name>      leave one copy of a program that is installed twice
+update --add-command <name>   make <name> run a program that winget left under another name
 update --discover [--print]   find installed programs your list lacks, and add the ones you pick
 update --completions <shell>  print Tab completion for powershell or bash, for a profile to load
 update --version              print this program's version
@@ -78,6 +79,7 @@ pub fn main(args: Vec<String>) -> Result<i32> {
             println!("{HELP}");
             return Ok(0);
         }
+        Cmd::AddCommand(name) => return links::add_command(name),
         Cmd::Completions(shell) => {
             // An unknown shell is a command-line mistake, as one with no shell is.
             return Ok(match complete::script(shell) {
@@ -117,7 +119,6 @@ pub fn main(args: Vec<String>) -> Result<i32> {
         winget_list: state::winget_list(),
         keep_startup: true,
         desktop: (!desktop_icons).then(desktop::Desktop::of_this_pc),
-        links: (term::is_tty() && std::io::IsTerminal::is_terminal(&std::io::stdin())).then(links::Offers::of_this_user),
         from_menu: false,
     };
     // What winget did by itself since: an upgrade leaves an added command at the old program.
@@ -194,8 +195,7 @@ fn cli_all(ps: &[providers::P], opts: &run::Opts) -> Result<i32> {
         term::say("Nothing to update.");
         return Ok(0);
     }
-    // It asks nothing.
-    run_with_keys(&picked, checks, &run::Opts { links: None, ..opts.clone() })
+    run_with_keys(&picked, checks, opts)
 }
 
 /// Runs the installs with Esc on the console able to cancel them. Exit 1 when one failed.
@@ -494,15 +494,7 @@ pub fn console_key() -> Option<KeyEvent> {
     if !term::is_tty() {
         return None;
     }
-    // At most as many as a console keeps, whatever comes.
-    for _ in 0..10_000 {
-        if !crossterm::event::poll(Duration::ZERO).unwrap_or(false) {
-            // A Shift going down also ends that wait, with the letter after it still there.
-            if !term::input_waits() {
-                return None;
-            }
-            continue;
-        }
+    while crossterm::event::poll(Duration::ZERO).unwrap_or(false) {
         if let Ok(Event::Key(k)) = crossterm::event::read()
             && k.kind == KeyEventKind::Press
         {

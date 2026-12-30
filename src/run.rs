@@ -108,8 +108,6 @@ pub struct Opts {
     pub keep_startup: bool,
     /// The desktops an install adds no icon to. None leaves its icons.
     pub desktop: Option<crate::desktop::Desktop>,
-    /// Offers a command for a program that is found only under another name. None asks nothing.
-    pub links: Option<crate::links::Offers>,
     /// Started from the menu, which comes back after: the output is centred like the menu, and
     /// Esc says it goes back there. From a shell prompt it starts at the left edge.
     pub from_menu: bool,
@@ -152,7 +150,6 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
     // One for the run: a second Esc cancels the install that runs then, also when the first
     // came during the program before it.
     let mut arm = Arm::default();
-    let mut updated: Vec<String> = Vec::new();
     let desktop = o.desktop.as_ref().map(crate::desktop::Desktop::from_now);
     let n = ps.len();
     let mut order: Vec<_> = ps.iter().zip(checks).collect();
@@ -212,13 +209,9 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
             let _ = std::fs::remove_file(&o.winget_list);
         }
         match r {
-            Ended::Updated => {
-                updated.extend(p.winget_ids(&c));
-                crate::versions::installed_now(&o.versions, &name, c.version.clone().or(c.latest.clone()));
-            }
+            Ended::Updated => crate::versions::installed_now(&o.versions, &name, c.version.clone().or(c.latest.clone())),
             Ended::Uninstalled => crate::versions::installed_now(&o.versions, &name, None),
             Ended::CleanedUp => {
-                updated.extend(p.winget_ids(&c));
                 let left = match &c.removal {
                     Some(Removal::One { left, .. }) => Some(left.clone()),
                     Some(Removal::CleanUp { version }) => Some(version.clone()),
@@ -229,11 +222,6 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
             _ => {}
         }
         results.push((name, r));
-    }
-    updated.sort();
-    updated.dedup();
-    if let Some(offers) = o.links.as_ref().filter(|_| !cancelled) {
-        arm.0 = crate::links::offer(offers, &updated, next_key).or(arm.0);
     }
     term::say("");
     // A long result wraps under its own column, so the names stay a column of their own.

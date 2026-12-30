@@ -37,19 +37,20 @@ pub fn warning(id: &str) -> Option<String> {
         return None;
     }
     tool::refresh_path();
-    text(&misnamed(&links, &tool::which))
+    let own: Vec<Link> = user_keys().iter().flat_map(|(k, key)| missing_links(k, key, id)).collect();
+    text(&misnamed(&links, &tool::which), &|l| own.contains(l) && l.beside().is_some_and(|(_, file)| !file.exists()))
 }
 
-/// The commands of the packages `ids` that aren't found, with each one's package. Only of programs
-/// installed for this user, whose folders this user can write to.
-pub fn misnamed_of(ids: &[String]) -> Vec<(String, Link)> {
-    let keys = user_keys();
-    let links = |id: &String| keys.iter().flat_map(|(k, key)| missing_links(k, key, id)).collect::<Vec<_>>();
-    let all: Vec<(&String, Vec<Link>)> = ids.iter().map(|id| (id, links(id))).filter(|(_, l)| !l.is_empty()).collect();
-    if !all.is_empty() {
-        tool::refresh_path();
-    }
-    all.iter().flat_map(|(id, l)| misnamed(l, &tool::which).into_iter().map(|l| (id.to_string(), l.clone()))).collect()
+/// Every command that isn't found, with its package. Only of programs installed for this user,
+/// whose folders this user can write to.
+pub fn all_misnamed() -> Vec<(String, Link)> {
+    tool::refresh_path();
+    let of = |(k, key): &(RegKey, String)| {
+        let id: String = k.get_value("WinGetPackageIdentifier").unwrap_or_default();
+        let links = missing_links(k, key, &id);
+        misnamed(&links, &tool::which).into_iter().map(|l| (id.clone(), l.clone())).collect::<Vec<_>>()
+    };
+    user_keys().iter().flat_map(of).collect()
 }
 
 /// The entries of this user's list of installed programs, each with its name.
@@ -115,14 +116,25 @@ fn misnamed<'a>(links: &'a [Link], which: &dyn Fn(&str) -> Option<PathBuf>) -> V
     found
 }
 
-fn text(found: &[&Link]) -> Option<String> {
+/// `can_add` says whether `update --add-command` can add a link's command.
+fn text(found: &[&Link], can_add: &dyn Fn(&Link) -> bool) -> Option<String> {
     const NAMED: usize = 3;
-    let named = found.iter().filter_map(|l| Some((l.command()?, stem(&l.target)?))).take(NAMED);
-    let mut each: Vec<String> = named.map(|(command, runs)| format!("\"{command}\" isn't found as a command: run \"{runs}\" in a new terminal")).collect();
+    let one = |l: &&Link| {
+        let (command, runs) = (l.command()?, stem(&l.target)?);
+        let add = if can_add(l) && plain(&command) { format!(", or add it with: update --add-command {command}") } else { String::new() };
+        Some(format!("\"{command}\" isn't found as a command: run \"{runs}\" in a new terminal{add}"))
+    };
+    let mut each: Vec<String> = found.iter().filter_map(one).take(NAMED).collect();
     if found.len() > NAMED {
         each.push(format!("and {} more", found.len() - NAMED));
     }
     (!each.is_empty()).then(|| each.join("; "))
+}
+
+/// Whether a shell takes `command` as one plain word. The name comes from the package, and a line
+/// to copy must not hold a second command.
+fn plain(command: &str) -> bool {
+    !command.starts_with('-') && command.chars().all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
 }
 
 #[cfg(test)]
@@ -155,10 +167,16 @@ mod tests {
         let found = misnamed(&links, &which);
         assert_eq!(found, [&links[0]]);
         assert_eq!(links[0].beside().unwrap(), ("codex".to_string(), PathBuf::from(r"C:\p\codex.exe")));
-        assert_eq!(text(&found).unwrap(), "\"codex\" isn't found as a command: run \"codex-x64\" in a new terminal");
-        assert_eq!(text(&[]), None);
-        assert!(!text(&[found[0]; 3]).unwrap().contains("more"));
-        assert!(text(&[found[0]; 5]).unwrap().ends_with("; and 2 more"));
+        let text = |found: &[&Link], can_add| super::text(found, &|_| can_add);
+        let said = "\"codex\" isn't found as a command: run \"codex-x64\" in a new terminal";
+        assert_eq!(text(&found, false).unwrap(), said);
+        assert_eq!(text(&found, true).unwrap(), format!("{said}, or add it with: update --add-command codex"));
+        for odd in ["a;b", "a b", "-a", "a&b", "a`b", "$a"] {
+            assert!(!text(&[&link(odd, "x.exe")], true).unwrap().contains("--add-command"), "{odd}");
+        }
+        assert_eq!(text(&[], true), None);
+        assert!(!text(&[found[0]; 3], false).unwrap().contains("more"));
+        assert!(text(&[found[0]; 5], false).unwrap().ends_with("; and 2 more"));
     }
 
     /// A registry key of the test's own, removed after it.
