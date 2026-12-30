@@ -188,6 +188,29 @@ fn esc() -> KeyEvent {
     KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
 }
 
+static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn one_missing(_: &[String]) -> Vec<(String, update::portable::Link)> {
+    ASKED.store(true, std::sync::atomic::Ordering::SeqCst);
+    let link = update::portable::Link { link: r"C:\none\Links\tool.exe".into(), target: r"C:\none\p\tool-x64.exe".into() };
+    vec![("Acme.Tool".into(), link)]
+}
+
+/// The Esc comes only after the installs, where a question about a command reads it.
+fn esc_once_asked() -> Option<KeyEvent> {
+    ASKED.load(std::sync::atomic::Ordering::SeqCst).then(esc)
+}
+
+#[test]
+fn a_stop_key_read_by_the_question_about_a_command_is_told_to_the_menu() {
+    let e = Env::new("offer");
+    let offers = update::links::Offers { file: e.dir.join("links.json"), find: one_missing };
+    let o = Opts { links: Some(offers), ..e.opts(false) };
+    let out = run_updates(&e.providers(&["fake-old"]), None, &o, &mut esc_once_asked);
+    assert!(out.ok && !out.cancelled);
+    assert!(out.stop_at.is_some(), "or the next Esc would quit the menu");
+}
+
 #[test]
 fn installs_what_is_behind_and_skips_what_is_current() {
     let e = Env::new("basic");

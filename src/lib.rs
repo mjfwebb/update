@@ -117,7 +117,7 @@ pub fn main(args: Vec<String>) -> Result<i32> {
         winget_list: state::winget_list(),
         keep_startup: true,
         desktop: (!desktop_icons).then(desktop::Desktop::of_this_pc),
-        links: (term::is_tty() && std::io::IsTerminal::is_terminal(&std::io::stdin())).then(state::links),
+        links: (term::is_tty() && std::io::IsTerminal::is_terminal(&std::io::stdin())).then(links::Offers::of_this_user),
         from_menu: false,
     };
     // What winget did by itself since: an upgrade leaves an added command at the old program.

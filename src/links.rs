@@ -186,14 +186,34 @@ fn make(id: &str, l: &Link) -> Result<Option<Made>> {
 /// How long a question waits. A run in a console nobody looks at must end.
 const WAIT: Duration = Duration::from_secs(60);
 
-/// Offers a command for each program of the packages `ids` that runs only under another name.
-/// `file` holds the links. Returns when a key that stops a run was last read here: it can have been
-/// meant for the run, and so can the next one.
-pub fn offer(file: &Path, ids: &[String], next_key: &mut dyn FnMut() -> Option<KeyEvent>) -> Option<Instant> {
-    if ids.is_empty() || sys::is_elevated() {
-        return None;
+/// What a run needs to offer commands.
+#[derive(Clone)]
+pub struct Offers {
+    /// Holds the links.
+    pub file: PathBuf,
+    /// The commands of these packages that aren't found, with each one's package.
+    pub find: fn(&[String]) -> Vec<(String, Link)>,
+}
+
+impl Offers {
+    pub fn of_this_user() -> Offers {
+        Offers { file: state::links(), find: missing }
     }
-    offer_noting_stops(file, &portable::misnamed_of(ids), next_key, WAIT)
+}
+
+/// None with admin rights, as for `repair`.
+fn missing(ids: &[String]) -> Vec<(String, Link)> {
+    if ids.is_empty() || sys::is_elevated() {
+        return Vec::new();
+    }
+    portable::misnamed_of(ids)
+}
+
+/// Offers a command for each program of the packages `ids` that runs only under another name.
+/// Returns when a key that stops a run was last read here: it can have been meant for the run, and
+/// so can the next one.
+pub fn offer(o: &Offers, ids: &[String], next_key: &mut dyn FnMut() -> Option<KeyEvent>) -> Option<Instant> {
+    offer_noting_stops(&o.file, &(o.find)(ids), next_key, WAIT)
 }
 
 fn offer_noting_stops(file: &Path, found: &[(String, Link)], next_key: &mut dyn FnMut() -> Option<KeyEvent>, wait: Duration) -> Option<Instant> {

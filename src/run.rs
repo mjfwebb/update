@@ -108,9 +108,8 @@ pub struct Opts {
     pub keep_startup: bool,
     /// The desktops an install adds no icon to. None leaves its icons.
     pub desktop: Option<crate::desktop::Desktop>,
-    /// The file with the commands update added: a run then offers one for a program that is found
-    /// only under another name. None asks nothing.
-    pub links: Option<PathBuf>,
+    /// Offers a command for a program that is found only under another name. None asks nothing.
+    pub links: Option<crate::links::Offers>,
     /// Started from the menu, which comes back after: the output is centred like the menu, and
     /// Esc says it goes back there. From a shell prompt it starts at the left edge.
     pub from_menu: bool,
@@ -233,8 +232,8 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
     }
     updated.sort();
     updated.dedup();
-    if let Some(file) = o.links.as_ref().filter(|_| !cancelled) {
-        arm.0 = crate::links::offer(file, &updated, next_key).or(arm.0);
+    if let Some(offers) = o.links.as_ref().filter(|_| !cancelled) {
+        arm.0 = crate::links::offer(offers, &updated, next_key).or(arm.0);
     }
     term::say("");
     // A long result wraps under its own column, so the names stay a column of their own.
