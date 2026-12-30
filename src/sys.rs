@@ -281,10 +281,20 @@ pub fn uninstall_entries(user: bool, machine: bool) -> Vec<UninstallEntry> {
 
 /// The entry at a place, as `UninstallEntry` has it.
 pub fn uninstall_entry(place: &str) -> Option<UninstallEntry> {
-    let (hive, path) = place.split_once('\\')?;
+    let (hive, path) = hive_of(place)?;
     let (path, key) = path.rsplit_once('\\')?;
-    let hive = if hive == "HKCU" { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE };
     read_entry(&RegKey::predef(hive).open_subkey(path).ok()?, hive, path, key.to_string(), &|_| true)
+}
+
+/// The registry key at a place, for the values `UninstallEntry` lacks.
+pub fn entry_key(place: &str) -> Option<RegKey> {
+    let (hive, path) = hive_of(place)?;
+    RegKey::predef(hive).open_subkey(path).ok()
+}
+
+fn hive_of(place: &str) -> Option<(winreg::HKEY, &str)> {
+    let (hive, path) = place.split_once('\\')?;
+    Some((if hive == "HKCU" { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE }, path))
 }
 
 fn entries_named(user: bool, machine: bool, wanted: &dyn Fn(&str) -> bool) -> Vec<UninstallEntry> {

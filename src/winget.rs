@@ -4,6 +4,7 @@ use crate::check::{self, Found};
 use crate::copies::{self, Copy, Removal, Repair};
 use crate::step::{self, fail_detail};
 use crate::sys;
+use crate::term::{self, RESET, YELLOW};
 use crate::tool::{self, ToolError};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -285,7 +286,11 @@ pub fn install(id: &str, verb: &str, extra: &[String], version: Option<&str>) ->
         }
         step::note(if code == RESTART { "installed; restart Windows to finish".to_string() } else { last_line(&out) });
         Ok(())
-    })
+    })?;
+    if let Some(w) = crate::portable::warning(id) {
+        term::say(&format!("  {YELLOW}! {}{RESET}", term::sanitize(&w)));
+    }
+    Ok(())
 }
 
 /// Whether the install of `id` that update follows (the newest) was made for this user or for
