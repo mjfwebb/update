@@ -32,7 +32,7 @@ fn stem(p: &Path) -> Option<String> {
 
 /// What to say after an install of `id` that left a command under another name.
 pub fn warning(id: &str) -> Option<String> {
-    let links: Vec<Link> = keys(true).iter().flat_map(|(k, key)| missing_links(k, key, id)).collect();
+    let links: Vec<Link> = keys(true).flat_map(|(k, key)| missing_links(&k, &key, id)).collect();
     if links.is_empty() {
         return None;
     }
@@ -43,7 +43,7 @@ pub fn warning(id: &str) -> Option<String> {
 /// The commands of the packages `ids` that aren't found, with each one's package. Only of programs
 /// installed for this user, whose folders this user can write to.
 pub fn misnamed_of(ids: &[String]) -> Vec<(String, Link)> {
-    let keys = keys(false);
+    let keys = user_keys();
     let links = |id: &String| keys.iter().flat_map(|(k, key)| missing_links(k, key, id)).collect::<Vec<_>>();
     let all: Vec<(&String, Vec<Link>)> = ids.iter().map(|id| (id, links(id))).filter(|(_, l)| !l.is_empty()).collect();
     if !all.is_empty() {
@@ -52,16 +52,20 @@ pub fn misnamed_of(ids: &[String]) -> Vec<(String, Link)> {
     all.iter().flat_map(|(id, l)| misnamed(l, &tool::which).into_iter().map(|l| (id.to_string(), l.clone()))).collect()
 }
 
-/// The links winget recorded for the package `id` of this user, made or not. None when it isn't
-/// installed.
-pub fn recorded(id: &str) -> Option<Vec<Link>> {
-    let found: Vec<Vec<Link>> = keys(false).iter().filter_map(|(k, key)| links_of(k, key, id)).collect();
+/// The entries of this user's list of installed programs, each with its name.
+pub fn user_keys() -> Vec<(RegKey, String)> {
+    keys(false).collect()
+}
+
+/// The links winget recorded for the package `id`, made or not. None when none of `keys` is its own.
+pub fn recorded(keys: &[(RegKey, String)], id: &str) -> Option<Vec<Link>> {
+    let found: Vec<Vec<Link>> = keys.iter().filter_map(|(k, key)| links_of(k, key, id)).collect();
     (!found.is_empty()).then(|| found.concat())
 }
 
-/// The entries of Windows' list of installed programs, each with its name.
-fn keys(machine: bool) -> Vec<(RegKey, String)> {
-    sys::uninstall_entries(true, machine).into_iter().filter_map(|e| Some((sys::entry_key(&e.place)?, e.key))).collect()
+/// The entries of this user, and with `machine` of the whole PC.
+fn keys(machine: bool) -> impl Iterator<Item = (RegKey, String)> {
+    sys::uninstall_entries(true, machine).into_iter().filter_map(|e| Some((sys::entry_key(&e.place)?, e.key)))
 }
 
 /// The links of `links_of` when the entry says that winget put the folder on PATH.

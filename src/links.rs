@@ -8,7 +8,7 @@ use crate::portable::{self, Link};
 use crate::term::{self, DIM, RESET, YELLOW};
 use crate::{state, step, sys};
 use anyhow::{Context, Result};
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 struct Links {
     #[serde(default)]
     made: Vec<Made>,
+    /// Links to an old program that still ran, moved out of the way until it ends.
+    #[serde(default)]
+    aside: Vec<Aside>,
     /// Commands the user didn't want.
     #[serde(default)]
     declined: Vec<Declined>,
@@ -36,6 +39,13 @@ struct Made {
     file: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Aside {
+    path: PathBuf,
+    /// As in `Made`.
+    file: String,
+}
+
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Declined {
     id: String,
@@ -48,7 +58,8 @@ pub fn repair() {
     if sys::is_elevated() {
         return;
     }
-    if let Err(e) = repair_in(&state::links(), &portable::recorded) {
+    let keys = std::cell::OnceCell::new();
+    if let Err(e) = repair_in(&state::links(), &|id| portable::recorded(keys.get_or_init(portable::user_keys), id)) {
         warn(&step::reason(&e));
     }
 }
@@ -59,16 +70,18 @@ fn warn(text: &str) {
 
 fn repair_in(file: &Path, recorded: &dyn Fn(&str) -> Option<Vec<Link>>) -> Result<()> {
     // Most have none, and then Windows' list of programs isn't read.
-    if state::read_json::<Links>(file)?.is_none_or(|l| l.made.is_empty()) {
+    if state::read_json::<Links>(file)?.is_none_or(|l| l.made.is_empty() && l.aside.is_empty()) {
         return Ok(());
     }
     let mut failed = Vec::new();
     state::change_json::<Links>(file, |links| {
+        links.aside.retain(|a| sys::file_id(&a.path).as_ref() == Some(&a.file) && remove(&a.path).is_err());
+        let aside = &mut links.aside;
         links.made = std::mem::take(&mut links.made)
             .into_iter()
             .filter_map(|m| {
                 let found = recorded(&m.id);
-                mended(&m, found.as_deref()).unwrap_or_else(|e| {
+                mended(&m, found.as_deref(), aside).unwrap_or_else(|e| {
                     failed.push(format!("the command {} couldn't be brought up to date: {}", m.command, step::reason(&e)));
                     Some(m)
                 })
@@ -81,49 +94,66 @@ fn repair_in(file: &Path, recorded: &dyn Fn(&str) -> Option<Vec<Link>>) -> Resul
 
 /// Brings one link up to date with the links winget has recorded for its package, None when the
 /// package isn't installed. The link to remember, or None when there is none any more.
-fn mended(m: &Made, recorded: Option<&[Link]>) -> Result<Option<Made>> {
+fn mended(m: &Made, recorded: Option<&[Link]>, aside: &mut Vec<Aside>) -> Result<Option<Made>> {
     let ours = sys::file_id(&m.link).is_some_and(|f| f == m.file);
+    let mut take = || if ours { take_away(m, aside) } else { Ok(()) };
     let Some(links) = recorded else {
         // With the program still there, the list of programs is what is wrong.
         if m.target.exists() {
             return Ok(Some(m.clone()));
         }
-        if ours {
-            remove(&m.link)?;
-            // winget leaves the package's folder when a file is still in it. One that isn't empty stays.
-            let _ = m.link.parent().map(std::fs::remove_dir);
-        }
+        take()?;
         return Ok(None);
     };
-    // No such link: the record can't be read, or the package has changed.
-    let Some(l) = links.iter().find(|l| l.command().is_some_and(|c| c.eq_ignore_ascii_case(&m.command))) else { return Ok(Some(m.clone())) };
+    // The record can't be read.
+    if links.is_empty() {
+        return Ok(Some(m.clone()));
+    }
+    let Some(l) = links.iter().find(|l| l.command().is_some_and(|c| c.eq_ignore_ascii_case(&m.command))) else {
+        // The package no longer has the command.
+        take()?;
+        return Ok(None);
+    };
     let Some(now) = sys::file_id(&l.target) else { return Ok(Some(m.clone())) };
-    // winget could make its own this time.
-    if l.link.exists() {
-        if ours {
-            remove(&m.link)?;
+    let (command, link) = l.beside().context("the program has no name")?;
+    // The program itself has the command's name now, so a link by that name isn't update's.
+    let named = sys::normalize(&link) == sys::normalize(&l.target);
+    // Or winget could make its own this time.
+    if named || l.link.exists() {
+        if sys::normalize(&m.link) != sys::normalize(&l.target) {
+            take()?;
         }
         return Ok(None);
     }
-    // Mended before, by a run that couldn't save it.
-    if let Some((command, link)) = l.beside()
-        && now != m.file
-        && sys::file_id(&link).as_ref() == Some(&now)
-    {
-        return Ok(Some(Made { id: m.id.clone(), command, link, target: l.target.clone(), file: now }));
-    }
     if now == m.file {
-        // One that isn't there was removed by the user.
+        // With the program as it was, one that isn't there was removed by the user.
         return Ok(ours.then(|| m.clone()));
     }
-    if ours {
-        remove(&m.link)?;
+    // Mended before, by a run that couldn't save it.
+    if sys::file_id(&link).as_ref() == Some(&now) {
+        return Ok(Some(Made { id: m.id.clone(), command, link, target: l.target.clone(), file: now }));
     }
+    take()?;
     make(&m.id, l)
 }
 
+/// Removes a link that is update's, and its folder when that leaves it empty: winget leaves a
+/// package's folder when a file is still in it. Windows doesn't delete a program that runs, but it
+/// does rename one, which is then left for a later repair.
+fn take_away(m: &Made, aside: &mut Vec<Aside>) -> Result<()> {
+    if let Err(e) = remove(&m.link) {
+        let free = (0..100).map(|n| m.link.with_extension(format!("{n}.old"))).find(|p| !p.exists());
+        let path = free.filter(|p| std::fs::rename(&m.link, p).is_ok()).ok_or(e)?;
+        aside.push(Aside { path, file: m.file.clone() });
+        return Ok(());
+    }
+    Ok(())
+}
+
 fn remove(link: &Path) -> Result<()> {
-    std::fs::remove_file(link).with_context(|| format!("couldn't remove {}", link.display()))
+    std::fs::remove_file(link).with_context(|| format!("couldn't remove {}", link.display()))?;
+    let _ = link.parent().map(std::fs::remove_dir);
+    Ok(())
 }
 
 /// Makes the link beside the program. None when a file has its name already.
@@ -141,7 +171,7 @@ fn make(id: &str, l: &Link) -> Result<Option<Made>> {
 const WAIT: Duration = Duration::from_secs(60);
 
 /// Offers a command for each program of the packages `ids` that runs only under another name.
-/// `file` holds the links. A no is remembered, and no answer isn't.
+/// `file` holds the links. A no is remembered; no answer, and a key that stops a run, aren't.
 pub fn offer(file: &Path, ids: &[String], next_key: &mut dyn FnMut() -> Option<KeyEvent>) {
     if ids.is_empty() || sys::is_elevated() {
         return;
@@ -165,33 +195,40 @@ fn offer_in(file: &Path, found: &[(String, Link)], next_key: &mut dyn FnMut() ->
         term::say("");
         term::say(&format!("Add the command {command}? It makes {} beside {}. y adds it, any other key doesn't.", name(&link), name(&l.target)));
         match answer(next_key, wait) {
-            Some(true) => {
-                let made = make(id, l)?.with_context(|| format!("{} is there already", link.display()))?;
-                // One that isn't remembered would never be mended.
-                if let Err(e) = state::change_json::<Links>(file, |s| s.made.push(made)) {
-                    remove(&link)?;
-                    return Err(e);
-                }
-                term::say(&format!("  {DIM}added: {command} runs in a new terminal{RESET}"));
-            }
+            Some(true) => match add(file, id, l) {
+                Ok(()) => term::say(&format!("  {DIM}added: {command} runs in a new terminal{RESET}")),
+                Err(e) => warn(&step::reason(&e)),
+            },
             Some(false) => {
                 state::change_json::<Links>(file, |s| s.declined.push(no))?;
                 term::say(&format!("  {DIM}not added, and update won't ask again{RESET}"));
             }
-            None => term::say(&format!("  {DIM}no answer, so it isn't added{RESET}")),
+            None => {
+                term::say(&format!("  {DIM}not added this time{RESET}"));
+                return Ok(());
+            }
         }
     }
     Ok(())
 }
 
-/// Whether the next key is a y, or None when there is none in time.
+fn add(file: &Path, id: &str, l: &Link) -> Result<()> {
+    let made = make(id, l)?.context("a file has that name already")?;
+    let link = made.link.clone();
+    // One that isn't remembered would never be mended.
+    state::change_json::<Links>(file, |s| s.made.push(made)).or_else(|e| remove(&link).and(Err(e)))
+}
+
+/// Whether the next key is a y. None when there is none in time, or one that stops a run: it can
+/// have been meant for the install that has just ended.
 fn answer(next_key: &mut dyn FnMut() -> Option<KeyEvent>, wait: Duration) -> Option<bool> {
     // Keys typed during the run answer nothing.
     while next_key().is_some() {}
     let end = Instant::now() + wait;
     while Instant::now() < end {
         if let Some(k) = next_key() {
-            return Some(k.code == KeyCode::Char('y') && k.modifiers.is_empty());
+            let yes = matches!(k.code, KeyCode::Char('y' | 'Y')) && (k.modifiers - KeyModifiers::SHIFT).is_empty();
+            return (!crate::run::is_stop(&k)).then_some(yes);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -201,7 +238,6 @@ fn answer(next_key: &mut dyn FnMut() -> Option<KeyEvent>, wait: Duration) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::KeyModifiers;
 
     /// A package folder with a program, and winget's record of the link it couldn't make.
     struct Package {
@@ -235,7 +271,8 @@ mod tests {
         }
         fn ask(&self, keys: &[Option<char>]) {
             let mut keys = keys.iter();
-            let mut next = || keys.next().copied().flatten().map(|c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            let code = |c| if c == '\x1b' { KeyCode::Esc } else { KeyCode::Char(c) };
+            let mut next = || keys.next().copied().flatten().map(|c| KeyEvent::new(code(c), KeyModifiers::NONE));
             offer_in(&self.file(), &[("Acme.Tool".into(), self.link.clone())], &mut next, Duration::from_millis(50)).unwrap();
         }
         fn repair(&self, recorded: Option<Vec<Link>>) {
@@ -263,13 +300,16 @@ mod tests {
         // No answer, and a y typed before the question, add nothing and are asked again.
         p.ask(&[]);
         p.ask(&[Some('y'), None]);
+        // Nor does the Esc that was to stop the install.
+        p.ask(&[None, Some('\x1b')]);
         assert_eq!((p.runs(), p.links().declined.len()), (None, 0));
         p.ask(&[None, Some('n')]);
         p.ask(&[None, Some('y')]);
         assert_eq!((p.runs(), p.links().made.len()), (None, 0), "a no is for good");
 
-        let p = Package::added();
-        assert_eq!(p.links().made.len(), 1);
+        let p = Package::new();
+        p.ask(&[None, Some('Y')]);
+        assert_eq!((p.runs().as_deref(), p.links().made.len()), (Some("1"), 1));
         // A file that is there is neither asked about nor written over.
         let p = Package::new();
         std::fs::write(p.command(), "mine").unwrap();
@@ -292,7 +332,7 @@ mod tests {
         std::fs::create_dir(p.t.join("q")).unwrap();
         std::fs::write(&moved.target, "4").unwrap();
         p.repair(Some(vec![moved]));
-        assert_eq!(p.runs(), None, "the old folder keeps none");
+        assert!(!p.command().exists(), "the old folder keeps none");
         assert_eq!(std::fs::read_to_string(p.t.join(r"q\tool.exe")).unwrap(), "4");
     }
 
@@ -312,6 +352,60 @@ mod tests {
         std::fs::write(p.t.join(r"p\settings"), "").unwrap();
         p.repair(None);
         assert!(p.runs().is_none() && p.t.join(r"p\settings").exists());
+    }
+
+    #[test]
+    fn a_program_that_runs_through_an_upgrade_and_an_uninstall_ends_as_it_likes() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let p = Package::new();
+        std::fs::copy(sys::system_exe("ping.exe"), &p.link.target).unwrap();
+        p.ask(&[None, Some('y')]);
+        let start = || {
+            let mut c = std::process::Command::new(p.command());
+            c.args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn().unwrap()
+        };
+        let mut old = start();
+        // The old program goes, and then only the link has it.
+        let _ = std::fs::remove_file(&p.link.target);
+        std::fs::copy(sys::system_exe("ping.exe"), &p.link.target).unwrap();
+        p.repair(Some(vec![p.link.clone()]));
+        assert_eq!(sys::file_id(&p.command()), sys::file_id(&p.link.target), "the command is the new program at once");
+        assert_eq!(p.links().aside.len(), 1);
+
+        let mut new = start();
+        let _ = std::fs::remove_file(&p.link.target);
+        p.repair(None);
+        assert!(!p.command().exists());
+        assert_eq!((p.links().made.len(), p.links().aside.len()), (0, 2));
+        for c in [&mut old, &mut new] {
+            c.kill().unwrap();
+            c.wait().unwrap();
+        }
+        p.repair(None);
+        assert!(!p.t.join("p").exists() && p.links().aside.is_empty());
+    }
+
+    #[test]
+    fn a_package_that_changes_its_names_takes_the_link_along_or_away() {
+        // The program itself gets the command's name, written into the link, which so stays the
+        // same file: it is never taken for the link.
+        let p = Package::added();
+        std::fs::remove_file(&p.link.target).unwrap();
+        std::fs::write(p.command(), "2").unwrap();
+        let same = Link { target: p.command(), ..p.link.clone() };
+        p.repair(Some(vec![same.clone()]));
+        assert!(p.links().made.is_empty());
+        std::fs::create_dir(p.t.join("Links")).unwrap();
+        std::fs::write(&p.link.link, "2").unwrap();
+        p.repair(Some(vec![same]));
+        assert_eq!(p.runs().as_deref(), Some("2"));
+
+        // The command gets another name.
+        let p = Package::added();
+        p.install("2");
+        p.repair(Some(vec![Link { link: p.t.join(r"Links\tool2.exe"), ..p.link.clone() }]));
+        assert_eq!((p.runs(), p.links().made.len()), (None, 0));
     }
 
     #[test]
@@ -348,7 +442,7 @@ mod tests {
             }
             key
         };
-        assert!(offer_in(&p.file(), &[("Acme.Tool".into(), p.link.clone())], &mut next, Duration::from_secs(1)).is_err());
+        offer_in(&p.file(), &[("Acme.Tool".into(), p.link.clone())], &mut next, Duration::from_secs(1)).unwrap();
         assert_eq!(p.runs(), None);
 
         // Mended, but the file still says what was before.

@@ -219,6 +219,7 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
             }
             Ended::Uninstalled => crate::versions::installed_now(&o.versions, &name, None),
             Ended::CleanedUp => {
+                updated.extend(p.winget_ids(&c));
                 let left = match &c.removal {
                     Some(Removal::One { left, .. }) => Some(left.clone()),
                     Some(Removal::CleanUp { version }) => Some(version.clone()),
