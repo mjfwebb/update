@@ -231,6 +231,8 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
         }
         results.push((name, r));
     }
+    updated.sort();
+    updated.dedup();
     if let Some(file) = o.links.as_ref().filter(|_| !cancelled) {
         crate::links::offer(file, &updated, next_key);
     }

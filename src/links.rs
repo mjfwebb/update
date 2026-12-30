@@ -95,7 +95,12 @@ fn repair_in(file: &Path, recorded: &dyn Fn(&str) -> Option<Vec<Link>>) -> Resul
 /// Brings one link up to date with the links winget has recorded for its package, None when the
 /// package isn't installed. The link to remember, or None when there is none any more.
 fn mended(m: &Made, recorded: Option<&[Link]>, aside: &mut Vec<Aside>) -> Result<Option<Made>> {
-    let ours = sys::file_id(&m.link).is_some_and(|f| f == m.file);
+    let there = sys::file_id(&m.link);
+    // Another program has it open just now, so whose it is isn't known.
+    if there.is_none() && m.link.exists() {
+        return Ok(Some(m.clone()));
+    }
+    let ours = there.is_some_and(|f| f == m.file);
     let mut take = || if ours { take_away(m, aside) } else { Ok(()) };
     let Some(links) = recorded else {
         // With the program still there, the list of programs is what is wrong.
@@ -172,7 +177,7 @@ fn make(id: &str, l: &Link) -> Result<Option<Made>> {
 const WAIT: Duration = Duration::from_secs(60);
 
 /// Offers a command for each program of the packages `ids` that runs only under another name.
-/// `file` holds the links. A no is remembered; no answer, and a key that stops a run, aren't.
+/// `file` holds the links.
 pub fn offer(file: &Path, ids: &[String], next_key: &mut dyn FnMut() -> Option<KeyEvent>) {
     if ids.is_empty() || sys::is_elevated() {
         return;
@@ -194,7 +199,11 @@ fn offer_in(file: &Path, found: &[(String, Link)], next_key: &mut dyn FnMut() ->
         let name = |p: &Path| term::sanitize(&p.file_name().unwrap_or_default().to_string_lossy());
         let command = term::sanitize(&no.command);
         term::say("");
-        term::say(&format!("Add the command {command}? It makes {} beside {}. y adds it, any other key doesn't.", name(&link), name(&l.target)));
+        term::say(&format!(
+            "Add the command {command}? It makes {} beside {}. y adds it, n doesn't and won't ask again, Esc asks another time.",
+            name(&link),
+            name(&l.target)
+        ));
         match answer(next_key, wait) {
             Some(true) => match add(file, id, l) {
                 Ok(()) => term::say(&format!("  {DIM}added: {command} runs in a new terminal{RESET}")),
@@ -220,18 +229,27 @@ fn add(file: &Path, id: &str, l: &Link) -> Result<()> {
     state::change_json::<Links>(file, |s| s.made.push(made)).or_else(|e| remove(&link).and(Err(e)))
 }
 
-/// Whether the next key is a y. None when there is none in time, and for Esc or a key with Ctrl or
-/// Alt: one that stops a run can have been meant for the install that has just ended.
+/// The answer: y or n. None for a key that stops a run, which can have been meant for the install
+/// that has just ended, and when there is none in time. Any other key is no answer, as a no is for
+/// good: the mouse wheel, for one, comes as arrow keys on the menu's screen.
 fn answer(next_key: &mut dyn FnMut() -> Option<KeyEvent>, wait: Duration) -> Option<bool> {
     // Keys typed during the run answer nothing.
     while next_key().is_some() {}
     let end = Instant::now() + wait;
     while Instant::now() < end {
-        if let Some(k) = next_key() {
-            let plain = k.code != KeyCode::Esc && (k.modifiers - KeyModifiers::SHIFT).is_empty();
-            return plain.then_some(matches!(k.code, KeyCode::Char('y' | 'Y')));
+        let Some(k) = next_key() else {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        if crate::run::is_stop(&k) {
+            return None;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        match k.code {
+            _ if !(k.modifiers - KeyModifiers::SHIFT).is_empty() => {}
+            KeyCode::Char('y' | 'Y') => return Some(true),
+            KeyCode::Char('n' | 'N') => return Some(false),
+            _ => {}
+        }
     }
     None
 }
@@ -275,6 +293,8 @@ mod tests {
             let key = |c| match c {
                 '\x1b' => KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
                 '\x03' => KeyEvent::new(KeyCode::Char('C'), KeyModifiers::CONTROL),
+                '\x18' => KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+                '\x0e' => KeyEvent::new(KeyCode::Char('n'), KeyModifiers::ALT),
                 c => KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
             };
             let mut next = || keys.next().copied().flatten().map(key);
@@ -306,15 +326,17 @@ mod tests {
         p.ask(&[]);
         p.ask(&[Some('y'), None]);
         // Nor do the keys that were to stop the install. '\x03' is Ctrl+C with Caps Lock on.
-        p.ask(&[None, Some('\x1b')]);
-        p.ask(&[None, Some('\x03')]);
+        p.ask(&[None, Some('\x1b'), Some('y')]);
+        p.ask(&[None, Some('\x03'), Some('y')]);
+        // Nor does any key but y and n: the wheel ('\x18' is Up), a letter, Alt+N ('\x0e').
+        p.ask(&[None, Some('\x18'), Some('x'), Some(' '), Some('\x0e')]);
         assert_eq!((p.runs(), p.links().declined.len()), (None, 0));
         p.ask(&[None, Some('n')]);
         p.ask(&[None, Some('y')]);
         assert_eq!((p.runs(), p.links().made.len()), (None, 0), "a no is for good");
 
         let p = Package::new();
-        p.ask(&[None, Some('Y')]);
+        p.ask(&[None, Some('\x18'), Some('Y')]);
         assert_eq!((p.runs().as_deref(), p.links().made.len()), (Some("1"), 1));
         // A file that is there is neither asked about nor written over.
         let p = Package::new();
@@ -439,6 +461,15 @@ mod tests {
             assert_eq!(p.runs().as_deref(), Some("mine"));
             assert!(p.links().made.is_empty());
         }
+        // One that can't be read now is still known later.
+        use std::os::windows::fs::OpenOptionsExt;
+        let p = Package::added();
+        p.install("2");
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(p.command()).unwrap();
+        p.repair(Some(vec![p.link.clone()]));
+        drop(held);
+        p.repair(Some(vec![p.link.clone()]));
+        assert_eq!(p.runs().as_deref(), Some("2"));
         // One the user removed stays away.
         let p = Package::added();
         std::fs::remove_file(p.command()).unwrap();
