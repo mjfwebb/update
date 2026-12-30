@@ -87,7 +87,7 @@ A winget program can be listed twice by Windows, and its row then has an amber `
 
 ## A command that isn't found
 
-winget can leave a program under another name than its command: Codex then runs as `codex-x86_64-pc-windows-msvc`, and `codex` isn't found. After the install, the run asks whether to add the command, and `y` does it, and after `n` you aren't asked again. Esc, or no answer within a minute, leaves the question for the program's next update. The command follows the program through later updates and goes with its uninstall. After an upgrade by winget itself it still runs the old version, until you next run `update`.
+winget can leave a program under another name than its command: Codex then runs as `codex-x86_64-pc-windows-msvc`, and `codex` isn't found. After the install, the run asks whether to add the command, and `y` does it, and after `n` you aren't asked again (to undo that, remove it under `declined` in `%LOCALAPPDATA%\update\links.json`). Esc, or no answer within a minute, leaves the question for the program's next update. The command follows the program through later updates and goes with its uninstall. After an upgrade by winget itself it still runs the old version, until you next run `update`.
 
 ## Your list
 

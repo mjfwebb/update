@@ -234,7 +234,7 @@ pub fn run_updates(ps: &[P], checks: Option<Vec<Check>>, o: &Opts, next_key: &mu
     updated.sort();
     updated.dedup();
     if let Some(file) = o.links.as_ref().filter(|_| !cancelled) {
-        crate::links::offer(file, &updated, next_key);
+        arm.0 = crate::links::offer(file, &updated, next_key).or(arm.0);
     }
     term::say("");
     // A long result wraps under its own column, so the names stay a column of their own.
