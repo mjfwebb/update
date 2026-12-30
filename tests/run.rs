@@ -151,6 +151,7 @@ impl Env {
             winget_list: self.dir.join("winget-list.json"),
             keep_startup: false,
             desktop: None,
+            links: None,
             from_menu: false,
         }
     }
@@ -1115,4 +1116,31 @@ fn an_icon_that_comes_back_with_the_next_word_stays() {
     let words = ["choco:a".to_string(), "choco:b".to_string()];
     assert_eq!(update::install_new::run_all(&e.config(), &words, &opts, io).unwrap(), 0);
     assert_eq!(icons(&desktop), ["Mine.lnk"]);
+}
+
+#[test]
+fn a_command_whose_program_is_gone_goes_before_a_run_and_not_for_a_list() {
+    // Such a run leaves the commands alone.
+    if update::sys::is_elevated() {
+        return;
+    }
+    let e = Env::new("links");
+    let folder = e.dir.join("p");
+    std::fs::create_dir(&folder).unwrap();
+    let link = folder.join("tool.exe");
+    std::fs::write(&link, "").unwrap();
+    let made = serde_json::json!({ "made": [{
+        "id": "Update.Test.NoSuchPackage",
+        "command": "tool",
+        "link": link,
+        "target": folder.join("tool-x64.exe"),
+        "file": update::sys::file_id(&link).unwrap(),
+    }] });
+    std::fs::create_dir_all(e.dir.join("update")).unwrap();
+    std::fs::write(e.dir.join(r"update\links.json"), made.to_string()).unwrap();
+    e.cli(&["--list"]);
+    assert!(link.exists());
+    let (code, out) = e.cli(&["fake-current"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!folder.exists(), "{out}");
 }

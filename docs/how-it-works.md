@@ -39,6 +39,8 @@ Installers have no common switch for a desktop icon, so after each install a run
 
 winget gives a portable program its command with a link. Without one, it puts the program's folder on PATH, and a file named `codex-x86_64-pc-windows-msvc.exe` then doesn't run as `codex`. After an install, the run reads winget's own record of the links (a SQLite file in the package's folder, or its entry in Windows' list of programs) and warns about a command that isn't found on PATH when its program is found there under another name. When that record can't be read, it says nothing.
 
+At its end, a run with a console offers to add that command, once for each. It is a hard link beside the program, so `codex.exe` is a second name of the same file. winget doesn't know of it: its upgrade leaves the link at the old program, and its uninstall leaves the link behind. So update remembers each link it made. It remakes or removes them after its own installs and uninstalls, and at the start of a command (not `--list`, `--versions` or `--discover`) for what winget did by itself. Until then the command runs the old program. Only a file that is still the one update made is ever removed, by its Windows file id. A run with admin rights makes and removes none, as programs without those rights can change the files that say where the links are; nor does update make one for a program installed for the whole PC. `--all` asks nothing.
+
 `keep_line_in` on a `winget` row carries a config line, such as a database path, into the config a new major version installs in a new folder.
 
 ## Copies
@@ -72,6 +74,7 @@ The colours are for a dark background. As the menu opens, and at the start of a 
 - `%LOCALAPPDATA%\update\cache\last-checks.json`: the menu's last results.
 - `%LOCALAPPDATA%\update\cache\winget-list.json`: `winget list`, shared by the checks for two minutes. An install or uninstall through winget clears it before and after, as does one that fails or is cancelled, and `r` in the menu. When a program with one copy is uninstalled, the run waits until `winget list` no longer has it, and fails when it still does after about two minutes.
 - `%LOCALAPPDATA%\update\disabled.json`: the rows turned off with `d`. One that doesn't parse is left for you to fix.
+- `%LOCALAPPDATA%\update\links.json`: the commands added for portable programs, and under `declined` those you said no to; remove one there to be asked again.
 - `%LOCALAPPDATA%\update\versions.json`: version lists, printed at once by `--versions` and refreshed in the background; one older than a day is fetched first.
 - `.update-etag` in a `zip` row's program folder: the ETag of its last install.
 

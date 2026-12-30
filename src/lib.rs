@@ -11,6 +11,7 @@ pub mod discover;
 mod guards;
 pub mod install_new;
 pub mod install_tool;
+pub mod links;
 pub mod menu;
 pub mod portable;
 pub mod providers;
@@ -116,8 +117,13 @@ pub fn main(args: Vec<String>) -> Result<i32> {
         winget_list: state::winget_list(),
         keep_startup: true,
         desktop: (!desktop_icons).then(desktop::Desktop::of_this_pc),
+        links: (term::is_tty() && std::io::IsTerminal::is_terminal(&std::io::stdin())).then(state::links),
         from_menu: false,
     };
+    // What winget did by itself since: an upgrade leaves an added command at the old program.
+    if !matches!(cmd, Cmd::List | Cmd::Versions(_) | Cmd::Discover { .. }) {
+        links::repair();
+    }
     match cmd {
         Cmd::List => cli_list(&ps),
         Cmd::All => cli_all(&ps, &opts),
@@ -188,7 +194,8 @@ fn cli_all(ps: &[providers::P], opts: &run::Opts) -> Result<i32> {
         term::say("Nothing to update.");
         return Ok(0);
     }
-    run_with_keys(&picked, checks, opts)
+    // It asks nothing.
+    run_with_keys(&picked, checks, &run::Opts { links: None, ..opts.clone() })
 }
 
 /// Runs the installs with Esc on the console able to cancel them. Exit 1 when one failed.

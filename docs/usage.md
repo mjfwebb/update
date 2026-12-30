@@ -85,6 +85,10 @@ A winget program can be listed twice by Windows, and its row then has an amber `
 
 `a` and `--all` never remove a copy. `copies = "keep"` on the row turns the warning off, for copies you want.
 
+## A command that isn't found
+
+winget can leave a program under another name than its command: Codex then runs as `codex-x86_64-pc-windows-msvc`, and `codex` isn't found. After the install, the run asks whether to add the command, and `y` does it. Any other key doesn't, and you aren't asked again. The command follows the program through later updates and goes with its uninstall. After an upgrade by winget itself it still runs the old version, until you next run `update`.
+
 ## Your list
 
 Your list is `%APPDATA%\update\providers.toml`. The first run makes it from [`providers.example.toml`](../providers.example.toml). Edits are live at the next start. `UPDATE_CONFIG` names another file.

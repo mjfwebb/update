@@ -156,6 +156,10 @@ impl Provider for Winget {
         Ok(())
     }
 
+    fn winget_ids(&self, _c: &Check) -> Vec<String> {
+        vec![self.id.clone()]
+    }
+
     fn has_notes(&self) -> bool {
         self.notes
     }
@@ -235,8 +239,12 @@ impl Provider for Group {
         })
     }
 
+    fn winget_ids(&self, c: &Check) -> Vec<String> {
+        c.data["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    }
+
     fn install(&self, c: &Check) -> Result<()> {
-        let ids: Vec<String> = c.data["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let ids = self.winget_ids(c);
         let mut failed = Vec::new();
         for id in &ids {
             if let Err(e) = winget::install(id, "upgrade", &[], None) {

@@ -21,6 +21,11 @@ pub fn winget_list() -> PathBuf {
     crate::sys::local_dir().join(r"cache\winget-list.json")
 }
 
+/// The commands update added for portable programs, and those the user didn't want.
+pub fn links() -> PathBuf {
+    crate::sys::local_dir().join("links.json")
+}
+
 /// The version lists behind `update --versions <name>`.
 pub fn versions() -> PathBuf {
     crate::sys::local_dir().join("versions.json")
