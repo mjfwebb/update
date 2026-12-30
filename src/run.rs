@@ -279,7 +279,12 @@ fn prune_logs(dir: &Path) {
 
 /// Esc and Ctrl+C both stop an install.
 pub fn is_stop(k: &KeyEvent) -> bool {
-    k.code == KeyCode::Esc || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
+    k.code == KeyCode::Esc || is_ctrl_c(k)
+}
+
+/// Ctrl+C, which comes as a capital with Caps Lock on.
+pub fn is_ctrl_c(k: &KeyEvent) -> bool {
+    matches!(k.code, KeyCode::Char('c' | 'C')) && k.modifiers.contains(KeyModifiers::CONTROL)
 }
 
 /// How long after a stop key a second one cancels.
@@ -564,6 +569,7 @@ mod tests {
         let key = |code, m| KeyEvent::new(code, m);
         assert!(is_stop(&key(KeyCode::Esc, KeyModifiers::NONE)));
         assert!(is_stop(&key(KeyCode::Char('c'), KeyModifiers::CONTROL)));
+        assert!(is_stop(&key(KeyCode::Char('C'), KeyModifiers::CONTROL)), "Caps Lock is on");
         assert!(!is_stop(&key(KeyCode::Char('c'), KeyModifiers::NONE)));
     }
 }

@@ -130,6 +130,15 @@ fn text_is_cut_only_where_marked() {
     assert!(bad.is_empty(), "wrap it with term::fit, measure it with term::cols, or mark why it is cut:\n{}", bad.join("\n"));
 }
 
+/// Ctrl+C is read by `run::is_ctrl_c`, which knows how it comes with Caps Lock on.
+#[test]
+fn ctrl_c_is_read_in_one_place() {
+    let files = program_sources();
+    let own = regex::Regex::new(r"Char\('[cC]'").unwrap();
+    let bad = hits(&own, &files, &["run.rs"]);
+    assert!(bad.is_empty(), "use run::is_ctrl_c:\n{}", bad.join("\n"));
+}
+
 /// Programs are started only where their limit, job and output are handled: tool.rs for every
 /// tool, and a few long-lived processes that carry a marker saying why.
 #[test]

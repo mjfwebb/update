@@ -109,6 +109,10 @@ fn mended(m: &Made, recorded: Option<&[Link]>, aside: &mut Vec<Aside>) -> Result
     if links.is_empty() {
         return Ok(Some(m.clone()));
     }
+    // The program itself has the link's place now, so what is there isn't update's.
+    if links.iter().any(|l| sys::normalize(&l.target) == sys::normalize(&m.link)) {
+        return Ok(None);
+    }
     let Some(l) = links.iter().find(|l| l.command().is_some_and(|c| c.eq_ignore_ascii_case(&m.command))) else {
         // The package no longer has the command.
         take()?;
@@ -116,13 +120,9 @@ fn mended(m: &Made, recorded: Option<&[Link]>, aside: &mut Vec<Aside>) -> Result
     };
     let Some(now) = sys::file_id(&l.target) else { return Ok(Some(m.clone())) };
     let (command, link) = l.beside().context("the program has no name")?;
-    // The program itself has the command's name now, so a link by that name isn't update's.
-    let named = sys::normalize(&link) == sys::normalize(&l.target);
-    // Or winget could make its own this time.
-    if named || l.link.exists() {
-        if sys::normalize(&m.link) != sys::normalize(&l.target) {
-            take()?;
-        }
+    // The program has the command's name itself, or winget could make its own link this time.
+    if sys::normalize(&link) == sys::normalize(&l.target) || l.link.exists() {
+        take()?;
         return Ok(None);
     }
     if now == m.file {
@@ -159,11 +159,12 @@ fn remove(link: &Path) -> Result<()> {
 /// Makes the link beside the program. None when a file has its name already.
 fn make(id: &str, l: &Link) -> Result<Option<Made>> {
     let (command, link) = l.beside().context("the program has no name")?;
+    // A link is the same file. Read before there is one, so none is made that can't be remembered.
+    let file = sys::file_id(&l.target).with_context(|| format!("couldn't read {}", l.target.display()))?;
     match std::fs::hard_link(&l.target, &link) {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
         made => made.with_context(|| format!("couldn't make {}", link.display()))?,
     }
-    let file = sys::file_id(&link).with_context(|| format!("couldn't read {}", link.display()))?;
     Ok(Some(Made { id: id.into(), command, link, target: l.target.clone(), file }))
 }
 
@@ -219,16 +220,16 @@ fn add(file: &Path, id: &str, l: &Link) -> Result<()> {
     state::change_json::<Links>(file, |s| s.made.push(made)).or_else(|e| remove(&link).and(Err(e)))
 }
 
-/// Whether the next key is a y. None when there is none in time, or one that stops a run: it can
-/// have been meant for the install that has just ended.
+/// Whether the next key is a y. None when there is none in time, and for Esc or a key with Ctrl or
+/// Alt: one that stops a run can have been meant for the install that has just ended.
 fn answer(next_key: &mut dyn FnMut() -> Option<KeyEvent>, wait: Duration) -> Option<bool> {
     // Keys typed during the run answer nothing.
     while next_key().is_some() {}
     let end = Instant::now() + wait;
     while Instant::now() < end {
         if let Some(k) = next_key() {
-            let yes = matches!(k.code, KeyCode::Char('y' | 'Y')) && (k.modifiers - KeyModifiers::SHIFT).is_empty();
-            return (!crate::run::is_stop(&k)).then_some(yes);
+            let plain = k.code != KeyCode::Esc && (k.modifiers - KeyModifiers::SHIFT).is_empty();
+            return plain.then_some(matches!(k.code, KeyCode::Char('y' | 'Y')));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -271,8 +272,12 @@ mod tests {
         }
         fn ask(&self, keys: &[Option<char>]) {
             let mut keys = keys.iter();
-            let code = |c| if c == '\x1b' { KeyCode::Esc } else { KeyCode::Char(c) };
-            let mut next = || keys.next().copied().flatten().map(|c| KeyEvent::new(code(c), KeyModifiers::NONE));
+            let key = |c| match c {
+                '\x1b' => KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+                '\x03' => KeyEvent::new(KeyCode::Char('C'), KeyModifiers::CONTROL),
+                c => KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+            };
+            let mut next = || keys.next().copied().flatten().map(key);
             offer_in(&self.file(), &[("Acme.Tool".into(), self.link.clone())], &mut next, Duration::from_millis(50)).unwrap();
         }
         fn repair(&self, recorded: Option<Vec<Link>>) {
@@ -300,8 +305,9 @@ mod tests {
         // No answer, and a y typed before the question, add nothing and are asked again.
         p.ask(&[]);
         p.ask(&[Some('y'), None]);
-        // Nor does the Esc that was to stop the install.
+        // Nor do the keys that were to stop the install. '\x03' is Ctrl+C with Caps Lock on.
         p.ask(&[None, Some('\x1b')]);
+        p.ask(&[None, Some('\x03')]);
         assert_eq!((p.runs(), p.links().declined.len()), (None, 0));
         p.ask(&[None, Some('n')]);
         p.ask(&[None, Some('y')]);
@@ -389,17 +395,27 @@ mod tests {
     #[test]
     fn a_package_that_changes_its_names_takes_the_link_along_or_away() {
         // The program itself gets the command's name, written into the link, which so stays the
-        // same file: it is never taken for the link.
+        // same file: it is never taken for the link. Nor with a link of winget's own, or when the
+        // command is another now.
+        for (command, made) in [("tool", false), ("tool", true), ("tool2", false)] {
+            let p = Package::added();
+            std::fs::remove_file(&p.link.target).unwrap();
+            std::fs::write(p.command(), "2").unwrap();
+            let own = p.t.join(format!(r"Links\{command}.exe"));
+            if made {
+                std::fs::create_dir(p.t.join("Links")).unwrap();
+                std::fs::write(&own, "2").unwrap();
+            }
+            p.repair(Some(vec![Link { link: own, target: p.command() }]));
+            assert_eq!((p.runs().as_deref(), p.links().made.len()), (Some("2"), 0));
+        }
+        // It gets that name in another folder.
         let p = Package::added();
-        std::fs::remove_file(&p.link.target).unwrap();
-        std::fs::write(p.command(), "2").unwrap();
-        let same = Link { target: p.command(), ..p.link.clone() };
-        p.repair(Some(vec![same.clone()]));
-        assert!(p.links().made.is_empty());
-        std::fs::create_dir(p.t.join("Links")).unwrap();
-        std::fs::write(&p.link.link, "2").unwrap();
-        p.repair(Some(vec![same]));
-        assert_eq!(p.runs().as_deref(), Some("2"));
+        std::fs::create_dir(p.t.join("q")).unwrap();
+        std::fs::write(p.t.join(r"q\tool.exe"), "2").unwrap();
+        p.repair(Some(vec![Link { target: p.t.join(r"q\tool.exe"), ..p.link.clone() }]));
+        assert_eq!((p.runs(), p.links().made.len()), (None, 0));
+        assert!(p.t.join(r"q\tool.exe").exists());
 
         // The command gets another name.
         let p = Package::added();
