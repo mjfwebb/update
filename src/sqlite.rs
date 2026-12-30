@@ -2,7 +2,7 @@
 //! is needed, so a Windows without it only loses what is read here.
 
 use anyhow::{Context, Result, bail};
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
@@ -10,22 +10,29 @@ const OK: c_int = 0;
 const ROW: c_int = 100;
 const DONE: c_int = 101;
 const READ_ONLY: c_int = 1;
-/// SQLite's own steps that one query may take, far above what a table of a package's files needs:
-/// a query of a file made to never end stops there.
-const MOST_STEPS: c_int = 10_000_000;
+/// SQLite's own steps after which a read ends, far above what a table of a package's files needs.
+/// The pages of a file can be made to go round without an end.
+const MOST_STEPS: c_int = 100_000;
 /// A query that gives more rows is an error: the package with the most links seen has 270.
 const MOST_ROWS: usize = 1000;
-/// The longest value, and row, in bytes. A Windows path has at most 32,767 characters.
+/// The longest value, and row, in bytes.
 const LONGEST: c_int = 256 * 1024;
 const LIMIT_LENGTH: c_int = 0;
+const LIMIT_FUNCTION_ARGUMENTS: c_int = 6;
+/// What a query asks leave for: to read a column, and to be a SELECT.
+const READ: c_int = 20;
+const SELECT: c_int = 21;
+const DENY: c_int = 1;
 
 type Handle = *mut c_void;
+type Authorizer = unsafe extern "system" fn(Handle, c_int, *const c_char, *const c_char, *const c_char, *const c_char) -> c_int;
 
 struct Api {
     open: unsafe extern "system" fn(*const c_char, *mut Handle, c_int, *const c_char) -> c_int,
     close: unsafe extern "system" fn(Handle) -> c_int,
     prepare: unsafe extern "system" fn(Handle, *const c_char, c_int, *mut Handle, *mut *const c_char) -> c_int,
     limit: unsafe extern "system" fn(Handle, c_int, c_int) -> c_int,
+    authorizer: unsafe extern "system" fn(Handle, Option<Authorizer>, Handle) -> c_int,
     progress: unsafe extern "system" fn(Handle, c_int, Option<unsafe extern "system" fn(Handle) -> c_int>, Handle),
     step: unsafe extern "system" fn(Handle) -> c_int,
     count: unsafe extern "system" fn(Handle) -> c_int,
@@ -59,6 +66,7 @@ impl Api {
             close: function!(c"sqlite3_close"),
             prepare: function!(c"sqlite3_prepare_v2"),
             limit: function!(c"sqlite3_limit"),
+            authorizer: function!(c"sqlite3_set_authorizer"),
             progress: function!(c"sqlite3_progress_handler"),
             step: function!(c"sqlite3_step"),
             count: function!(c"sqlite3_column_count"),
@@ -69,12 +77,14 @@ impl Api {
     }
 }
 
-/// The rows a query gives, every value as text and NULL as "".
-pub fn rows(file: &Path, query: &str) -> Result<Vec<Vec<String>>> {
-    run(file, query, READ_ONLY)
+/// The rows a query of one table gives, every value as text and NULL as "". Anything but a plain
+/// read of `table` is an error, as is a file that takes too much to read.
+pub fn rows(file: &Path, table: &str, query: &str) -> Result<Vec<Vec<String>>> {
+    run(file, query, READ_ONLY, Some(&CString::new(table)?))
 }
 
-fn run(file: &Path, query: &str, flags: c_int) -> Result<Vec<Vec<String>>> {
+/// With `only`, that table is all the query may read, and the limits hold.
+fn run(file: &Path, query: &str, flags: c_int, only: Option<&CStr>) -> Result<Vec<Vec<String>>> {
     let api = Api::load()?;
     let name = CString::new(file.to_str().context("the path isn't Unicode")?)?;
     let query = CString::new(query)?;
@@ -83,11 +93,10 @@ fn run(file: &Path, query: &str, flags: c_int) -> Result<Vec<Vec<String>>> {
     // with an open file, and `read` only with a statement.
     let found = unsafe {
         let open = (api.open)(name.as_ptr(), &mut db, flags, std::ptr::null()) == OK;
-        if open {
-            (api.limit)(db, LIMIT_LENGTH, LONGEST);
+        if let (true, Some(table)) = (open, only) {
+            guard(&api, db, table);
         }
         if open && (api.prepare)(db, query.as_ptr(), -1, &mut statement, std::ptr::null_mut()) == OK {
-            (api.progress)(db, MOST_STEPS, Some(stop), std::ptr::null_mut());
             read(&api, statement)
         } else {
             Err(anyhow::anyhow!("can't read {}", file.display()))
@@ -101,7 +110,35 @@ fn run(file: &Path, query: &str, flags: c_int) -> Result<Vec<Vec<String>>> {
     found
 }
 
-/// Ends the query that has taken `MOST_STEPS`.
+/// Holds every later read of `db` to the limits and to `table`. It goes before `prepare`, which reads
+/// the file's list of tables.
+///
+/// # Safety
+/// `db` is open, and `table` outlives it.
+unsafe fn guard(api: &Api, db: Handle, table: &CStr) {
+    // SAFETY: as the caller promises, and the callbacks have the signatures of sqlite3.h.
+    unsafe {
+        (api.limit)(db, LIMIT_LENGTH, LONGEST);
+        // SQLite doesn't ask leave for a function in the table's own columns.
+        (api.limit)(db, LIMIT_FUNCTION_ARGUMENTS, 0);
+        (api.progress)(db, MOST_STEPS, Some(stop), std::ptr::null_mut());
+        (api.authorizer)(db, Some(allow), table.as_ptr().cast_mut().cast());
+    }
+}
+
+/// Lets a query read the columns of `table` and nothing else. A view reads another table, or runs a
+/// function.
+unsafe extern "system" fn allow(table: Handle, action: c_int, first: *const c_char, _: *const c_char, _: *const c_char, _: *const c_char) -> c_int {
+    // SAFETY: `table` is the string `guard` gave, and `first` is null or a string SQLite holds.
+    let same = || unsafe { !first.is_null() && CStr::from_ptr(first).to_bytes().eq_ignore_ascii_case(CStr::from_ptr(table.cast()).to_bytes()) };
+    match action {
+        SELECT => OK,
+        READ if same() => OK,
+        _ => DENY,
+    }
+}
+
+/// Ends the read that has taken `MOST_STEPS`.
 unsafe extern "system" fn stop(_: Handle) -> c_int {
     1
 }
@@ -142,7 +179,7 @@ unsafe fn column(api: &Api, statement: Handle, i: c_int) -> String {
 #[cfg(test)]
 pub fn write(file: &Path, statement: &str) {
     const READ_WRITE_CREATE: c_int = 2 | 4;
-    run(file, statement, READ_WRITE_CREATE).unwrap();
+    run(file, statement, READ_WRITE_CREATE, None).unwrap();
 }
 
 #[cfg(test)]
@@ -155,20 +192,102 @@ mod tests {
         let file = t.join("é.db");
         write(&file, "CREATE TABLE t(a TEXT, b INT, c TEXT)");
         write(&file, "INSERT INTO t VALUES ('ü', 3, NULL), ('', 4, 'x')");
-        assert_eq!(rows(&file, "SELECT * FROM t ORDER BY b").unwrap(), [["ü", "3", ""], ["", "4", "x"]]);
-        assert!(rows(&file, "SELECT * FROM other").is_err());
-        assert!(rows(&file, "SELECT abs(-9223372036854775807 - 1)").is_err(), "an error on the way through the rows");
-        let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) FROM n";
-        assert!(rows(&file, endless).is_err());
-        let many = |n: usize| format!("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {n}) SELECT i FROM n");
-        assert_eq!(rows(&file, &many(MOST_ROWS)).unwrap().len(), MOST_ROWS);
-        assert!(rows(&file, &many(MOST_ROWS + 1)).is_err());
-        let long = |n: c_int| format!("SELECT hex(zeroblob({}))", n / 2);
-        assert_eq!(rows(&file, &long(LONGEST / 2)).unwrap()[0][0].len(), LONGEST as usize / 2);
-        assert!(rows(&file, &long(LONGEST * 2)).is_err());
-        assert!(rows(&t.join("none.db"), "SELECT 1").is_err());
+        assert_eq!(rows(&file, "t", "SELECT * FROM t").unwrap(), [["ü", "3", ""], ["", "4", "x"]]);
+        assert!(rows(&file, "other", "SELECT * FROM other").is_err());
+        assert!(rows(&t.join("none.db"), "t", "SELECT 1").is_err());
         assert!(!t.join("none.db").exists(), "a read makes no file");
         std::fs::write(t.join("text.db"), "not a database, but long enough to be read as one".repeat(20)).unwrap();
-        assert!(rows(&t.join("text.db"), "SELECT * FROM t").is_err());
+        assert!(rows(&t.join("text.db"), "t", "SELECT * FROM t").is_err());
+    }
+
+    #[test]
+    fn a_table_with_too_much_in_it_is_an_error() {
+        let t = crate::sys::TempDir::new("sqlite-much").unwrap();
+        let file = t.join("t.db");
+        let read = || rows(&file, "t", "SELECT a FROM t");
+        write(&file, "CREATE TABLE t(a)");
+        write(&file, &format!("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {MOST_ROWS}) INSERT INTO t SELECT i FROM n"));
+        assert_eq!(read().unwrap().len(), MOST_ROWS);
+        write(&file, "INSERT INTO t VALUES (0)");
+        assert!(read().is_err());
+
+        write(&file, "DELETE FROM t");
+        write(&file, &format!("INSERT INTO t VALUES (hex(zeroblob({})))", LONGEST / 4));
+        assert_eq!(read().unwrap()[0][0].len(), LONGEST as usize / 2);
+        write(&file, &format!("INSERT INTO t VALUES (hex(zeroblob({LONGEST})))"));
+        assert!(read().is_err());
+    }
+
+    /// A view can hold any query, and a column can be worked out by any function.
+    #[test]
+    fn only_a_plain_table_is_read() {
+        let t = crate::sys::TempDir::new("sqlite-plain").unwrap();
+        let file = t.join("t.db");
+        write(&file, "CREATE TABLE t(a, b AS (a || 'x'))");
+        write(&file, "INSERT INTO t(a) VALUES ('1')");
+        write(&file, "CREATE VIEW v AS SELECT a FROM t");
+        write(&file, "CREATE VIEW counted AS SELECT count(*) AS a FROM t");
+        assert_eq!(rows(&file, "T", "SELECT b FROM T").unwrap(), [["1x"]]);
+        assert!(rows(&file, "t", "SELECT count(*) FROM t").is_err());
+        assert!(rows(&file, "v", "SELECT a FROM v").is_err());
+        assert!(rows(&file, "counted", "SELECT a FROM counted").is_err());
+
+        let function = t.join("function.db");
+        write(&function, "CREATE TABLE t(a, b AS (hex(a)))");
+        assert!(rows(&function, "t", "SELECT a FROM t").is_err(), "a function in a column");
+    }
+
+    /// The list of tables is itself a table, read before the query starts. Here its pages point at
+    /// the same page again and again, so a small file has a list that doesn't end.
+    #[test]
+    fn a_list_of_tables_without_an_end_is_an_error() {
+        const PAGE: usize = 4096;
+        const CHILDREN: u16 = 400;
+        const LEVELS: u32 = 8;
+        let t = crate::sys::TempDir::new("sqlite-endless").unwrap();
+        let file = t.join("t.db");
+        write(&file, "CREATE TABLE t(a TEXT UNIQUE)");
+        let good = std::fs::read(&file).unwrap();
+        assert_eq!(good.len(), 3 * PAGE, "the list, the table and its index");
+        let (table, index) = (&good[108..110], &good[110..112]);
+
+        // A page of rows: the first page's, with its header at the start and the rows named here.
+        let leaf = |cells: &[&[u8]]| {
+            let mut page = good[..PAGE].to_vec();
+            let count = (cells.len() as u16).to_be_bytes();
+            page[..8].copy_from_slice(&[13, 0, 0, count[0], count[1], good[105], good[106], 0]);
+            let cells = cells.concat();
+            page[8..8 + cells.len()].copy_from_slice(&cells);
+            page
+        };
+        // A page of pages: `count` times `left`, then `right`.
+        let inner = |start: usize, count: u16, left: u32, right: u32| {
+            let mut page = vec![0; PAGE];
+            let cell = ((PAGE - 5) as u16).to_be_bytes();
+            let n = count.to_be_bytes();
+            page[start..start + 8].copy_from_slice(&[5, 0, 0, n[0], n[1], cell[0], cell[1], 0]);
+            page[start + 8..start + 12].copy_from_slice(&right.to_be_bytes());
+            let cells = cell.repeat(count.into());
+            page[start + 12..start + 12 + cells.len()].copy_from_slice(&cells);
+            page[PAGE - 5..PAGE - 1].copy_from_slice(&left.to_be_bytes());
+            page[PAGE - 1] = 1;
+            page
+        };
+        let build = |levels: u32| {
+            let (both, again, first) = (4, 5, 6);
+            let mut start = inner(100, 1, both, if levels == 0 { again } else { first });
+            start[..100].copy_from_slice(&good[..100]);
+            start[28..32].copy_from_slice(&(5 + levels).to_be_bytes());
+            let mut all = [&start[..], &good[PAGE..], &leaf(&[table, index]), &leaf(&[index; 20])].concat();
+            for level in 0..levels {
+                let next = if level + 1 == levels { again } else { first + level + 1 };
+                all.extend(inner(0, CHILDREN, next, next));
+            }
+            all
+        };
+        std::fs::write(&file, build(0)).unwrap();
+        assert_eq!(rows(&file, "t", "SELECT a FROM t").unwrap().len(), 0, "the same pages with an end are read");
+        std::fs::write(&file, build(LEVELS)).unwrap();
+        assert!(rows(&file, "t", "SELECT a FROM t").is_err());
     }
 }

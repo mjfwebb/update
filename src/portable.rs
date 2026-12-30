@@ -34,8 +34,9 @@ fn missing_links(k: &RegKey, key: &str, id: &str) -> Vec<Link> {
     }
     // A package that is one .exe has its link in the entry, and one from an archive has a file.
     let own = vec![vec![value("SymlinkFullPath"), value("TargetFullPath")]];
-    let file = Path::new(&value("InstallLocation")).join(format!("{key}.db"));
-    let rows = sqlite::rows(&file, "SELECT filepath, symlinktarget FROM portable WHERE filetype = 3 ORDER BY filepath").unwrap_or_default();
+    let folder = value("InstallLocation");
+    let file = (!folder.is_empty()).then(|| Path::new(&folder).join(format!("{key}.db")));
+    let rows = file.and_then(|f| sqlite::rows(&f, "portable", "SELECT filepath, symlinktarget FROM portable WHERE filetype = 3").ok()).unwrap_or_default();
     let link = |r: Vec<String>| match &r[..] {
         [link, target] if !link.is_empty() && !target.is_empty() => Some(Link { link: link.into(), target: target.into() }),
         _ => None,
@@ -138,6 +139,13 @@ mod tests {
         set("SymlinkFullPath", r"C:\Links\one.exe");
         set("TargetFullPath", r"C:\p\one-x64.exe");
         assert_eq!(links("Acme.Tool"), [link("one", "one-x64.exe"), link("tool", "tool-x64.exe")]);
+
+        // Without a folder, the file would be looked for where update runs. A key that is a full path
+        // shows whether it is looked for at all.
+        let full = t.join("key").to_string_lossy().into_owned();
+        assert_eq!(missing_links(&k, &full, "Acme.Tool").len(), 2);
+        set("InstallLocation", "");
+        assert_eq!(missing_links(&k, &full, "Acme.Tool"), [link("one", "one-x64.exe")]);
 
         set("WinGetInstallerType", "zip");
         assert_eq!(links("Acme.Tool"), []);
