@@ -271,9 +271,9 @@ pub fn is_stop(k: &KeyEvent) -> bool {
     k.code == KeyCode::Esc || is_ctrl_c(k)
 }
 
-/// Ctrl+C, which comes as a capital with Caps Lock on.
+/// Ctrl+C, which comes as a capital with Caps Lock on. With Shift it is the terminal's copy key.
 pub fn is_ctrl_c(k: &KeyEvent) -> bool {
-    matches!(k.code, KeyCode::Char('c' | 'C')) && k.modifiers.contains(KeyModifiers::CONTROL)
+    matches!(k.code, KeyCode::Char('c' | 'C')) && k.modifiers.contains(KeyModifiers::CONTROL) && !k.modifiers.contains(KeyModifiers::SHIFT)
 }
 
 /// How long after a stop key a second one cancels.
@@ -559,6 +559,7 @@ mod tests {
         assert!(is_stop(&key(KeyCode::Esc, KeyModifiers::NONE)));
         assert!(is_stop(&key(KeyCode::Char('c'), KeyModifiers::CONTROL)));
         assert!(is_stop(&key(KeyCode::Char('C'), KeyModifiers::CONTROL)), "Caps Lock is on");
+        assert!(!is_stop(&key(KeyCode::Char('C'), KeyModifiers::CONTROL | KeyModifiers::SHIFT)), "it copies");
         assert!(!is_stop(&key(KeyCode::Char('c'), KeyModifiers::NONE)));
     }
 }

@@ -69,7 +69,7 @@ fn keys(machine: bool) -> impl Iterator<Item = (RegKey, String)> {
     sys::uninstall_entries(true, machine).into_iter().filter_map(|e| Some((sys::entry_key(&e.place)?, e.key)))
 }
 
-/// The links of `links_of` when the entry says that winget put the folder on PATH.
+/// The links from `links_of`, when the entry says that winget put the folder on PATH.
 fn missing_links(k: &RegKey, key: &str, id: &str) -> Vec<Link> {
     if !k.get_value::<u32, _>("InstallDirectoryAddedToPath").is_ok_and(|n| n == 1) {
         return Vec::new();

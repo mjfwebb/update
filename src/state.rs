@@ -21,7 +21,7 @@ pub fn winget_list() -> PathBuf {
     crate::sys::local_dir().join(r"cache\winget-list.json")
 }
 
-/// The commands update added for portable programs, and those the user didn't want.
+/// The links update made for portable programs, and the old programs it moved aside.
 pub fn links() -> PathBuf {
     crate::sys::local_dir().join("links.json")
 }

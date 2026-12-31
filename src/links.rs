@@ -82,7 +82,7 @@ fn repair_in(file: &Path, recorded: &dyn Fn(&str) -> Option<Vec<Link>>) -> Resul
     Ok(())
 }
 
-/// Deletes an old program moved aside. Whether it is still there, and update's.
+/// Deletes an old program moved aside, and says whether it must be kept for a later run.
 fn still_aside(a: &Aside) -> bool {
     match sys::file_id(&a.path) {
         // Another program can have it open just now.
@@ -177,6 +177,7 @@ pub fn add_command(name: &str) -> Result<i32> {
     if sys::is_elevated() {
         bail!("run --add-command in a terminal without admin rights: the command is for this user only");
     }
+    let name = command_name(name)?;
     repair();
     tool::refresh_path();
     let shown = term::sanitize(name);
@@ -187,6 +188,15 @@ pub fn add_command(name: &str) -> Result<i32> {
     add_from(&state::links(), &portable::all_misnamed(), name)?;
     term::say(&format!("Added: {shown} runs in a new terminal."));
     Ok(0)
+}
+
+/// The command a word names: "codex.exe" is codex.
+fn command_name(word: &str) -> Result<&str> {
+    if word.contains(['\\', '/', ':']) {
+        bail!("{word} is a path: --add-command takes the name of a command, such as codex");
+    }
+    let end = word.len().saturating_sub(4);
+    Ok(word.get(end..).filter(|e| end > 0 && e.eq_ignore_ascii_case(".exe")).map_or(word, |_| &word[..end]))
 }
 
 /// Adds the command `name`, one of the commands in `found`. `file` holds the links.
@@ -259,6 +269,16 @@ mod tests {
             p.add().unwrap();
             assert_eq!(p.runs().as_deref(), Some("1"));
             p
+        }
+    }
+
+    #[test]
+    fn a_command_is_named_with_or_without_its_exe_and_never_by_a_path() {
+        for (word, name) in [("codex", "codex"), ("codex.EXE", "codex"), (".exe", ".exe"), ("a.b", "a.b"), ("é.x", "é.x"), ("", "")] {
+            assert_eq!(command_name(word).unwrap(), name);
+        }
+        for path in [r"C:\p\codex.exe", "p/codex", "C:codex"] {
+            assert!(command_name(path).is_err(), "{path}");
         }
     }
 

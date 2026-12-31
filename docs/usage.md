@@ -50,7 +50,7 @@ A word with the prefix, in small letters, of a tool whose packages are all one r
 
 `--clean-up` is for a winget program whose row says it is installed more than once. It says what it will do and waits for a `y`; [Installed twice](#installed-twice) says what that is.
 
-Exit codes: 1 when an install failed, a check failed under `--all`, a name is not in your list, `--install` found no program, couldn't use the version a word asked for, was given a word its tool can't take, or couldn't add the row of one it installed, `--clean-up` knows no safe fix, or your list doesn't load; 2 for a mistake in the command line, when `--install` needs you to pick a program and printed the choices instead, when `--clean-up` has no console to ask on, or when the menu has no console and no Windows Terminal to open in.
+Exit codes: 1 when an install failed, a check failed under `--all`, a name is not in your list, `--install` found no program, couldn't use the version a word asked for, was given a word its tool can't take, or couldn't add the row of one it installed, `--clean-up` knows no safe fix, `--add-command` added nothing and the command isn't there already, or your list doesn't load; 2 for a mistake in the command line, when `--install` needs you to pick a program and printed the choices instead, when `--clean-up` has no console to ask on, or when the menu has no console and no Windows Terminal to open in.
 
 ## Keys
 
@@ -88,7 +88,7 @@ A winget program can be listed twice by Windows, and its row then has an amber `
 
 ## A command that isn't found
 
-winget can leave a program under another name than its command: Codex then runs as `codex-x86_64-pc-windows-msvc`, and `codex` isn't found. The install warns about it, and `update --add-command codex` adds the command, for a program that winget installed for your user only. The command follows the program through later updates and goes with its uninstall. After an upgrade by winget itself it still runs the old version, until you next run `update`.
+winget can leave a program under another name than its command: Codex then runs as `codex-x86_64-pc-windows-msvc`, and `codex` isn't found. The install warns about it, and `update --add-command codex` adds the command, for a program that winget installed for your user only. The command follows the program through later updates and goes with its uninstall. After an upgrade by winget itself it still runs the old version, until the next `update` that opens the menu or installs something.
 
 ## Your list
 
