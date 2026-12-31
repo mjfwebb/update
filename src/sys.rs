@@ -240,6 +240,20 @@ pub fn local_hhmm() -> String {
     format!("{:02}:{:02}", t.wHour, t.wMinute)
 }
 
+/// What tells a file apart from every other on this PC, the same for all its hard links. None when
+/// it can't be read.
+pub fn file_id(path: &Path) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let file = std::fs::File::open(path).ok()?;
+    let mut i = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for the call, and `i` is a struct of the kind it fills in.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut i) } == 0 {
+        return None;
+    }
+    Some(format!("{:08x}-{:08x}{:08x}", i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow))
+}
+
 // --- registry -----------------------------------------------------------------------------------
 
 /// One program in Windows' list of installed programs.

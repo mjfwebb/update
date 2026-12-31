@@ -388,7 +388,7 @@ impl Menu<'_> {
             _ => None,
         };
         // Ctrl+C quits from any screen of the menu, as it would end a program in the shell.
-        if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+        if crate::run::is_ctrl_c(&k) {
             return Some(None);
         }
         if let Some((i, choice)) = self.confirm.take() {

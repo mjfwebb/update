@@ -188,6 +188,49 @@ fn esc() -> KeyEvent {
 }
 
 #[test]
+fn a_command_whose_program_is_gone_goes_before_a_run_and_not_for_a_list() {
+    // Such a run leaves the commands alone.
+    if update::sys::is_elevated() {
+        return;
+    }
+    let e = Env::new("links");
+    let folder = e.dir.join("p");
+    std::fs::create_dir(&folder).unwrap();
+    let link = folder.join("tool.exe");
+    std::fs::write(&link, "").unwrap();
+    let made = serde_json::json!({ "made": [{
+        "id": "Update.Test.NoSuchPackage",
+        "command": "tool",
+        "link": link,
+        "target": folder.join("tool-x64.exe"),
+        "file": update::sys::file_id(&link).unwrap(),
+    }] });
+    std::fs::create_dir_all(e.dir.join("update")).unwrap();
+    std::fs::write(e.dir.join(r"update\links.json"), made.to_string()).unwrap();
+    e.cli(&["--list"]);
+    assert!(link.exists());
+    let (code, out) = e.cli(&["fake-current"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!folder.exists(), "{out}");
+}
+
+#[test]
+fn only_a_command_that_winget_left_out_is_added() {
+    let e = Env::new("add-command");
+    let (code, out) = e.cli(&["--add-command", "update-test-no-such-command"]);
+    assert_eq!(code, 1, "{out}");
+    if update::sys::is_elevated() {
+        assert!(out.contains("without admin rights"), "{out}");
+        return;
+    }
+    assert!(out.contains("update-test-no-such-command"), "{out}");
+    let (code, out) = e.cli(&["--add-command", "cmd"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("a command already"), "{out}");
+    assert!(!e.dir.join(r"update\links.json").exists());
+}
+
+#[test]
 fn installs_what_is_behind_and_skips_what_is_current() {
     let e = Env::new("basic");
     let out = run_updates(&e.providers(&["fake-current", "fake-old"]), None, &e.opts(false), &mut no_keys);

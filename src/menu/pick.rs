@@ -37,7 +37,7 @@ pub fn pick(cands: &[Candidate], mut io: Io, config: &Path, how: Pick) -> Option
                 break Some(if picked.is_empty() { vec![cursor] } else { picked });
             }
             KeyCode::Esc | KeyCode::Char('q') => break None,
-            KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break None,
+            _ if crate::run::is_ctrl_c(&k) => break None,
             _ => {}
         }
     };

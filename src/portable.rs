@@ -7,30 +7,82 @@ use std::path::{Path, PathBuf};
 use winreg::RegKey;
 
 /// A link as winget meant to make it. Its name is the command.
-#[derive(Debug, PartialEq)]
-struct Link {
-    link: PathBuf,
-    target: PathBuf,
+#[derive(Debug, Clone, PartialEq)]
+pub struct Link {
+    pub link: PathBuf,
+    pub target: PathBuf,
+}
+
+impl Link {
+    pub fn command(&self) -> Option<String> {
+        stem(&self.link)
+    }
+
+    /// The command, and the file beside the program that would be it.
+    pub fn beside(&self) -> Option<(String, PathBuf)> {
+        let command = self.command()?;
+        let file = self.target.with_file_name(format!("{command}.{}", self.target.extension()?.to_str()?));
+        Some((command, file))
+    }
+}
+
+fn stem(p: &Path) -> Option<String> {
+    p.file_stem().and_then(|s| s.to_str()).map(str::to_string)
 }
 
 /// What to say after an install of `id` that left a command under another name.
 pub fn warning(id: &str) -> Option<String> {
-    let entries = sys::uninstall_entries(true, true);
-    let links: Vec<Link> = entries.iter().filter_map(|e| Some(missing_links(&sys::entry_key(&e.place)?, &e.key, id))).flatten().collect();
+    let links: Vec<Link> = keys(true).flat_map(|(k, key)| missing_links(&k, &key, id)).collect();
     if links.is_empty() {
         return None;
     }
     tool::refresh_path();
-    text(&misnamed(&links, &tool::which))
+    let own: Vec<Link> = user_keys().iter().flat_map(|(k, key)| missing_links(k, key, id)).collect();
+    text(&misnamed(&links, &tool::which), &|l| own.contains(l) && l.beside().is_some_and(|(_, file)| !file.exists()))
 }
 
-/// The links winget recorded for the package `id`, when the entry `k`, named `key`, is its own and
-/// says that winget put the folder on PATH. Empty when the record can't be read.
+/// Every command that isn't found, with its package. Only of programs installed for this user,
+/// whose folders this user can write to.
+pub fn all_misnamed() -> Vec<(String, Link)> {
+    tool::refresh_path();
+    let of = |(k, key): &(RegKey, String)| {
+        let id: String = k.get_value("WinGetPackageIdentifier").unwrap_or_default();
+        let links = missing_links(k, key, &id);
+        misnamed(&links, &tool::which).into_iter().map(|l| (id.clone(), l.clone())).collect::<Vec<_>>()
+    };
+    user_keys().iter().flat_map(of).collect()
+}
+
+/// The entries of this user's list of installed programs, each with its name.
+pub fn user_keys() -> Vec<(RegKey, String)> {
+    keys(false).collect()
+}
+
+/// The links winget recorded for the package `id`, made or not. None when none of `keys` is its own.
+pub fn recorded(keys: &[(RegKey, String)], id: &str) -> Option<Vec<Link>> {
+    let found: Vec<Vec<Link>> = keys.iter().filter_map(|(k, key)| links_of(k, key, id)).collect();
+    (!found.is_empty()).then(|| found.concat())
+}
+
+/// The entries of this user, and with `machine` of the whole PC.
+fn keys(machine: bool) -> impl Iterator<Item = (RegKey, String)> {
+    sys::uninstall_entries(true, machine).into_iter().filter_map(|e| Some((sys::entry_key(&e.place)?, e.key)))
+}
+
+/// The links from `links_of`, when the entry says that winget put the folder on PATH.
 fn missing_links(k: &RegKey, key: &str, id: &str) -> Vec<Link> {
-    let value = |name: &str| k.get_value::<String, _>(name).unwrap_or_default();
-    let on_path = k.get_value::<u32, _>("InstallDirectoryAddedToPath").is_ok_and(|n| n == 1);
-    if !on_path || value("WinGetInstallerType") != "portable" || !value("WinGetPackageIdentifier").eq_ignore_ascii_case(id) {
+    if !k.get_value::<u32, _>("InstallDirectoryAddedToPath").is_ok_and(|n| n == 1) {
         return Vec::new();
+    }
+    links_of(k, key, id).unwrap_or_default()
+}
+
+/// The links winget recorded for the package `id`, when the entry `k`, named `key`, is its own.
+/// Empty when the record can't be read.
+fn links_of(k: &RegKey, key: &str, id: &str) -> Option<Vec<Link>> {
+    let value = |name: &str| k.get_value::<String, _>(name).unwrap_or_default();
+    if value("WinGetInstallerType") != "portable" || !value("WinGetPackageIdentifier").eq_ignore_ascii_case(id) {
+        return None;
     }
     // A package that is one .exe has its link in the entry, and one from an archive has a file.
     let own = vec![vec![value("SymlinkFullPath"), value("TargetFullPath")]];
@@ -41,38 +93,48 @@ fn missing_links(k: &RegKey, key: &str, id: &str) -> Vec<Link> {
         [link, target] if !link.is_empty() && !target.is_empty() => Some(Link { link: link.into(), target: target.into() }),
         _ => None,
     };
-    own.into_iter().chain(rows).filter_map(link).collect()
+    Some(own.into_iter().chain(rows).filter_map(link).collect())
 }
 
-/// The commands that aren't found, each with the name its program does run by.
-fn misnamed(links: &[Link], which: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, String)> {
-    let mut found = Vec::new();
+/// The links whose command isn't found, though the program is, under another name.
+fn misnamed<'a>(links: &'a [Link], which: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<&'a Link> {
+    let mut found: Vec<&Link> = Vec::new();
     for l in links {
-        let name = |p: &Path| p.file_stem().and_then(|s| s.to_str()).map(str::to_string);
-        let (Some(command), Some(runs), Some(file)) = (name(&l.link), name(&l.target), l.target.file_name().and_then(|f| f.to_str())) else { continue };
+        let (Some(command), Some(runs), Some(file)) = (l.command(), stem(&l.target), l.target.file_name().and_then(|f| f.to_str())) else { continue };
         // Such a command is found when its program is. A package can have hundreds, and each search
         // goes through all of PATH.
         if command.eq_ignore_ascii_case(&runs) {
             continue;
         }
         let is_target = |w: PathBuf| sys::normalize(&w) == sys::normalize(&l.target);
-        let pair = (command, runs);
         // The same package can be there for this user and for the whole PC.
-        if which(&pair.0).is_none() && which(file).is_some_and(is_target) && !found.contains(&pair) {
-            found.push(pair);
+        let known = found.iter().any(|f| f.link.file_name() == l.link.file_name() && f.target.file_name() == l.target.file_name());
+        if !known && which(&command).is_none() && which(file).is_some_and(is_target) {
+            found.push(l);
         }
     }
     found
 }
 
-fn text(found: &[(String, String)]) -> Option<String> {
+/// `can_add` says whether `update --add-command` can add a link's command.
+fn text(found: &[&Link], can_add: &dyn Fn(&Link) -> bool) -> Option<String> {
     const NAMED: usize = 3;
-    let mut each: Vec<String> =
-        found.iter().take(NAMED).map(|(command, runs)| format!("\"{command}\" isn't found as a command: run \"{runs}\" in a new terminal")).collect();
+    let one = |l: &&Link| {
+        let (command, runs) = (l.command()?, stem(&l.target)?);
+        let add = if can_add(l) && plain(&command) { format!(", or add it with: update --add-command {command}") } else { String::new() };
+        Some(format!("\"{command}\" isn't found as a command: run \"{runs}\" in a new terminal{add}"))
+    };
+    let mut each: Vec<String> = found.iter().filter_map(one).take(NAMED).collect();
     if found.len() > NAMED {
         each.push(format!("and {} more", found.len() - NAMED));
     }
     (!each.is_empty()).then(|| each.join("; "))
+}
+
+/// Whether a shell takes `command` as one plain word. The name comes from the package, and a line
+/// to copy must not hold a second command.
+fn plain(command: &str) -> bool {
+    !command.starts_with('-') && command.chars().all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
 }
 
 #[cfg(test)]
@@ -103,11 +165,18 @@ mod tests {
             _ => None,
         };
         let found = misnamed(&links, &which);
-        assert_eq!(found, [("codex".to_string(), "codex-x64".to_string())]);
-        assert_eq!(text(&found).unwrap(), "\"codex\" isn't found as a command: run \"codex-x64\" in a new terminal");
-        assert_eq!(text(&[]), None);
-        assert!(!text(&vec![found[0].clone(); 3]).unwrap().contains("more"));
-        assert!(text(&vec![found[0].clone(); 5]).unwrap().ends_with("; and 2 more"));
+        assert_eq!(found, [&links[0]]);
+        assert_eq!(links[0].beside().unwrap(), ("codex".to_string(), PathBuf::from(r"C:\p\codex.exe")));
+        let text = |found: &[&Link], can_add| super::text(found, &|_| can_add);
+        let said = "\"codex\" isn't found as a command: run \"codex-x64\" in a new terminal";
+        assert_eq!(text(&found, false).unwrap(), said);
+        assert_eq!(text(&found, true).unwrap(), format!("{said}, or add it with: update --add-command codex"));
+        for odd in ["a;b", "a b", "-a", "a&b", "a`b", "$a"] {
+            assert!(!text(&[&link(odd, "x.exe")], true).unwrap().contains("--add-command"), "{odd}");
+        }
+        assert_eq!(text(&[], true), None);
+        assert!(!text(&[found[0]; 3], false).unwrap().contains("more"));
+        assert!(text(&[found[0]; 5], false).unwrap().ends_with("; and 2 more"));
     }
 
     /// A registry key of the test's own, removed after it.
@@ -157,5 +226,7 @@ mod tests {
         set("WinGetInstallerType", "portable");
         k.set_value("InstallDirectoryAddedToPath", &0u32).unwrap();
         assert_eq!(links("Acme.Tool"), [], "the folder isn't on PATH");
+        assert_eq!(links_of(&k, "key", "Acme.Tool").unwrap(), [link("one", "one-x64.exe")], "the links are known all the same");
+        assert_eq!(links_of(&k, "key", "Acme.Other"), None);
     }
 }

@@ -11,6 +11,7 @@ pub mod discover;
 mod guards;
 pub mod install_new;
 pub mod install_tool;
+pub mod links;
 pub mod menu;
 pub mod portable;
 pub mod providers;
@@ -42,6 +43,7 @@ update -l, --list             check every provider and print a table
 update --versions <name>      list the versions <name>@<version> can pick
 update -i, --install <word>...  install new programs and add them: a name, a winget id, npm:<package> or <tool>:<package>, each with @<version> if wanted
 update --clean-up <name>      leave one copy of a program that is installed twice
+update --add-command <name>   make <name> run a program that winget left under another name
 update --discover [--print]   find installed programs your list lacks, and add the ones you pick
 update --completions <shell>  print Tab completion for powershell or bash, for a profile to load
 update --version              print this program's version
@@ -77,6 +79,7 @@ pub fn main(args: Vec<String>) -> Result<i32> {
             println!("{HELP}");
             return Ok(0);
         }
+        Cmd::AddCommand(name) => return links::add_command(name),
         Cmd::Completions(shell) => {
             // An unknown shell is a command-line mistake, as one with no shell is.
             return Ok(match complete::script(shell) {
@@ -118,6 +121,10 @@ pub fn main(args: Vec<String>) -> Result<i32> {
         desktop: (!desktop_icons).then(desktop::Desktop::of_this_pc),
         from_menu: false,
     };
+    // What winget did by itself since: an upgrade leaves an added command at the old program.
+    if !matches!(cmd, Cmd::List | Cmd::Versions(_) | Cmd::Discover { .. }) {
+        links::repair();
+    }
     match cmd {
         Cmd::List => cli_list(&ps),
         Cmd::All => cli_all(&ps, &opts),

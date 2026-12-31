@@ -287,6 +287,7 @@ pub fn install(id: &str, verb: &str, extra: &[String], version: Option<&str>) ->
         step::note(if code == RESTART { "installed; restart Windows to finish".to_string() } else { last_line(&out) });
         Ok(())
     })?;
+    crate::links::repair();
     if let Some(w) = crate::portable::warning(id) {
         term::say(&format!("  {YELLOW}! {}{RESET}", term::sanitize(&w)));
     }
@@ -322,7 +323,9 @@ fn not_applied(p: &Package, said: &str) -> String {
 
 /// Removes the only copy, and waits until it is gone.
 pub fn uninstall(id: &str) -> Result<()> {
-    uninstall_within(id, SETTLE_LIMIT)
+    uninstall_within(id, SETTLE_LIMIT)?;
+    crate::links::repair();
+    Ok(())
 }
 
 fn uninstall_within(id: &str, limit: Duration) -> Result<()> {
@@ -369,7 +372,9 @@ fn uninstall_with(id: &str, what: &str, which: &[&str]) -> Result<()> {
 
 /// Removes copies of `id` as `removal` says; a clean-up then installs version `latest`.
 pub fn remove_copies(id: &str, removal: &Removal, latest: &str, plain: bool) -> Result<()> {
-    copies::remove(&ThisPc { id, plain, scope: Default::default(), files: Default::default() }, id, removal, latest)
+    let removed = copies::remove(&ThisPc { id, plain, scope: Default::default(), files: Default::default() }, id, removal, latest);
+    crate::links::repair();
+    removed
 }
 
 struct ThisPc<'a> {

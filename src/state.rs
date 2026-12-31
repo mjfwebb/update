@@ -21,6 +21,11 @@ pub fn winget_list() -> PathBuf {
     crate::sys::local_dir().join(r"cache\winget-list.json")
 }
 
+/// The links update made for portable programs, and the old programs it moved aside.
+pub fn links() -> PathBuf {
+    crate::sys::local_dir().join("links.json")
+}
+
 /// The version lists behind `update --versions <name>`.
 pub fn versions() -> PathBuf {
     crate::sys::local_dir().join("versions.json")
@@ -138,11 +143,15 @@ fn refuse_links_if(elevated: bool, root: &Path, dir: &Path) -> Result<()> {
 }
 
 /// Reads, changes and writes a state file. A file that won't parse stays as it is, and the
-/// error says which.
+/// error says which. A change that changes nothing writes nothing.
 pub fn change_json<T: DeserializeOwned + Serialize + Default>(path: &Path, f: impl FnOnce(&mut T)) -> Result<()> {
     let _lock = lock(path)?;
-    let mut value = read_json(path)?.unwrap_or_default();
+    let mut value: T = read_json(path)?.unwrap_or_default();
+    let before = serde_json::to_string(&value)?;
     f(&mut value);
+    if before == serde_json::to_string(&value)? {
+        return Ok(());
+    }
     write_json(path, &value)
 }
 
