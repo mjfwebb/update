@@ -37,7 +37,7 @@ The README's `docs/demo.avif` (and `docs/demo.gif`, for a browser without AVIF) 
 
 ## Adding a kind
 
-A new kind is a type in `src/providers` implementing `Provider` (`check`, `install`, and optionally `notes_url`, `versions`, `uninstall`), added to `build` in `src/providers/mod.rs`. List the settings it reads in `kind_reads`, and in the header of `providers.example.toml`; a test checks the two agree. A parser of a tool's output also goes in `src/providers/fuzz.rs`.
+A new kind is a type in `src/providers` implementing `Provider` (`check`, `install`, and optionally `notes_url`, `versions`, `uninstall`), added to `build` in `src/providers/mod.rs`. List the settings it reads in `kind_reads`, and in the header of `providers.example.toml`; a test checks the two agree. Give it a row in `docs/examples.toml` or the example list; a test checks that every kind in the header has one. A parser of a tool's output also goes in `src/providers/fuzz.rs`.
 
 Installs work in `step::step("name", || ...)` blocks; `tool::run`, `tool::download` and `sys::run_elevated` report progress inside them.
 

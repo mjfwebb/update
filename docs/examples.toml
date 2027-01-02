@@ -1,0 +1,157 @@
+# Rows to copy into your own list, %APPDATA%\update\providers.toml, mostly for programs that need
+# more than a name and an id. The program doesn't read this file: a first run copies
+# providers.example.toml, whose header explains every setting.
+#
+# If your list already has a row for the program (the same id, maybe under another name), add the
+# settings to that row or replace it. With two rows, the one without the settings still installs.
+#
+# `+` in the menu writes the plain rows for what you have installed.
+
+
+# --- winget, with settings -----------------------------------------------------------------------
+
+# A program that must be closed first: the check warns, and the install stops early.
+[[provider]]
+name = "obs"
+title = "OBS Studio"
+kind = "winget"
+id = "OBSProject.OBSStudio"
+close_processes = ["obs64"]
+close_label = "OBS"
+
+# An install that winget doesn't list, such as one made by hand for the current user. The installed
+# version comes from Windows' list of programs, and `winget install` goes over the copy. The scope
+# must be the copy's own: for one installed for the whole PC, "machine", or you get a second copy.
+[[provider]]
+name = "gimp"
+title = "GIMP 3"
+kind = "winget"
+id = "GIMP.GIMP.3"
+registry_name = "^GIMP 3"
+verb = "install"
+extra = ["--scope", "user"]
+uninstall = false
+
+# Each release series (8.0, 8.2, 9.0) installs to a folder of its own, with a new mongod.cfg that
+# points at an empty data folder. This gives the new config the dbPath line of the old one, then
+# restarts the service. It does nothing else for a new series: read MongoDB's upgrade notes first,
+# and raise the feature compatibility version by hand after. The menu's a key skips 8 to 9, but
+# not 8.0 to 8.2.
+# The data stays in the old version's folder, so keep that folder. No other setting is carried over
+# (security, replication, port), so copy the old mongod.cfg first.
+[[provider]]
+name = "mongodb-server"
+title = "MongoDB Server"
+kind = "winget"
+id = "MongoDB.Server"
+keep_line_in = 'C:\Program Files\MongoDB\Server\*\bin\mongod.cfg'
+keep_line = '^\s*dbPath:'
+restart_service = "MongoDB"
+
+# A driver that a program of yours holds open. Put your own scheduled task here: the one that runs
+# that program. It is stopped for the install and started again after.
+[[provider]]
+name = "pawnio"
+title = "PawnIO (sensor driver)"
+kind = "winget"
+id = "namazso.PawnIO"
+stop_tasks = ['\My tasks\Hardware monitor']
+
+# An old version kept beside the new one on purpose, so the row doesn't warn about two copies.
+[[provider]]
+name = "audacity"
+title = "Audacity"
+kind = "winget"
+id = "Audacity.Audacity"
+copies = "keep"
+
+# A note of your own on what the install does, for the details panel.
+[[provider]]
+name = "docker-desktop"
+title = "Docker Desktop"
+kind = "winget"
+id = "Docker.DockerDesktop"
+steps = "winget upgrade, silent (UAC); Docker Desktop restarts, so running containers stop"
+
+
+# --- installer, from a download page -------------------------------------------------------------
+
+# The newest link on a page. providers.example.toml has one from a GitHub release (nvm-windows).
+[[provider]]
+name = "nvidia-broadcast"
+title = "NVIDIA Broadcast"
+kind = "installer"
+page = "https://www.nvidia.com/en-us/geforce/broadcasting/broadcast-app/"
+link_regex = '''https://[^"'\s]+/NVIDIA_Broadcast_v(?<version>\d+(?:\.\d+)+)\.\d+\.exe'''
+registry_name = '^NVIDIA Broadcast \d'
+signer = "NVIDIA Corporation"
+stop_processes = ["NVIDIA Broadcast*"]
+
+# The page can be any https address whose text holds the link, such as a lookup service. This one
+# asks for the newest Studio driver for a desktop RTX 4080 SUPER (pfid=1041) on Windows 11
+# (osID=135). Another card may need another pfid, and a laptop another link_regex too (this one
+# wants "-desktop-"); upCRD=0 asks for Game Ready drivers.
+[[provider]]
+name = "nvidia-driver"
+title = "NVIDIA graphics driver (Studio)"
+kind = "installer"
+page = "https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php?func=DriverManualLookup&psfid=127&pfid=1041&osID=135&languageCode=1033&beta=0&isWHQL=0&dltype=-1&dch=1&upCRD=1&sort1=0&numberOfResults=1"
+link_regex = '''https://[^"'\s]+/(?<version>\d+\.\d+)-desktop-win10-win11-64bit-international(?:-nsd)?-dch-whql\.exe'''
+registry_name = '^NVIDIA Graphics Driver \d'
+signer = "NVIDIA Corporation"
+# 610 to 621 is a newer driver branch, not a breaking major version.
+any_major = true
+notes_url = "https://www.nvidia.com/en-us/drivers/"
+
+
+# --- zip -----------------------------------------------------------------------------------------
+
+# A zip at a fixed URL, with builds that stop working after 90 days. An install stops the program,
+# and starts it again only through a scheduled task that the row names.
+# About the program: https://developer.spotify.com/documentation/soloist
+[[provider]]
+name = "soloist"
+title = "Spotify Soloist"
+kind = "zip"
+url = "https://soloist-builds.spotifycdn.com/soloist_release_windows_x86_64.zip"
+dir = '%LOCALAPPDATA%\soloist'
+exe = 'bin\soloist.exe'
+signer = "Spotify AB"
+version_regex = 'soloist (?<version>\d+\.\d+\.\d+)\S* build (?<built>\d+)'
+expires_days = 90
+# task = '\My tasks\Soloist'
+
+
+# --- every package of a tool, as one row ---------------------------------------------------------
+
+# `+` adds these too, for the tools you have. They need no settings.
+
+[[provider]]
+name = "choco"
+title = "Chocolatey packages"
+kind = "choco"
+
+[[provider]]
+name = "pipx"
+title = "pipx tools"
+kind = "pipx"
+
+[[provider]]
+name = "uv-tools"
+title = "uv tools"
+kind = "uv-tools"
+
+[[provider]]
+name = "rustup"
+title = "Rust toolchains"
+kind = "rustup"
+
+[[provider]]
+name = "pnpm"
+title = "pnpm global packages"
+kind = "pnpm"
+
+[[provider]]
+name = "gh-extensions"
+title = "GitHub CLI extensions"
+kind = "gh-extensions"
