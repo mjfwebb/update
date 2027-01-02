@@ -606,6 +606,25 @@ mod tests {
         assert_eq!(names, sorted);
     }
 
+    /// Every row of docs/examples.toml loads, also when all are pasted under the example list, and
+    /// the two files together have a row of each kind in the header.
+    #[test]
+    fn the_rows_in_docs_examples_load_beside_the_example_list() {
+        let dir = std::env::temp_dir().join(format!("update-test-examples-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("p.toml");
+        std::fs::write(&f, format!("{EXAMPLE}\n{}", include_str!("../../docs/examples.toml"))).unwrap();
+        let (loaded, rows) = (load(&f).map(|_| ()), entries(&f));
+        std::fs::remove_dir_all(dir).unwrap();
+        loaded.unwrap();
+        let rows = rows.unwrap();
+        let header_kind = regex::Regex::new(r"(?m)^#   ([a-z-]+) {2,}").unwrap();
+        let kinds = EXAMPLE.split("# Kinds:").nth(1).unwrap();
+        for k in header_kind.captures_iter(kinds) {
+            assert!(rows.iter().any(|e| e.kind == k[1]), "no example row of kind {}", &k[1]);
+        }
+    }
+
     #[test]
     fn config_mistakes_are_named() {
         let dir = std::env::temp_dir().join(format!("update-test-cfg-{}", std::process::id()));

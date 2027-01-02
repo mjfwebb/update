@@ -121,7 +121,7 @@ id = "jqlang.jq"
 | `installer` | a program from a GitHub release or a download page |
 | `zip` | a program shipped as a zip |
 
-The header of [`providers.example.toml`](../providers.example.toml) lists every setting. Some useful ones:
+The header of [`providers.example.toml`](../providers.example.toml) lists every setting, and [`examples.toml`](examples.toml) has rows to copy for programs that need some of them. Some useful ones:
 
 - `any_major = true`: the program numbers by year, so a new major version is an ordinary update.
 - `close_processes`: programs that must be closed before a winget install.
