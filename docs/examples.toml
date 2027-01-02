@@ -32,10 +32,11 @@ verb = "install"
 extra = ["--scope", "user"]
 uninstall = false
 
-# Each major version installs to Server\<major>.0, with a new mongod.cfg that points at an empty
-# data folder. This gives the new config the dbPath line of the old one, then restarts the service.
-# It does nothing else for a major version: read MongoDB's upgrade notes first, and raise the
-# feature compatibility version by hand after.
+# Each release series (8.0, 8.2, 9.0) installs to a folder of its own, with a new mongod.cfg that
+# points at an empty data folder. This gives the new config the dbPath line of the old one, then
+# restarts the service. It does nothing else for a new series: read MongoDB's upgrade notes first,
+# and raise the feature compatibility version by hand after. The menu's a key skips 8 to 9, but
+# not 8.0 to 8.2.
 [[provider]]
 name = "mongodb-server"
 title = "MongoDB Server"
@@ -103,9 +104,8 @@ notes_url = "https://www.nvidia.com/en-us/drivers/"
 
 # --- zip -----------------------------------------------------------------------------------------
 
-# A zip at a fixed URL, with builds that stop working after 90 days. An install stops the program
-# if it runs. If a scheduled task runs it, name the task and it is started again after:
-# task = '\My tasks\Soloist'
+# A zip at a fixed URL, with builds that stop working after 90 days. An install stops the program,
+# and starts it again only through a scheduled task that the row names.
 # About the program: https://developer.spotify.com/documentation/soloist
 [[provider]]
 name = "soloist"
@@ -117,6 +117,7 @@ exe = 'bin\soloist.exe'
 signer = "Spotify AB"
 version_regex = 'soloist (?<version>\d+\.\d+\.\d+)\S* build (?<built>\d+)'
 expires_days = 90
+# task = '\My tasks\Soloist'
 
 
 # --- every package of a tool, as one row ---------------------------------------------------------

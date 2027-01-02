@@ -606,14 +606,16 @@ mod tests {
         assert_eq!(names, sorted);
     }
 
-    /// Every row of docs/examples.toml loads, also when all are pasted under the example list, and
-    /// the two files together have a row of each kind in the header.
+    /// Every row of docs/examples.toml loads when all are pasted under the example list with their
+    /// commented settings turned on, and the two files together have a row of each kind in the header.
     #[test]
     fn the_rows_in_docs_examples_load_beside_the_example_list() {
         let dir = std::env::temp_dir().join(format!("update-test-examples-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("p.toml");
-        std::fs::write(&f, format!("{EXAMPLE}\n{}", include_str!("../../docs/examples.toml"))).unwrap();
+        let commented = regex::Regex::new(r"(?m)^# ([a-z_]+ = )").unwrap();
+        let examples = commented.replace_all(include_str!("../../docs/examples.toml"), "$1");
+        std::fs::write(&f, format!("{EXAMPLE}\n{examples}")).unwrap();
         let (loaded, rows) = (load(&f).map(|_| ()), entries(&f));
         std::fs::remove_dir_all(dir).unwrap();
         loaded.unwrap();
