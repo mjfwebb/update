@@ -3,7 +3,8 @@
 # providers.example.toml, whose header explains every setting.
 #
 # If your list already has a row for the program (the same id, maybe under another name), add the
-# settings to that row or replace it. With two rows, the one without the settings still installs.
+# settings to that row or replace it. With two rows, both warn, and the one without the settings
+# still installs.
 #
 # `+` in the menu writes the plain rows for what you have installed.
 

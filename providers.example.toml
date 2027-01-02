@@ -47,7 +47,8 @@
 #                                     regex for a line. A config that is new after the install
 #                                     gets the line the old configs had, then the service
 #                                     restarts (UAC)
-#   winget-group      several winget packages as one row, each updated in its own step.
+#   winget-group      several winget packages as one row, each updated in its own step. A package
+#                     with a winget row of its own is left to that row, also a disabled one.
 #                       ids           package ids
 #                       id_patterns   regexes for package ids
 #   npm               a global npm package: package, and optionally notes_url, uninstall_note,
@@ -116,6 +117,11 @@ id = "7zip.7zip"
 any_major = true
 
 [[provider]]
+name = "cargo-tools"
+title = "cargo install tools"
+kind = "cargo-tools"
+
+[[provider]]
 name = "git"
 title = "Git for Windows"
 kind = "winget"
@@ -125,37 +131,15 @@ close_folder = 'HKLM\SOFTWARE\GitForWindows\InstallPath'
 close_label = "Git Bash windows"
 
 [[provider]]
+name = "go-tools"
+title = "go install tools (~\\go\\bin)"
+kind = "go-tools"
+
+[[provider]]
 name = "jq"
 title = "jq"
 kind = "winget"
 id = "jqlang.jq"
-
-[[provider]]
-name = "runtimes"
-title = "Runtimes (VC++ redistributables, .NET)"
-kind = "winget-group"
-id_patterns = ['^Microsoft\.(VCRedist|DotNet\.(Runtime|DesktopRuntime|AspNetCore))\.']
-
-[[provider]]
-name = "typescript"
-title = "TypeScript (npm)"
-kind = "npm"
-package = "typescript"
-
-[[provider]]
-name = "scoop"
-title = "Scoop apps"
-kind = "scoop"
-
-[[provider]]
-name = "cargo-tools"
-title = "cargo install tools"
-kind = "cargo-tools"
-
-[[provider]]
-name = "go-tools"
-title = "go install tools (~\\go\\bin)"
-kind = "go-tools"
 
 [[provider]]
 name = "nvm-windows"
@@ -166,6 +150,23 @@ asset = '^nvm-.*-x64-setup\.exe$'
 registry_name = "^NVM for Windows"
 signer = '^Author Software Inc\.$'
 keep_node_version = true
+
+[[provider]]
+name = "runtimes"
+title = "Runtimes (VC++ redistributables, .NET)"
+kind = "winget-group"
+id_patterns = ['^Microsoft\.(VCRedist|DotNet\.(Runtime|DesktopRuntime|AspNetCore))\.']
+
+[[provider]]
+name = "scoop"
+title = "Scoop apps"
+kind = "scoop"
+
+[[provider]]
+name = "typescript"
+title = "TypeScript (npm)"
+kind = "npm"
+package = "typescript"
 
 # A zip kind, for a program shipped as a zip at a fixed URL:
 # [[provider]]

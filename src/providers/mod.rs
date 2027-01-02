@@ -32,6 +32,8 @@ pub struct Meta {
     pub title: String,
     pub source: Option<String>,
     pub steps: Option<String>,
+    /// The other rows of the list for the same package.
+    pub twins: Vec<String>,
 }
 
 pub trait Provider: Send + Sync {
@@ -76,7 +78,10 @@ pub fn run_check(p: &dyn Provider) -> Check {
     let mut c =
         Check { name: m.name.clone(), title: Some(m.title.clone()), source: m.source.clone(), steps: m.steps.clone(), select: true, ..Default::default() };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::tool::with_limit(CHECK_LIMIT, || p.check()))) {
-        Ok(Ok(f)) => {
+        Ok(Ok(mut f)) => {
+            if !m.twins.is_empty() {
+                f.add_warning(format!("the same program as the row {}, which installs it with its own settings; keep one", m.twins.join(", ")));
+            }
             // Text from tools and web pages, shown in the menu and the run.
             let clean = |s: Option<String>| s.map(|s| crate::term::sanitize(&s)).filter(|s| !s.is_empty());
             c.installed = clean(f.installed);
@@ -162,6 +167,12 @@ pub struct Entry {
     pub keep_node_version: bool,
     pub version_regex: Option<String>,
     pub expires_days: Option<u64>,
+    /// Set from the whole list (`relate`), not read from it: the other rows for the same package.
+    #[serde(skip)]
+    pub twins: Vec<String>,
+    /// For a winget-group, set by `relate` too: the ids, in lowercase, that have a row of their own.
+    #[serde(skip)]
+    pub own_rows: Vec<String>,
     // fake (tests)
     pub installed: Option<String>,
     pub latest: Option<String>,
@@ -193,6 +204,7 @@ impl Entry {
             title: self.title.clone().unwrap_or_else(|| self.name.clone()),
             source: self.source.clone().or(source),
             steps: Some(self.steps.clone().unwrap_or_else(|| steps.to_string())),
+            twins: self.twins.clone(),
         }
     }
 }
@@ -373,7 +385,28 @@ fn build_all(path: &Path, mut entries: Vec<Entry>) -> Result<Vec<P>> {
             bail!("{}: two providers are named {}", path.display(), w[0].name);
         }
     }
+    relate(&mut entries);
     entries.iter().map(|e| build(e).with_context(|| format!("{}", path.display()))).collect()
+}
+
+/// Tells each row what the others cover. An install from one row knows nothing of another's
+/// settings (what to close first, a config line to keep), so two rows for one package name each
+/// other, and a group leaves a package with a row of its own to that row.
+fn relate(entries: &mut [Entry]) {
+    let package = |e: &Entry| match e.kind.as_str() {
+        "winget" => e.id.as_ref().map(|i| ("winget", i.to_ascii_lowercase())),
+        "npm" => e.package.as_ref().map(|p| ("npm", p.clone())),
+        _ => None,
+    };
+    let rows: Vec<_> = entries.iter().filter_map(|e| Some((package(e)?, e.name.clone()))).collect();
+    for e in entries {
+        if let Some(p) = package(e) {
+            e.twins = rows.iter().filter(|(q, n)| *q == p && *n != e.name).map(|(_, n)| n.clone()).collect();
+        }
+        if e.kind == "winget-group" {
+            e.own_rows = rows.iter().filter(|((k, _), _)| *k == "winget").map(|((_, id), _)| id.clone()).collect();
+        }
+    }
 }
 
 fn build(e: &Entry) -> Result<P> {
@@ -538,7 +571,7 @@ mod tests {
 
     #[test]
     fn a_program_not_installed_is_never_an_update_whatever_the_kind_says() {
-        let c = run_check(&Careless(Meta { name: "x".into(), title: "x".into(), source: None, steps: None }));
+        let c = run_check(&Careless(Meta { name: "x".into(), title: "x".into(), source: None, steps: None, twins: vec![] }));
         assert!(!c.update && c.installed.is_none() && c.latest.as_deref() == Some("2.0"));
     }
 
@@ -598,9 +631,11 @@ mod tests {
 
     #[test]
     fn the_example_config_loads() {
-        let ps = load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("providers.example.toml")).unwrap();
-        assert!(ps.len() >= 8);
-        let names: Vec<&str> = ps.iter().map(|p| p.meta().name.as_str()).collect();
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("providers.example.toml");
+        assert!(load(&path).unwrap().len() >= 8);
+        // As written: `load` sorts.
+        let rows = entries(&path).unwrap();
+        let names: Vec<&str> = rows.iter().map(|e| e.name.as_str()).collect();
         let mut sorted = names.clone();
         sorted.sort();
         assert_eq!(names, sorted);
@@ -625,6 +660,40 @@ mod tests {
         for k in header_kind.captures_iter(kinds) {
             assert!(rows.iter().any(|e| e.kind == k[1]), "no example row of kind {}", &k[1]);
         }
+    }
+
+    #[test]
+    fn two_rows_for_one_package_warn_and_name_each_other() {
+        let row = |name: &str, kind: &str, id: &str| Entry {
+            name: name.into(),
+            kind: kind.into(),
+            id: (kind == "winget").then(|| id.into()),
+            package: (kind == "npm").then(|| id.into()),
+            ids: if kind == "winget-group" { vec![id.into()] } else { vec![] },
+            ..Default::default()
+        };
+        let mut rows = vec![
+            row("obs", "winget", "OBSProject.OBSStudio"),
+            row("obsstudio", "winget", "obsproject.obsstudio"),
+            row("other", "winget", "Acme.Tool"),
+            row("npm-1", "npm", "typescript"),
+            row("npm-2", "npm", "typescript"),
+            row("tool", "npm", "acme.tool"),
+            row("set", "winget-group", "Acme.Tool"),
+            row("apps", "scoop", ""),
+        ];
+        let ps = build_all(Path::new("p.toml"), rows.clone()).unwrap();
+        let twins: Vec<(&str, String)> = ps.iter().map(|p| (p.meta().name.as_str(), p.meta().twins.join(","))).filter(|t| !t.1.is_empty()).collect();
+        assert_eq!(twins, [("npm-1", "npm-2".into()), ("npm-2", "npm-1".into()), ("obs", "obsstudio".into()), ("obsstudio", "obs".into())]);
+
+        // A group hears which winget packages have a row of their own, and only a group does.
+        relate(&mut rows);
+        let own: Vec<_> = rows.iter().filter(|e| !e.own_rows.is_empty()).map(|e| (e.name.as_str(), e.own_rows.join(","))).collect();
+        assert_eq!(own, [("set", "obsproject.obsstudio,obsproject.obsstudio,acme.tool".into())]);
+
+        let c = run_check(&Careless(Meta { name: "x".into(), title: "x".into(), source: None, steps: None, twins: vec!["y".into()] }));
+        assert_eq!(c.warning.as_deref(), Some("the same program as the row y, which installs it with its own settings; keep one"));
+        assert_eq!(run_check(&Careless(Meta { name: "x".into(), title: "x".into(), source: None, steps: None, twins: vec![] })).warning, None);
     }
 
     #[test]

@@ -11,7 +11,7 @@ What each kind checks and runs:
 | Kind | Checks | Installs |
 | --- | --- | --- |
 | `winget` | `winget list`, or Windows' program list with `registry_name`. When winget can't reach one of its sources, it answers from its last saved index or leaves that source out, so every `winget` and `winget-group` row warns then | `winget upgrade --silent`; an MSI that needs admin rights runs again as administrator |
-| `winget-group` | every package matching `ids` or `id_patterns` | each package behind, one step each |
+| `winget-group` | every package matching `ids` or `id_patterns` that has no `winget` row of its own | each package behind, one step each |
 | `scoop` | scoop's folders, after pulling buckets older than 15 minutes | `scoop update`, then `scoop cleanup --cache` |
 | `npm` | `npm ls -g` and `npm view` | `npm i -g <package>@latest` |
 | `cargo-tools` | crates.io, for each `cargo install` | `cargo binstall --locked` |
