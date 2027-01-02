@@ -672,22 +672,24 @@ mod tests {
             ids: if kind == "winget-group" { vec![id.into()] } else { vec![] },
             ..Default::default()
         };
-        let ps = build_all(
-            Path::new("p.toml"),
-            vec![
-                row("obs", "winget", "OBSProject.OBSStudio"),
-                row("obsstudio", "winget", "obsproject.obsstudio"),
-                row("other", "winget", "Acme.Tool"),
-                row("npm-1", "npm", "typescript"),
-                row("npm-2", "npm", "typescript"),
-                row("tool", "npm", "acme.tool"),
-                row("set", "winget-group", "Acme.Tool"),
-                row("apps", "scoop", ""),
-            ],
-        )
-        .unwrap();
+        let mut rows = vec![
+            row("obs", "winget", "OBSProject.OBSStudio"),
+            row("obsstudio", "winget", "obsproject.obsstudio"),
+            row("other", "winget", "Acme.Tool"),
+            row("npm-1", "npm", "typescript"),
+            row("npm-2", "npm", "typescript"),
+            row("tool", "npm", "acme.tool"),
+            row("set", "winget-group", "Acme.Tool"),
+            row("apps", "scoop", ""),
+        ];
+        let ps = build_all(Path::new("p.toml"), rows.clone()).unwrap();
         let twins: Vec<(&str, String)> = ps.iter().map(|p| (p.meta().name.as_str(), p.meta().twins.join(","))).filter(|t| !t.1.is_empty()).collect();
         assert_eq!(twins, [("npm-1", "npm-2".into()), ("npm-2", "npm-1".into()), ("obs", "obsstudio".into()), ("obsstudio", "obs".into())]);
+
+        // A group hears which winget packages have a row of their own, and only a group does.
+        relate(&mut rows);
+        let own: Vec<_> = rows.iter().filter(|e| !e.own_rows.is_empty()).map(|e| (e.name.as_str(), e.own_rows.join(","))).collect();
+        assert_eq!(own, [("set", "obsproject.obsstudio,obsproject.obsstudio,acme.tool".into())]);
 
         let c = run_check(&Careless(Meta { name: "x".into(), title: "x".into(), source: None, steps: None, twins: vec!["y".into()] }));
         assert_eq!(c.warning.as_deref(), Some("the same program as the row y, which installs it with its own settings; keep one"));

@@ -189,9 +189,10 @@ impl Provider for Winget {
     }
 }
 
-/// Several winget packages as one row (a set of runtimes, say): every package whose id is in `ids` or
-/// matches one of `id_patterns`, unless it has a row of its own, whose settings the group doesn't know. Each package behind updates in a step of its own, and one
-/// failure leaves the others to update.
+/// Several winget packages as one row (a set of runtimes, say): every package whose id is in
+/// `ids` or matches one of `id_patterns`, unless it has a row of its own, whose settings the
+/// group doesn't know. Each package behind updates in a step of its own, and one failure leaves
+/// the others to update.
 pub struct Group {
     meta: Meta,
     ids: Vec<String>,

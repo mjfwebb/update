@@ -289,28 +289,63 @@ pub fn install(id: &str, verb: &str, extra: &[String], version: Option<&str>) ->
     Ok(())
 }
 
+/// The options of `winget install` that take a value, from its --help.
+const VALUE_OPTIONS: [&str; 30] = [
+    "-q",
+    "--query",
+    "-m",
+    "--manifest",
+    "--id",
+    "--name",
+    "--moniker",
+    "-v",
+    "--version",
+    "-s",
+    "--source",
+    "--scope",
+    "-a",
+    "--architecture",
+    "--installer-type",
+    "--locale",
+    "-o",
+    "--log",
+    "--custom",
+    "--override",
+    "-l",
+    "--location",
+    "--dependency-source",
+    "--header",
+    "--authentication-mode",
+    "--authentication-account",
+    "-r",
+    "--rename",
+    "--output-locale",
+    "--proxy",
+];
+
 /// A row's `extra` with what an install of the picked `version` adds. winget refuses an option
-/// given twice, so a row's own --scope stays and no other is looked up, and its own --version
-/// gives way to the picked one.
+/// with a value given twice, so a row's own --scope stays and no other is looked up, and its own
+/// --version gives way to the picked one.
 fn picked_args(extra: &[String], version: &str, scope: impl FnOnce() -> Option<&'static str>) -> Vec<String> {
-    let is = |a: &str, names: &[&str]| names.iter().any(|n| a.split('=').next().is_some_and(|a| a.eq_ignore_ascii_case(n)));
     let mut args = Vec::new();
+    let mut scoped = false;
     let mut rest = extra.iter();
     while let Some(a) = rest.next() {
-        if is(a, &["--version", "-v"]) {
-            if !a.contains('=') {
-                rest.next();
-            }
-        } else if !is(a, &["--force"]) {
-            args.push(a.clone());
+        let name = a.split('=').next().unwrap_or_default().to_ascii_lowercase();
+        // The next word is the option's value, also when it looks like an option (an installer's
+        // own argument after --override).
+        let value = if !a.contains('=') && VALUE_OPTIONS.contains(&name.as_str()) { rest.next() } else { None };
+        if name == "--version" || name == "-v" {
+            continue;
         }
+        scoped |= name == "--scope";
+        args.push(a.clone());
+        args.extend(value.cloned());
     }
     args.extend(["--version", version, "--force"].map(String::from));
     // `install` defaults to a per-user install, which puts a second copy beside one made for the
     // whole machine instead of replacing it.
-    if !args.iter().any(|a| is(a, &["--scope"]))
-        && let Some(s) = scope()
-    {
+    if !scoped && let Some(s) = scope() {
         args.extend(["--scope", s].map(String::from));
     }
     args
@@ -1020,7 +1055,15 @@ Some ARP thing       ARP-Machine-X64-x     Unknown
         assert_eq!(args(&[]), "--version 2.0 --force --scope machine");
         assert_eq!(args(&["--scope", "user"]), "--scope user --version 2.0 --force");
         assert_eq!(args(&["--SCOPE=user"]), "--SCOPE=user --version 2.0 --force");
-        assert_eq!(args(&["--version", "1.0", "--force", "--ignore-security-hash"]), "--ignore-security-hash --version 2.0 --force --scope machine");
+        // A flag may be there twice: winget takes that.
+        assert_eq!(args(&["--version", "1.0", "--force"]), "--force --version 2.0 --force --scope machine");
+        // The word after an option that takes a value is that value, whatever it looks like.
+        assert_eq!(args(&["--override", "--version=3"]), "--override --version=3 --version 2.0 --force --scope machine");
+        assert_eq!(args(&["--custom", "--scope=user"]), "--custom --scope=user --version 2.0 --force --scope machine");
+        assert_eq!(args(&["--custom", "-v", "--scope", "user"]), "--custom -v --scope user --version 2.0 --force");
+        assert_eq!(args(&["--custom=-v", "--scope", "user"]), "--custom=-v --scope user --version 2.0 --force");
+        assert_eq!(args(&["--silent", "--version", "1.0"]), "--silent --version 2.0 --force --scope machine");
+        assert_eq!(args(&["--version"]), "--version 2.0 --force --scope machine");
         assert_eq!(args(&["-v=1.0", "--architecture", "x64"]), "--architecture x64 --version 2.0 --force --scope machine");
     }
 

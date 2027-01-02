@@ -48,7 +48,7 @@
 #                                     gets the line the old configs had, then the service
 #                                     restarts (UAC)
 #   winget-group      several winget packages as one row, each updated in its own step. A package
-#                     with a winget row of its own is left to that row.
+#                     with a winget row of its own is left to that row, also a disabled one.
 #                       ids           package ids
 #                       id_patterns   regexes for package ids
 #   npm               a global npm package: package, and optionally notes_url, uninstall_note,

@@ -132,7 +132,7 @@ After each install or update, a shortcut that is new on your desktop goes to the
 
 A setting the kind doesn't read is an error, so a typo never goes unnoticed.
 
-Keep one row for each package: when two `winget` or two `npm` rows are for the same one, both show a warning, as each installs it with its own settings only. A `winget-group` row leaves out a package that has a `winget` row of its own.
+Keep one row for each package: when two `winget` or two `npm` rows are for the same one, both show a warning, as each installs it with its own settings only. A `winget-group` row leaves out a package that has a `winget` row of its own, also when you disabled that row with `d`.
 
 ## Reporting a bug
 
