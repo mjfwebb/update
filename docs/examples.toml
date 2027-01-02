@@ -37,6 +37,8 @@ uninstall = false
 # restarts the service. It does nothing else for a new series: read MongoDB's upgrade notes first,
 # and raise the feature compatibility version by hand after. The menu's a key skips 8 to 9, but
 # not 8.0 to 8.2.
+# The data stays in the old version's folder, so keep that folder. No other setting is carried over
+# (security, replication, port), so copy the old mongod.cfg first.
 [[provider]]
 name = "mongodb-server"
 title = "MongoDB Server"
