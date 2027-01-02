@@ -243,12 +243,7 @@ pub fn install(id: &str, verb: &str, extra: &[String], version: Option<&str>) ->
     let mut extra: Vec<String> = extra.to_vec();
     if let Some(v) = version {
         verb = "install".into();
-        extra.extend(["--version".into(), v.into(), "--force".into()]);
-        // `install` defaults to a per-user install, which puts a second copy beside one made for
-        // the whole machine instead of replacing it.
-        if let Some(scope) = installed_scope(id) {
-            extra.extend(["--scope".into(), scope.into()]);
-        }
+        extra = picked_args(&extra, v, || installed_scope(id));
     }
     // No UAC hint here: most winget installs raise none, and the run as administrator below names
     // its own.
@@ -292,6 +287,33 @@ pub fn install(id: &str, verb: &str, extra: &[String], version: Option<&str>) ->
         term::say(&format!("  {YELLOW}! {}{RESET}", term::sanitize(&w)));
     }
     Ok(())
+}
+
+/// A row's `extra` with what an install of the picked `version` adds. winget refuses an option
+/// given twice, so a row's own --scope stays and no other is looked up, and its own --version
+/// gives way to the picked one.
+fn picked_args(extra: &[String], version: &str, scope: impl FnOnce() -> Option<&'static str>) -> Vec<String> {
+    let is = |a: &str, names: &[&str]| names.iter().any(|n| a.split('=').next().is_some_and(|a| a.eq_ignore_ascii_case(n)));
+    let mut args = Vec::new();
+    let mut rest = extra.iter();
+    while let Some(a) = rest.next() {
+        if is(a, &["--version", "-v"]) {
+            if !a.contains('=') {
+                rest.next();
+            }
+        } else if !is(a, &["--force"]) {
+            args.push(a.clone());
+        }
+    }
+    args.extend(["--version", version, "--force"].map(String::from));
+    // `install` defaults to a per-user install, which puts a second copy beside one made for the
+    // whole machine instead of replacing it.
+    if !args.iter().any(|a| is(a, &["--scope"]))
+        && let Some(s) = scope()
+    {
+        args.extend(["--scope", s].map(String::from));
+    }
+    args
 }
 
 /// Whether the install of `id` that update follows (the newest) was made for this user or for
@@ -990,6 +1012,16 @@ Some ARP thing       ARP-Machine-X64-x     Unknown
         let rows = parse_list(&lines(&table));
         assert_eq!((rows[0].name.as_str(), rows[0].id.as_str(), rows[0].version.as_str()), ("鬼谷八荒 Tale", "Steam App 1468810", "1.0"));
         assert_eq!((rows[1].id.as_str(), rows[1].source.as_str()), ("Acme.Plain", "winget"));
+    }
+
+    #[test]
+    fn a_picked_version_gives_winget_no_option_twice() {
+        let args = |extra: &[&str]| picked_args(&extra.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "2.0", || Some("machine")).join(" ");
+        assert_eq!(args(&[]), "--version 2.0 --force --scope machine");
+        assert_eq!(args(&["--scope", "user"]), "--scope user --version 2.0 --force");
+        assert_eq!(args(&["--SCOPE=user"]), "--SCOPE=user --version 2.0 --force");
+        assert_eq!(args(&["--version", "1.0", "--force", "--ignore-security-hash"]), "--ignore-security-hash --version 2.0 --force --scope machine");
+        assert_eq!(args(&["-v=1.0", "--architecture", "x64"]), "--architecture x64 --version 2.0 --force --scope machine");
     }
 
     #[test]

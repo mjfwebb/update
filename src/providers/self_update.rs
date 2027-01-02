@@ -33,6 +33,7 @@ impl SelfUpdate {
                 title: "update (this program)".into(),
                 source: Some(format!("the latest release of github.com/{}", repo())),
                 steps: Some("download update.exe and its signature, verify it against the built-in key, check that it runs, swap it in (the old copy goes at the next start)".into()),
+                twins: Vec::new(),
             },
         }
     }

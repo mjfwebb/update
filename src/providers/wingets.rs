@@ -190,12 +190,14 @@ impl Provider for Winget {
 }
 
 /// Several winget packages as one row (a set of runtimes, say): every package whose id is in `ids` or
-/// matches one of `id_patterns`. Each package behind updates in a step of its own, and one
+/// matches one of `id_patterns`, unless it has a row of its own, whose settings the group doesn't know. Each package behind updates in a step of its own, and one
 /// failure leaves the others to update.
 pub struct Group {
     meta: Meta,
     ids: Vec<String>,
     patterns: Vec<regex::Regex>,
+    /// Ids in lowercase that have a row of their own.
+    own_rows: Vec<String>,
 }
 
 impl Group {
@@ -206,13 +208,14 @@ impl Group {
         Ok(Group {
             meta: e.meta(Some("winget".into()), "winget upgrade, silent, for each package behind"),
             ids: e.ids.clone(),
+            own_rows: e.own_rows.clone(),
             patterns: e.id_patterns.iter().map(|p| regex::Regex::new(p)).collect::<Result<_, _>>()?,
         })
     }
 
     fn mine<'a>(&self, t: &'a [winget::Package]) -> Vec<&'a winget::Package> {
-        let mut v: Vec<_> =
-            t.iter().filter(|p| self.ids.iter().any(|i| i.eq_ignore_ascii_case(&p.id)) || self.patterns.iter().any(|r| r.is_match(&p.id))).collect();
+        let named = |id: &str| self.ids.iter().any(|i| i.eq_ignore_ascii_case(id)) || self.patterns.iter().any(|r| r.is_match(id));
+        let mut v: Vec<_> = t.iter().filter(|p| named(&p.id) && !self.own_rows.contains(&p.id.to_ascii_lowercase())).collect();
         v.sort_by(|a, b| a.id.cmp(&b.id));
         v
     }
@@ -302,6 +305,11 @@ mod tests {
         let table = [pkg("acme.tool"), pkg("Fabrikam.Studio"), pkg("other")];
         let ids: Vec<&str> = Group::new(&e).unwrap().mine(&table).iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["Fabrikam.Studio", "acme.tool"]);
+        // A package with a row of its own is that row's, named by id or by pattern.
+        for (own, left) in [("acme.tool", "Fabrikam.Studio"), ("fabrikam.studio", "acme.tool")] {
+            let g = Group::new(&Entry { own_rows: vec![own.into()], ..e.clone() }).unwrap();
+            assert_eq!(g.mine(&table).iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), [left]);
+        }
     }
 
     #[test]
